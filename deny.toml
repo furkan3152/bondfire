@@ -35,6 +35,8 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Path dependencies between this repository's own unpublished crates.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
