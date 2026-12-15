@@ -9,7 +9,7 @@
 # Test doubles are never built here.
 set -euo pipefail
 
-ROOT_PACKAGES=(bondfire-verifier-lms bondfire-swap-guard bondfire-vault multisig-spending-limit-policy-example)
+ROOT_PACKAGES=(bondfire-verifier-lms bondfire-swap-guard bondfire-vault bondfire-factory multisig-spending-limit-policy-example)
 PQ_PACKAGES=(bondfire-verifier-ml-dsa-65)
 
 out=wasm

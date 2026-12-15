@@ -8,6 +8,7 @@ members = [
   "contracts/core/swap-guard",
   "contracts/core/spending-limit",
   "contracts/core/vault",
+  "contracts/core/factory",
   "contracts/core/tests/verifier-doubles",
   "contracts/core/tests/test-keys",
 ]
@@ -18,6 +19,7 @@ default-members = [
   "contracts/core/swap-guard",
   "contracts/core/spending-limit",
   "contracts/core/vault",
+  "contracts/core/factory",
 ]
 exclude = ["contracts/pq"]
 

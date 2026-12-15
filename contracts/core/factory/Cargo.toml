@@ -1,0 +1,21 @@
+[package]
+name = "bondfire-factory"
+description = "Deploys Bondfire camps at addresses bound to their owner keys and keeps the list of camps it deployed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+bondfire-verifier-lms = { path = "../verifier-lms" }
+bondfire-verifier-doubles = { path = "../tests/verifier-doubles" }
+bondfire-test-keys = { path = "../tests/test-keys" }

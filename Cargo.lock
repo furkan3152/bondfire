@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bondfire-factory"
+version = "0.1.0"
+dependencies = [
+ "bondfire-test-keys",
+ "bondfire-verifier-doubles",
+ "bondfire-verifier-lms",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "bondfire-swap-guard"
 version = "0.1.0"
 dependencies = [
