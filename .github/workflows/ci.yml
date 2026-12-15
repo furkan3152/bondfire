@@ -43,3 +43,75 @@ jobs:
           if node scripts/check-evaluator-wording.mjs "$RUNNER_TEMP/bad.md"; then
             echo "the check passed a file it must reject" && exit 1
           fi
+
+  contracts-pq:
+    name: contracts/pq (soroban-sdk 30)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: contracts/pq
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: contracts/pq -> target
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -- --nocapture
+      - name: Coverage gate (90% of lines, contract code only)
+        run: |
+          rustup component add llvm-tools-preview
+          curl -sSLO https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
+          tar xzf cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/.cargo/bin"
+          cargo llvm-cov --locked --ignore-filename-regex '(^|/)test\.rs$' --fail-under-lines 90
+      - name: Install Stellar CLI 30.0.1
+        run: |
+          curl -sSL -o stellar.tgz https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz
+          echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  stellar.tgz" | sha256sum -c -
+          tar xzf stellar.tgz -C "$HOME/.cargo/bin" stellar
+      - name: Build the wasm and check its exports and meta
+        run: |
+          stellar contract build --package bondfire-verifier-ml-dsa-65 --out-dir "$RUNNER_TEMP/wasm"
+          wasm="$RUNNER_TEMP/wasm/bondfire_verifier_ml_dsa_65.wasm"
+          sha256sum "$wasm"
+          exports=$(stellar contract info interface --wasm "$wasm" --output json | jq -r '.[] | select(.function_v0) | .function_v0.name' | sort | tr '\n' ' ')
+          echo "exports: $exports"
+          test "$exports" = "batch_canonicalize_key canonicalize_key verify "
+          stellar contract info meta --wasm "$wasm" | tee "$RUNNER_TEMP/meta.txt"
+          grep -q 'name: bondfire-verifier-ml-dsa-65' "$RUNNER_TEMP/meta.txt"
+          grep -q 'binver: 0.1.0' "$RUNNER_TEMP/meta.txt"
+
+  supply-chain:
+    name: supply chain (cargo deny, cargo audit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cargo-deny 0.22.3 and cargo-audit 0.23.0 (checksums verified)
+        run: |
+          curl -sSL -o deny.tgz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  deny.tgz" | sha256sum -c -
+          curl -sSL -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz"
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  audit.tgz" | sha256sum -c -
+          tar xzf deny.tgz --strip-components=1 -C "$HOME/.cargo/bin" cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
+          tar xzf audit.tgz --strip-components=1 -C "$HOME/.cargo/bin" cargo-audit-x86_64-unknown-linux-musl-v0.23.0/cargo-audit
+      - name: cargo deny (contracts/pq)
+        working-directory: contracts/pq
+        run: cargo deny check
+      - name: cargo audit (contracts/pq)
+        working-directory: contracts/pq
+        run: cargo audit
+      - name: Ignored advisories are absent from the contract wasm graph
+        working-directory: contracts/pq
+        run: |
+          for crate in crypto-bigint curve25519-dalek chrono paste; do
+            if cargo tree --locked -e normal --target wasm32v1-none -p bondfire-verifier-ml-dsa-65 --prefix none 2>/dev/null | grep -q "^$crate "; then
+              echo "$crate is in the wasm dependency graph" && exit 1
+            fi
+          done
+          echo "none of the ignored crates is in the wasm graph"

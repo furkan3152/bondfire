@@ -1,0 +1,5 @@
+# Same advisories and reasons as the `ignore` list in /deny.toml: each crate
+# reaches this workspace only through soroban-env-host (the native test
+# environment) and is absent from the wasm32v1-none graph of the contract.
+[advisories]
+ignore = ["RUSTSEC-2026-0387", "RUSTSEC-2026-0620", "RUSTSEC-2026-0543", "RUSTSEC-2024-0436"]
