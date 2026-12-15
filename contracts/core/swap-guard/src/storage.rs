@@ -96,6 +96,18 @@ pub fn rule_or_panic(e: &Env, account: &Address, rule_id: u32) -> RuleConfig {
     get_rule(e, account, rule_id).unwrap_or_else(|| panic_with_error!(e, GuardError::NotInstalled))
 }
 
+/// Returns the pending swap of an account, if any, extending its TTL.
+pub fn get_pending(e: &Env, account: &Address) -> Option<Pending> {
+    let key = GuardStorageKey::Pending(account.clone());
+    let pending = e.storage().persistent().get::<_, Pending>(&key);
+    if pending.is_some() {
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, GUARD_TTL_THRESHOLD, GUARD_EXTEND_AMOUNT);
+    }
+    pending
+}
+
 /// Returns the lifetime statistics of an account (zero if it never bought),
 /// extending their TTL.
 pub fn get_stats(e: &Env, account: &Address) -> GuardStats {
@@ -124,8 +136,20 @@ pub fn remove_rule(e: &Env, account: &Address, rule_id: u32) {
         .remove(&GuardStorageKey::Rule(account.clone(), rule_id));
 }
 
+pub fn set_pending(e: &Env, account: &Address, pending: &Pending) {
+    e.storage()
+        .persistent()
+        .set(&GuardStorageKey::Pending(account.clone()), pending);
+}
+
 pub fn remove_pending(e: &Env, account: &Address) {
     e.storage()
         .persistent()
         .remove(&GuardStorageKey::Pending(account.clone()));
+}
+
+pub fn set_stats(e: &Env, account: &Address, stats: &GuardStats) {
+    e.storage()
+        .persistent()
+        .set(&GuardStorageKey::Stats(account.clone()), stats);
 }

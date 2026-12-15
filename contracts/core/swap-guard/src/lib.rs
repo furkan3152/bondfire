@@ -21,8 +21,9 @@
 #![no_std]
 
 use soroban_sdk::{
-    auth::Context, contract, contracterror, contractevent, contractimpl, contractmeta,
-    panic_with_error, Address, Env, Vec,
+    auth::{Context, ContractContext},
+    contract, contracterror, contractevent, contractimpl, contractmeta, panic_with_error,
+    symbol_short, Address, Env, TryFromVal, Val, Vec,
 };
 use stellar_accounts::{
     policies::Policy,
@@ -124,8 +125,13 @@ impl Policy for SwapGuard {
         smart_account.require_auth();
         let rule = storage::rule_or_panic(e, &smart_account, context_rule.id);
         require_all_signers(e, &context_rule, &authenticated_signers);
-        let _ = (context, rule);
-        panic_with_error!(e, GuardError::NotAllowed)
+        let Context::Contract(call) = context else {
+            panic_with_error!(e, GuardError::NotAllowed)
+        };
+        match rule.role {
+            Role::Swap => enforce_swap(e, &smart_account, &rule, &call),
+            Role::Pay => enforce_pay(e, &smart_account, &rule, &call),
+        }
     }
 
     /// Installs the guard on a keeper rule. The role comes from the rule's
@@ -200,6 +206,107 @@ impl SwapGuard {
     pub fn stats(e: Env, account: Address) -> GuardStats {
         storage::get_stats(&e, &account)
     }
+}
+
+/// The buy rule: one `pool.swap(account, usdc_idx, ustry_idx, in_amount,
+/// out_min)` inside the terms. Records it as the account's pending swap.
+fn enforce_swap(e: &Env, account: &Address, rule: &RuleConfig, call: &ContractContext) {
+    if call.contract != rule.pool || call.fn_name != symbol_short!("swap") {
+        panic_with_error!(e, GuardError::NotAllowed);
+    }
+    if call.args.len() != 5 {
+        panic_with_error!(e, GuardError::WrongArgs);
+    }
+    if arg::<Address>(e, &call.args, 0) != *account {
+        panic_with_error!(e, GuardError::WrongAccount);
+    }
+    if arg::<u32>(e, &call.args, 1) != rule.usdc_idx
+        || arg::<u32>(e, &call.args, 2) != rule.ustry_idx
+    {
+        panic_with_error!(e, GuardError::WrongDirection);
+    }
+    let in_amount = to_i128(e, arg::<u128>(e, &call.args, 3));
+    let out_min = to_i128(e, arg::<u128>(e, &call.args, 4));
+    if in_amount < MIN_BUY || in_amount > rule.per_buy_max {
+        panic_with_error!(e, GuardError::AmountOutOfRange);
+    }
+    if out_min < min_out_floor(e, in_amount, rule.max_price) {
+        panic_with_error!(e, GuardError::MinOutTooLow);
+    }
+    let ledger = e.ledger().sequence();
+    if ledger < rule.not_before {
+        panic_with_error!(e, GuardError::TooEarly);
+    }
+    storage::set_pending(
+        e,
+        account,
+        &Pending {
+            amount: in_amount,
+            out_min,
+            ledger,
+        },
+    );
+}
+
+/// The pay rule: one `usdc.transfer(account, pool, amount)` that pays the
+/// swap accepted earlier in this ledger. Consumes the pending swap, records
+/// the buy and emits `Buy`.
+fn enforce_pay(e: &Env, account: &Address, rule: &RuleConfig, call: &ContractContext) {
+    if call.contract != rule.usdc || call.fn_name != symbol_short!("transfer") {
+        panic_with_error!(e, GuardError::NotAllowed);
+    }
+    if call.args.len() != 3 {
+        panic_with_error!(e, GuardError::WrongArgs);
+    }
+    if arg::<Address>(e, &call.args, 0) != *account || arg::<Address>(e, &call.args, 1) != rule.pool
+    {
+        panic_with_error!(e, GuardError::WrongAccount);
+    }
+    let amount = arg::<i128>(e, &call.args, 2);
+    let ledger = e.ledger().sequence();
+    let pending = storage::get_pending(e, account)
+        .filter(|p| p.ledger == ledger && p.amount == amount)
+        .unwrap_or_else(|| panic_with_error!(e, GuardError::UnpairedTransfer));
+    storage::remove_pending(e, account);
+
+    let mut stats = storage::get_stats(e, account);
+    stats.buys = stats
+        .buys
+        .checked_add(1)
+        .unwrap_or_else(|| panic_with_error!(e, GuardError::MathOverflow));
+    stats.usdc_in = stats
+        .usdc_in
+        .checked_add(amount)
+        .unwrap_or_else(|| panic_with_error!(e, GuardError::MathOverflow));
+    stats.last_buy_ledger = ledger;
+    storage::set_stats(e, account, &stats);
+    emit_buy(e, account, amount, pending.out_min);
+}
+
+/// The smallest acceptable `out_min` for a buy of `in_amount` USDC at the
+/// price ceiling: `ceil(in_amount * PRICE_SCALE / max_price)` USTRY base
+/// units. Rounding up keeps the effective price at or below the ceiling.
+pub fn min_out_floor(e: &Env, in_amount: i128, max_price: i128) -> i128 {
+    let scaled = in_amount
+        .checked_mul(PRICE_SCALE)
+        .unwrap_or_else(|| panic_with_error!(e, GuardError::MathOverflow));
+    let floor = scaled / max_price;
+    if scaled % max_price == 0 {
+        floor
+    } else {
+        floor + 1
+    }
+}
+
+fn arg<T: TryFromVal<Env, Val>>(e: &Env, args: &Vec<Val>, i: u32) -> T {
+    let val = args
+        .get(i)
+        .unwrap_or_else(|| panic_with_error!(e, GuardError::WrongArgs));
+    T::try_from_val(e, &val).unwrap_or_else(|_| panic_with_error!(e, GuardError::WrongArgs))
+}
+
+fn to_i128(e: &Env, value: u128) -> i128 {
+    i128::try_from(value).unwrap_or_else(|_| panic_with_error!(e, GuardError::MathOverflow))
 }
 
 fn check_terms(e: &Env, per_buy_max: i128, max_price: i128) {
