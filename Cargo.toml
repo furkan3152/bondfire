@@ -9,6 +9,7 @@ members = [
   "contracts/core/spending-limit",
   "contracts/core/vault",
   "contracts/core/factory",
+  "contracts/core/practice-token",
   "contracts/core/tests/verifier-doubles",
   "contracts/core/tests/test-keys",
 ]
@@ -20,6 +21,7 @@ default-members = [
   "contracts/core/spending-limit",
   "contracts/core/vault",
   "contracts/core/factory",
+  "contracts/core/practice-token",
 ]
 exclude = ["contracts/pq"]
 
@@ -33,6 +35,7 @@ publish = false
 [workspace.dependencies]
 soroban-sdk = "=28.0.0"
 stellar-accounts = "=0.8.0"
+stellar-tokens = "=0.8.0"
 # Test-only: the RustCrypto LMS implementation, used as the reference.
 lms-signature = "=0.1.0-rc.2"
 rand_core = "=0.10.1"

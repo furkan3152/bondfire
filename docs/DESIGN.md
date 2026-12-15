@@ -96,6 +96,7 @@ Every dependency, with the reason it is needed.
 | `soroban-sdk` | `=30.0.0` | `contracts/pq` | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30 |
 | `soroban-sdk` | `=28.0.0` | root workspace (`contracts/core`) | The version OpenZeppelin `stellar-accounts` 0.8.0 is built on; the vault, guard, factory and LMS verifier share it so they test against the real account library |
 | `stellar-accounts` | `=0.8.0` | root workspace | OpenZeppelin's audited smart-account library: the `Policy` and `Verifier` interfaces, context rules and `do_check_auth` (MIT) |
+| `stellar-tokens` | `=0.8.0` | root workspace (`practice-token` only) | OpenZeppelin's audited SEP-41 fungible token base for the testnet stand-in `pUSTRY` (MIT) |
 | `fips204` | `=0.4.6` | `contracts/pq`, dev-dependency only | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0) |
 | `lms-signature` | `=0.1.0-rc.2` | root workspace, dev-dependency only | RustCrypto's LMS implementation: the reference for the differential and mutation tests of the LMS verifier (Apache-2.0 OR MIT). A pre-release; it never ships, and the RFC 8554 vector is checked independently of it |
 | `rand_core`, `signature`, `hybrid-array` | `=0.10.1`, `=3.0.0`, `=0.4.16` | root workspace, dev-dependencies only | The trait and array types the reference signer's API takes and returns |
@@ -126,4 +127,5 @@ Every dependency, with the reason it is needed.
   - Owner authorization with a real ML-DSA-65 signature and a real LMS signature: 12,012,500 CPU instructions, under the 30M bound of SPEC 6.1 (`owner_auth_with_real_mldsa_and_lms`).
   - Keeper buy authorization with a real ML-DSA-65 agent signature, the OpenZeppelin spending-limit policy and the swap guard: 6,769,948 CPU instructions, under the 12M bound (`keeper_buy_with_real_mldsa_agent_key`).
   - Both are far below the network's 100M CPU per transaction. The contexts are built by the test as the host builds them; the same flows run as real transactions on testnet.
+- **`pUSTRY` has no faucet parameter** (15 Dec). SPEC 3.3 gives `practice-token` an `open_faucet` flag for a `pUSDC` fallback. Real Circle testnet USDC is available (decision 16), so the fallback token is not built and the flag is dropped. The token mints its whole supply once in the constructor and exports no mint function; CI checks its export list.
 
