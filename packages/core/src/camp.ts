@@ -1,0 +1,344 @@
+/**
+ * Camp operations shared by the web app, the scripts and the keeper:
+ * deploying a camp, owner actions under rule 0 (ML-DSA-65 + LMS) and keeper
+ * buys under the agent rules.
+ *
+ * Every Soroban call follows SPEC 3.5: simulate in recording mode to get the
+ * camp's authorization entry, sign that entry, simulate again in enforce
+ * mode with the signed entry (so `__check_auth` is metered), assemble, sign
+ * the envelope with the fee payer and submit.
+ */
+import {
+  Account,
+  Address,
+  BASE_FEE,
+  Keypair,
+  Operation,
+  TransactionBuilder,
+  hash,
+  inspectAuthEntry,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
+
+import { countInvocations, signVaultEntry, type ExternalSignature } from "./auth.ts";
+import type { Chain, SorobanResult } from "./chain.ts";
+import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
+import { signatureLeaf, type LmsKey } from "./lms.ts";
+import { addr, bytes, i128, u128, u32 } from "./scval.ts";
+
+/** Ledgers an owner's signed entry stays valid (SPEC 3.5). */
+export const OWNER_AUTH_LEDGERS = 36;
+/** Domain of the proof-of-possession message (vault `POP_DOMAIN`). */
+const POP_DOMAIN = new TextEncoder().encode("bondfire/v1/pop");
+/** Ledgers a keeper's signed entry stays valid. */
+export const AGENT_AUTH_LEDGERS = 12;
+
+export interface ContractCall {
+  contract: string;
+  method: string;
+  args: xdr.ScVal[];
+}
+
+export interface CampConfig {
+  factory: string;
+  mldsaVerifier: string;
+  lmsVerifier: string;
+  pool: string;
+  usdc: string;
+  ustry: string;
+  usdcIdx: number;
+  ustryIdx: number;
+}
+
+/** Signs the camp's entry; gets the entry and the latest ledger. */
+export type EntrySigner = (
+  entry: xdr.SorobanAuthorizationEntry,
+  latestLedger: number,
+) => Promise<xdr.SorobanAuthorizationEntry>;
+
+/**
+ * Builds, authorizes and submits `call` with `feePayer` as the transaction
+ * source. Entries for `camp` are signed by `signCamp`; any other address
+ * entry fails the call (the camp's actions need no other signer).
+ */
+export async function submitCampCall(
+  chain: Chain,
+  feePayer: Keypair,
+  call: ContractCall,
+  camp: string,
+  signCamp: EntrySigner,
+): Promise<SorobanResult> {
+  const prepared = await prepareCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
+  prepared.sign(feePayer);
+  return chain.send(prepared);
+}
+
+/** Everything of {@link submitCampCall} except the envelope signature. */
+export async function prepareCampCall(
+  chain: Chain,
+  feePayer: string,
+  call: ContractCall,
+  camp: string,
+  signCamp: EntrySigner,
+) {
+  const account = await chain.rpc.getAccount(feePayer);
+  // `build` increments the account's sequence, so each build gets a copy.
+  const build = (auth?: xdr.SorobanAuthorizationEntry[]) =>
+    new TransactionBuilder(new Account(account.accountId(), account.sequenceNumber()), {
+      fee: BASE_FEE,
+      networkPassphrase: chain.network.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: call.contract,
+          function: call.method,
+          args: call.args,
+          ...(auth === undefined ? {} : { auth }),
+        }),
+      )
+      .setTimeout(120)
+      .build();
+
+  const recording = await chain.rpc.simulateTransaction(build());
+  if (rpc.Api.isSimulationError(recording)) throw new SimulationError(recording.error);
+  const latest = (await chain.rpc.getLatestLedger()).sequence;
+  const entries: xdr.SorobanAuthorizationEntry[] = [];
+  for (const entry of recording.result?.auth ?? []) {
+    const info = inspectAuthEntry(entry);
+    if (info.address === null) entries.push(entry);
+    else if (info.address === camp) entries.push(await signCamp(entry, latest));
+    else throw new Error(`the call needs a signature from ${info.address}`);
+  }
+  // Enforce mode: the signed entries run the camp's `__check_auth`.
+  const tx = build(entries);
+  const enforced = await chain.rpc.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(enforced)) {
+    throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));
+  }
+  return rpc.assembleTransaction(tx, enforced).build();
+}
+
+/** Contract error codes found in diagnostic events, innermost first. */
+export function diagnosticCodes(events: xdr.DiagnosticEvent[]): number[] {
+  const codes: number[] = [];
+  for (const ev of events) {
+    const text = JSON.stringify(ev.toXdrObject(), (_k, v: unknown) =>
+      typeof v === "bigint" ? v.toString() : v,
+    );
+    for (const m of text.matchAll(
+      /"contractCode":(\d+)|"contract":\{"code":(\d+)\}|"code":(\d+),"type":"sceContract"/g,
+    )) {
+      const n = Number(m[1] ?? m[2] ?? m[3]);
+      if (!codes.includes(n)) codes.push(n);
+    }
+  }
+  return codes;
+}
+
+/** A simulation that the contracts rejected, with the host's reason. */
+export class SimulationError extends Error {
+  constructor(
+    readonly detail: string,
+    readonly eventCodes: number[] = [],
+  ) {
+    super(`rejected in simulation: ${detail.split("\n")[0] ?? detail}`);
+  }
+
+  /** The contract error that caused the rejection, e.g. 5303, if any. */
+  get contractCode(): number | null {
+    const fromEvents = this.eventCodes[0];
+    if (fromEvents !== undefined) return fromEvents;
+    const m = /Error\(Contract, #(\d+)\)/.exec(this.detail);
+    return m?.[1] === undefined ? null : Number(m[1]);
+  }
+}
+
+/** The owner's two keys and the camp they control. */
+export interface OwnerKeys {
+  mldsa: MlDsaKeyPair;
+  lms: LmsKey;
+}
+
+/**
+ * An entry signer for rule 0 with LMS leaf `leaf`: every invocation of the
+ * tree uses rule 0, and both owner keys sign the digest.
+ */
+export function ownerSigner(
+  chain: Chain,
+  config: CampConfig,
+  keys: OwnerKeys,
+  leaf: number,
+): EntrySigner {
+  return (entry, latest) =>
+    signVaultEntry(entry, {
+      networkPassphrase: chain.network.passphrase,
+      expirationLedger: latest + OWNER_AUTH_LEDGERS,
+      ruleIds: new Array<number>(countInvocations(entry.rootInvocation)).fill(0),
+      sign: (digest): ExternalSignature[] => [
+        {
+          verifier: config.mldsaVerifier,
+          keyData: mlDsaKeyHash(keys.mldsa.publicKey),
+          sigData: mlDsaSigData(keys.mldsa, digest),
+        },
+        {
+          verifier: config.lmsVerifier,
+          keyData: keys.lms.publicKey(),
+          sigData: keys.lms.sign(leaf, digest),
+        },
+      ],
+    });
+}
+
+/** An entry signer for a keeper buy: rules `[buy, pay]` and the agent key. */
+export function agentSigner(
+  chain: Chain,
+  config: CampConfig,
+  agent: MlDsaKeyPair,
+  rules: { buy: number; pay: number },
+): EntrySigner {
+  return (entry, latest) =>
+    signVaultEntry(entry, {
+      networkPassphrase: chain.network.passphrase,
+      expirationLedger: latest + AGENT_AUTH_LEDGERS,
+      ruleIds: [rules.buy, rules.pay],
+      sign: (digest): ExternalSignature[] => [
+        {
+          verifier: config.mldsaVerifier,
+          keyData: mlDsaKeyHash(agent.publicKey),
+          sigData: mlDsaSigData(agent, digest),
+        },
+      ],
+    });
+}
+
+/** The leaf the next owner signature must use, read from the chain. */
+export async function nextLeaf(chain: Chain, camp: string): Promise<number> {
+  return Number(await chain.read(camp, "lms_next_leaf"));
+}
+
+/**
+ * The proof-of-possession message for a camp address: the vault's
+ * `pop_message`, `sha256(domain || network id || XDR(camp) || key hash || LMS key)`.
+ */
+export function popMessage(
+  networkPassphrase: string,
+  camp: string,
+  mldsaKeyHashBytes: Uint8Array,
+  lmsPublicKey: Uint8Array,
+): Uint8Array {
+  const parts = [
+    POP_DOMAIN,
+    hash(Buffer.from(networkPassphrase)),
+    new Address(camp).toScVal().toXdr(),
+    mldsaKeyHashBytes,
+    lmsPublicKey,
+  ];
+  const input = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    input.set(p, o);
+    o += p.length;
+  }
+  return hash(Buffer.from(input));
+}
+
+/** The camp address the factory gives these keys and salt. */
+export async function predictCamp(
+  chain: Chain,
+  factory: string,
+  keys: OwnerKeys,
+  salt: Uint8Array,
+): Promise<string> {
+  return (await chain.read(factory, "predict_address", [
+    bytes(mlDsaKeyHash(keys.mldsa.publicKey)),
+    bytes(keys.lms.publicKey()),
+    bytes(salt),
+  ])) as string;
+}
+
+/**
+ * Deploys the camp through the factory with both proofs of possession (LMS
+ * leaf 0). `feePayer` is the owner's entry wallet.
+ */
+export async function deployCamp(
+  chain: Chain,
+  feePayer: Keypair,
+  factory: string,
+  keys: OwnerKeys,
+  salt: Uint8Array,
+): Promise<{ camp: string; result: SorobanResult }> {
+  const camp = await predictCamp(chain, factory, keys, salt);
+  const keyHash = mlDsaKeyHash(keys.mldsa.publicKey);
+  const message = popMessage(chain.network.passphrase, camp, keyHash, keys.lms.publicKey());
+  const popLms = keys.lms.sign(0, message);
+  if (signatureLeaf(popLms) !== 0) throw new Error("proof of possession must use leaf 0");
+  const result = await chain.invoke(feePayer, factory, "deploy", [
+    bytes(keyHash),
+    bytes(keys.lms.publicKey()),
+    bytes(mlDsaSigData(keys.mldsa, message)),
+    bytes(popLms),
+    bytes(salt),
+  ]);
+  const deployed =
+    result.returnValue === null ? null : (scValToNative(result.returnValue) as string);
+  if (deployed !== camp)
+    throw new Error(`factory deployed ${deployed ?? "nothing"}, expected ${camp}`);
+  return { camp, result };
+}
+
+/** Calls of the owner and keeper flows. */
+export const calls = {
+  grantKeeper(
+    camp: string,
+    agentKeyHash: Uint8Array,
+    weeklyLimit: bigint,
+    maxPrice: bigint,
+    validUntil: number,
+  ): ContractCall {
+    return {
+      contract: camp,
+      method: "grant_keeper",
+      args: [bytes(agentKeyHash), i128(weeklyLimit), i128(maxPrice), u32(validUntil)],
+    };
+  },
+  updateKeeper(
+    camp: string,
+    weeklyLimit: bigint,
+    maxPrice: bigint,
+    validUntil: number,
+  ): ContractCall {
+    return {
+      contract: camp,
+      method: "update_keeper",
+      args: [i128(weeklyLimit), i128(maxPrice), u32(validUntil)],
+    };
+  },
+  revokeKeeper(camp: string): ContractCall {
+    return { contract: camp, method: "revoke_keeper", args: [] };
+  },
+  transfer(token: string, from: string, to: string, amount: bigint): ContractCall {
+    return { contract: token, method: "transfer", args: [addr(from), addr(to), i128(amount)] };
+  },
+  swap(
+    config: CampConfig,
+    user: string,
+    inIdx: number,
+    outIdx: number,
+    inAmount: bigint,
+    outMin: bigint,
+  ): ContractCall {
+    return {
+      contract: config.pool,
+      method: "swap",
+      args: [addr(user), u32(inIdx), u32(outIdx), u128(inAmount), u128(outMin)],
+    };
+  },
+};
+
+/** The smallest `out_min` the swap guard accepts: `ceil(in * 1e7 / max_price)`. */
+export function minOutFloor(inAmount: bigint, maxPrice: bigint): bigint {
+  const scaled = inAmount * 10_000_000n;
+  return (scaled + maxPrice - 1n) / maxPrice;
+}

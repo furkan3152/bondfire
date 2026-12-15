@@ -9,6 +9,7 @@ export default tseslint.config(
       "target/**",
       "contracts/**",
       "wasm/**",
+      "coverage/**",
       "**/*.mjs",
     ],
   },

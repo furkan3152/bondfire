@@ -1,0 +1,190 @@
+/**
+ * Network settings and the transaction pipeline shared by the scripts, the
+ * keeper and the web app (SPEC 3.5): build, simulate in enforce mode,
+ * assemble, sign the envelope, submit to RPC and wait for the result.
+ */
+import {
+  Address,
+  BASE_FEE,
+  Horizon,
+  Keypair,
+  Networks,
+  Operation,
+  TransactionBuilder,
+  rpc,
+  scValToNative,
+  type Transaction,
+  type xdr,
+} from "@stellar/stellar-sdk";
+
+import type { Network } from "./keys.ts";
+
+export interface NetworkSettings {
+  name: Network;
+  passphrase: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  friendbotUrl: string | null;
+}
+
+export const NETWORKS: Record<Network, NetworkSettings> = {
+  testnet: {
+    name: "testnet",
+    passphrase: Networks.TESTNET,
+    rpcUrl: "https://soroban-testnet.stellar.org",
+    horizonUrl: "https://horizon-testnet.stellar.org",
+    friendbotUrl: "https://friendbot.stellar.org",
+  },
+  mainnet: {
+    name: "mainnet",
+    passphrase: Networks.PUBLIC,
+    rpcUrl: "https://mainnet.sorobanrpc.com",
+    horizonUrl: "https://horizon.stellar.org",
+    friendbotUrl: null,
+  },
+};
+
+export class Chain {
+  readonly rpc: rpc.Server;
+  readonly horizon: Horizon.Server;
+
+  constructor(readonly network: NetworkSettings) {
+    this.rpc = new rpc.Server(network.rpcUrl);
+    this.horizon = new Horizon.Server(network.horizonUrl);
+  }
+
+  /** Funds a new testnet account through friendbot, with retries. */
+  async friendbot(account: string): Promise<void> {
+    const url = this.network.friendbotUrl;
+    if (url === null) throw new Error(`no friendbot on ${this.network.name}`);
+    let last = "";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await fetch(`${url}?addr=${encodeURIComponent(account)}`);
+      if (res.ok) return;
+      last = `${res.status} ${await res.text()}`;
+      if (last.includes("createAccountAlreadyExist")) return;
+      await new Promise((r) => setTimeout(r, 1500 * 2 ** attempt));
+    }
+    throw new Error(`friendbot failed for ${account}: ${last}`);
+  }
+
+  async accountExists(account: string): Promise<boolean> {
+    try {
+      await this.rpc.getAccount(account);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Submits one Soroban operation signed by `source`: simulate, assemble,
+   * sign, send, wait. Throws with the transaction hash if it does not succeed.
+   */
+  async submitSoroban(source: Keypair, operation: xdr.Operation): Promise<SorobanResult> {
+    const account = await this.rpc.getAccount(source.publicKey());
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.network.passphrase,
+    })
+      .addOperation(operation)
+      .setTimeout(120)
+      .build();
+    const prepared = await this.rpc.prepareTransaction(tx);
+    prepared.sign(source);
+    return this.send(prepared);
+  }
+
+  /** Sends a signed transaction and waits for its final status. */
+  async send(tx: Transaction): Promise<SorobanResult> {
+    const sent = await this.rpc.sendTransaction(tx);
+    if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
+      const detail = sent.errorResult
+        ? ` ${JSON.stringify(sent.errorResult.toXdrObject(), (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))}`
+        : "";
+      throw new Error(`send failed (${sent.status}) for ${sent.hash}${detail}`);
+    }
+    const final = await this.rpc.pollTransaction(sent.hash, { attempts: 60 });
+    if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new Error(`transaction ${sent.hash} ended ${final.status}`);
+    }
+    return { hash: sent.hash, ledger: final.ledger, returnValue: final.returnValue ?? null };
+  }
+
+  /** Read-only call: simulates `method` on `contract` and decodes the result. */
+  async read(
+    contract: string,
+    method: string,
+    args: xdr.ScVal[] = [],
+    source?: string,
+  ): Promise<unknown> {
+    const from = source ?? Keypair.random().publicKey();
+    const account = await this.accountForSimulation(from);
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.network.passphrase,
+    })
+      .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
+      .setTimeout(30)
+      .build();
+    const sim = await this.rpc.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`${method} on ${contract}: ${sim.error}`);
+    const ret = sim.result?.retval;
+    return ret === undefined ? undefined : scValToNative(ret);
+  }
+
+  private async accountForSimulation(address: string) {
+    try {
+      return await this.rpc.getAccount(address);
+    } catch {
+      const { Account } = await import("@stellar/stellar-sdk");
+      return new Account(address, "0");
+    }
+  }
+
+  /** Uploads wasm and returns its hash (hex). Uploading a known hash is a no-op. */
+  async uploadWasm(source: Keypair, wasm: Uint8Array): Promise<string> {
+    const result = await this.submitSoroban(source, Operation.uploadContractWasm({ wasm }));
+    if (result.returnValue === null) throw new Error("upload returned no hash");
+    return Buffer.from(scValToNative(result.returnValue) as Uint8Array).toString("hex");
+  }
+
+  /** Deploys a contract from an uploaded wasm with constructor arguments. */
+  async deploy(
+    source: Keypair,
+    wasmHash: string,
+    constructorArgs: xdr.ScVal[],
+    salt?: Uint8Array,
+  ): Promise<string> {
+    const result = await this.submitSoroban(
+      source,
+      Operation.createCustomContract({
+        address: new Address(source.publicKey()),
+        wasmHash: Buffer.from(wasmHash, "hex"),
+        constructorArgs,
+        ...(salt === undefined ? {} : { salt }),
+      }),
+    );
+    if (result.returnValue === null) throw new Error("deploy returned no address");
+    return scValToNative(result.returnValue) as string;
+  }
+
+  /** Invokes `method` on `contract`, signed by `source`. */
+  async invoke(
+    source: Keypair,
+    contract: string,
+    method: string,
+    args: xdr.ScVal[],
+  ): Promise<SorobanResult> {
+    return this.submitSoroban(
+      source,
+      Operation.invokeContractFunction({ contract, function: method, args }),
+    );
+  }
+}
+
+export interface SorobanResult {
+  hash: string;
+  ledger: number;
+  returnValue: xdr.ScVal | null;
+}
