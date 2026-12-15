@@ -86,3 +86,18 @@ Read on 15 Dec 2026 from the sources named in each entry. Each entry was re-chec
 - **Testnet resets.** The [networks page](https://developers.stellar.org/docs/networks) says "There are no more resets scheduled for 2026" and that resets are announced at least two weeks ahead, 2–4 times a year. Testnet state is still treated as disposable: `npm run demo` redeploys when the factory is missing.
 - **The hackathon page and post-quantum wording.** The DoraHacks page could not be fetched by script (bot challenge). CAP-87 is "Implemented" in protocol 30 ([CAP-87](https://github.com/stellar/stellar-protocol/blob/8b1533dd56e35ba1d2504c4a778bbae62eddf621/core/cap-0087.md)), and stellar.org states Protocol 30 has been live on mainnet since 23 Nov 2026.
   - Consequence: Bondfire's text names the feature by its CAP and protocol ("Protocol 30 ML-DSA host functions, CAP-87"). It does not quote the hackathon page until the page has been re-read in a browser.
+
+## Dependencies
+
+Every dependency, with the reason it is needed.
+
+| Crate or package | Version | Where | Why |
+|---|---|---|---|
+| `soroban-sdk` | `=30.0.0` | `contracts/pq` | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30 |
+| `fips204` | `=0.4.6` | `contracts/pq`, dev-dependency only | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0) |
+| `@noble/post-quantum` | `0.8.0` | not a project dependency | Used once, outside the repository, to generate the cross-implementation test vector `noble-ml-dsa-65.json`; the generator script is committed next to it |
+
+## Departures from the plan
+
+- **Rust formatting uses stable rustfmt** (15 Dec). SPEC 6.7 says `cargo +nightly fmt`, copied from OpenZeppelin, whose `rustfmt.toml` needs unstable options. Bondfire has no such options, so CI runs `cargo fmt --all -- --check` on the pinned stable toolchain, and no second toolchain is needed.
+- **ML-DSA verify cost** (15 Dec). With the contract registered natively in the soroban-sdk 30 test environment, the host-side cost of `verify` is 2,665,911 CPU instructions (`mldsa_verify_host_cost_near_probe`), 4.5% above the probe's 2,549,928, because it also hashes the 1,952-byte public key to compare it with `key_data`. The test asserts the host-side cost stays within 10% of the probe value. It does not include Wasm instantiation or guest metering; the on-chain cost is measured with the release wasm in the cross-workspace suite.
