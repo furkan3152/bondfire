@@ -122,6 +122,9 @@ jobs:
             "batch_canonicalize_key canonicalize_key verify"
           scripts/check-contract-wasm.sh Cargo.toml bondfire-swap-guard bondfire-swap-guard \
             "enforce install rule set_terms stats uninstall"
+          # no_upgrade_fn_in_wasm_exports, no_generic_rule_mgmt_exports
+          scripts/check-contract-wasm.sh Cargo.toml bondfire-vault bondfire-vault \
+            "__check_auth __constructor config get_context_rule get_context_rules_count grant_keeper guardians keeper lms_next_leaf revoke_keeper update_keeper"
       - name: spending_limit_wasm_equals_unmodified_example
         run: |
           # 96b51fd0... is the wasm of OpenZeppelin stellar-contracts v0.8.0
@@ -170,3 +173,4 @@ jobs:
           (cd contracts/pq && check bondfire-verifier-ml-dsa-65)
           check bondfire-verifier-lms
           check bondfire-swap-guard
+          check bondfire-vault

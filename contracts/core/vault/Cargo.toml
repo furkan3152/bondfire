@@ -20,6 +20,5 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 proptest = { workspace = true }
 bondfire-verifier-lms = { path = "../verifier-lms" }
 bondfire-swap-guard = { path = "../swap-guard" }
-multisig-spending-limit-policy-example = { path = "../spending-limit" }
 bondfire-verifier-doubles = { path = "../tests/verifier-doubles" }
 bondfire-test-keys = { path = "../tests/test-keys" }

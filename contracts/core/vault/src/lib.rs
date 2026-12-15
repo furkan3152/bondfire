@@ -23,10 +23,11 @@ use soroban_sdk::{
     crypto::Hash,
     panic_with_error,
     xdr::ToXdr,
-    Bytes, BytesN, Env, Map, String, Symbol, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, Map, String, Symbol, Val, Vec,
 };
-use stellar_accounts::smart_account::{
-    self, AuthPayload, ContextRule, ContextRuleType, Signer, SmartAccountError,
+use stellar_accounts::{
+    policies::spending_limit::SpendingLimitAccountParams,
+    smart_account::{self, AuthPayload, ContextRule, ContextRuleType, Signer, SmartAccountError},
 };
 
 mod storage;
@@ -81,6 +82,13 @@ pub const LMS_BAND_START: u32 = 992;
 pub const LMS_MAX_JUMP: u32 = 16;
 /// The proof of possession must use one of the first 16 leaves.
 pub const LMS_POP_MAX_LEAF: u32 = 15;
+/// Smallest weekly limit: one minimum keeper buy, 1 USDC (7 decimals).
+pub const MIN_WEEKLY_LIMIT: i128 = 10_000_000;
+/// Scale of prices: USDC base units per whole USTRY.
+pub const PRICE_SCALE: i128 = 10_000_000;
+/// The price ceiling may be at most 5% above pool spot: `spot * 105 / 100`.
+pub const PRICE_BOUND_NUM: i128 = 105;
+pub const PRICE_BOUND_DEN: i128 = 100;
 /// Domain separator of the proof-of-possession message.
 pub const POP_DOMAIN: &[u8] = b"bondfire/v1/pop";
 
@@ -102,6 +110,65 @@ pub fn emit_guardians_set(e: &Env, guardians: &Guardians) {
     GuardiansSet {
         mldsa_key_hash: guardians.mldsa_key_hash.clone(),
         lms_pk: guardians.lms_pk.clone(),
+    }
+    .publish(e);
+}
+
+/// A keeper's pass was granted.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeeperGranted {
+    pub agent_key_hash: BytesN<32>,
+    pub weekly_limit: i128,
+    pub max_price: i128,
+    pub valid_until: u32,
+    /// Pool spot price used for the price bound.
+    pub spot: i128,
+}
+
+pub fn emit_keeper_granted(e: &Env, keeper: &KeeperInfo, spot: i128) {
+    KeeperGranted {
+        agent_key_hash: keeper.agent_key_hash.clone(),
+        weekly_limit: keeper.weekly_limit,
+        max_price: keeper.max_price,
+        valid_until: keeper.valid_until,
+        spot,
+    }
+    .publish(e);
+}
+
+/// The keeper's pass was renewed or its terms changed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeeperUpdated {
+    pub weekly_limit: i128,
+    pub max_price: i128,
+    pub valid_until: u32,
+    pub spot: i128,
+}
+
+pub fn emit_keeper_updated(e: &Env, keeper: &KeeperInfo, spot: i128) {
+    KeeperUpdated {
+        weekly_limit: keeper.weekly_limit,
+        max_price: keeper.max_price,
+        valid_until: keeper.valid_until,
+        spot,
+    }
+    .publish(e);
+}
+
+/// The keeper's pass was revoked and both keeper rules removed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeeperRevoked {
+    pub buy_rule: u32,
+    pub pay_rule: u32,
+}
+
+pub fn emit_keeper_revoked(e: &Env, keeper: &KeeperInfo) {
+    KeeperRevoked {
+        buy_rule: keeper.buy_rule,
+        pay_rule: keeper.pay_rule,
     }
     .publish(e);
 }
@@ -170,6 +237,149 @@ impl Vault {
         storage::set_guardians(&e, &guardians);
         storage::set_lms_next_leaf(&e, pop_leaf + 1);
         emit_guardians_set(&e, &guardians);
+    }
+
+    /// Grants a keeper's pass: two rules for the agent's ML-DSA key.
+    ///
+    /// - "keeper buy": `CallContract(pool)`, guarded by the swap guard.
+    /// - "keeper pay": `CallContract(usdc)`, guarded by the OpenZeppelin
+    ///   spending-limit policy (`weekly_limit` per [`PERIOD`]) and the swap
+    ///   guard.
+    ///
+    /// Both expire at `valid_until`. Owner only: only rule 0 can authorize
+    /// the vault's own address.
+    ///
+    /// # Errors
+    ///
+    /// * [`VaultError::KeeperExists`] - A pass already exists.
+    /// * [`VaultError::AgentKeyIsOwnerKey`] - The agent key is the owner's.
+    /// * The errors of [`Vault::update_keeper`]'s bounds: `InvalidLimit`,
+    ///   `InvalidExpiry`, `InvalidPrice`, `MathOverflow`.
+    pub fn grant_keeper(
+        e: Env,
+        agent_key_hash: BytesN<32>,
+        weekly_limit: i128,
+        max_price: i128,
+        valid_until: u32,
+    ) {
+        e.current_contract_address().require_auth();
+        e.storage()
+            .instance()
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_EXTEND_AMOUNT);
+        if storage::get_keeper(&e).is_some() {
+            panic_with_error!(&e, VaultError::KeeperExists);
+        }
+        if agent_key_hash == storage::get_guardians(&e).mldsa_key_hash {
+            panic_with_error!(&e, VaultError::AgentKeyIsOwnerKey);
+        }
+        let config = storage::get_config(&e);
+        let spot = check_terms(&e, &config, weekly_limit, max_price, valid_until);
+
+        let agent = Vec::from_array(
+            &e,
+            [Signer::External(
+                config.mldsa_verifier.clone(),
+                agent_key_hash.clone().into(),
+            )],
+        );
+        let guard: Val = guard_params(&config, weekly_limit, max_price).into_val(&e);
+        let limit: Val = SpendingLimitAccountParams {
+            spending_limit: weekly_limit,
+            period_ledgers: PERIOD,
+        }
+        .into_val(&e);
+
+        let mut buy_policies: Map<Address, Val> = Map::new(&e);
+        buy_policies.set(config.swap_guard.clone(), guard);
+        let buy = smart_account::add_context_rule(
+            &e,
+            &ContextRuleType::CallContract(config.pool.clone()),
+            &String::from_str(&e, "keeper buy"),
+            Some(valid_until),
+            &agent,
+            &buy_policies,
+        );
+        let mut pay_policies: Map<Address, Val> = Map::new(&e);
+        pay_policies.set(config.spending_limit.clone(), limit);
+        pay_policies.set(config.swap_guard.clone(), guard);
+        let pay = smart_account::add_context_rule(
+            &e,
+            &ContextRuleType::CallContract(config.usdc.clone()),
+            &String::from_str(&e, "keeper pay"),
+            Some(valid_until),
+            &agent,
+            &pay_policies,
+        );
+
+        let keeper = KeeperInfo {
+            buy_rule: buy.id,
+            pay_rule: pay.id,
+            agent_key_hash,
+            weekly_limit,
+            max_price,
+            valid_until,
+        };
+        storage::set_keeper(&e, &keeper);
+        emit_keeper_granted(&e, &keeper, spot);
+    }
+
+    /// Renews the pass or changes its terms in place. The rule ids and the
+    /// spending history stay, so the rolling window is never reset.
+    ///
+    /// # Errors
+    ///
+    /// * [`VaultError::NoKeeper`] - There is no pass.
+    /// * [`VaultError::InvalidLimit`] - `weekly_limit` is below 1 USDC or
+    ///   above the vault's maximum.
+    /// * [`VaultError::InvalidExpiry`] - `valid_until` is not after the
+    ///   current ledger or is more than [`MAX_GRANT`] ahead.
+    /// * [`VaultError::InvalidPrice`] - `max_price` is not positive or is
+    ///   above pool spot x 1.05.
+    pub fn update_keeper(e: Env, weekly_limit: i128, max_price: i128, valid_until: u32) {
+        e.current_contract_address().require_auth();
+        e.storage()
+            .instance()
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_EXTEND_AMOUNT);
+        let mut keeper = storage::keeper_or_panic(&e);
+        let config = storage::get_config(&e);
+        let spot = check_terms(&e, &config, weekly_limit, max_price, valid_until);
+        let me = e.current_contract_address();
+
+        smart_account::update_context_rule_valid_until(&e, keeper.buy_rule, Some(valid_until));
+        let pay_rule =
+            smart_account::update_context_rule_valid_until(&e, keeper.pay_rule, Some(valid_until));
+        SpendingLimitClient::new(&e, &config.spending_limit).set_spending_limit(
+            &weekly_limit,
+            &pay_rule,
+            &me,
+        );
+        let guard = GuardClient::new(&e, &config.swap_guard);
+        guard.set_terms(&me, &keeper.buy_rule, &weekly_limit, &max_price);
+        guard.set_terms(&me, &keeper.pay_rule, &weekly_limit, &max_price);
+
+        keeper.weekly_limit = weekly_limit;
+        keeper.max_price = max_price;
+        keeper.valid_until = valid_until;
+        storage::set_keeper(&e, &keeper);
+        emit_keeper_updated(&e, &keeper, spot);
+    }
+
+    /// Revokes the pass: removes both keeper rules whole, with their
+    /// policies. Allowed in the reserved band.
+    ///
+    /// # Errors
+    ///
+    /// * [`VaultError::NoKeeper`] - There is no pass.
+    pub fn revoke_keeper(e: Env) {
+        e.current_contract_address().require_auth();
+        e.storage()
+            .instance()
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_EXTEND_AMOUNT);
+        let keeper = storage::keeper_or_panic(&e);
+        smart_account::remove_context_rule(&e, keeper.buy_rule);
+        smart_account::remove_context_rule(&e, keeper.pay_rule);
+        storage::remove_keeper(&e);
+        emit_keeper_revoked(&e, &keeper);
     }
 
     /// The vault's configuration.
@@ -270,6 +480,70 @@ pub fn check_lms_leaf(mark: u32, q: u32) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// Checks a pass's terms and returns the pool spot price used for the price
+/// bound (USDC base units per whole USTRY, rounded down).
+fn check_terms(
+    e: &Env,
+    config: &VaultConfig,
+    weekly_limit: i128,
+    max_price: i128,
+    valid_until: u32,
+) -> i128 {
+    if weekly_limit < MIN_WEEKLY_LIMIT || weekly_limit > config.max_weekly_limit {
+        panic_with_error!(e, VaultError::InvalidLimit);
+    }
+    let now = e.ledger().sequence();
+    let latest = now
+        .checked_add(MAX_GRANT)
+        .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow));
+    if valid_until <= now || valid_until > latest {
+        panic_with_error!(e, VaultError::InvalidExpiry);
+    }
+    let spot = pool_spot(e, config);
+    let bound = spot
+        .checked_mul(PRICE_BOUND_NUM)
+        .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow))
+        / PRICE_BOUND_DEN;
+    if max_price <= 0 || max_price > bound {
+        panic_with_error!(e, VaultError::InvalidPrice);
+    }
+    spot
+}
+
+/// Spot price of the constant-product pool from its reserves:
+/// `reserve(USDC) * PRICE_SCALE / reserve(USTRY)`, rounded down.
+fn pool_spot(e: &Env, config: &VaultConfig) -> i128 {
+    let reserves = PoolClient::new(e, &config.pool).get_reserves();
+    let (Some(usdc), Some(ustry)) = (
+        reserves.get(config.usdc_idx),
+        reserves.get(config.ustry_idx),
+    ) else {
+        panic_with_error!(e, VaultError::InvalidPrice)
+    };
+    let usdc =
+        i128::try_from(usdc).unwrap_or_else(|_| panic_with_error!(e, VaultError::MathOverflow));
+    let ustry =
+        i128::try_from(ustry).unwrap_or_else(|_| panic_with_error!(e, VaultError::MathOverflow));
+    if ustry == 0 || usdc == 0 {
+        panic_with_error!(e, VaultError::InvalidPrice);
+    }
+    usdc.checked_mul(PRICE_SCALE)
+        .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow))
+        / ustry
+}
+
+fn guard_params(config: &VaultConfig, weekly_limit: i128, max_price: i128) -> GuardParams {
+    GuardParams {
+        pool: config.pool.clone(),
+        usdc: config.usdc.clone(),
+        usdc_idx: config.usdc_idx,
+        ustry_idx: config.ustry_idx,
+        per_buy_max: weekly_limit,
+        max_price,
+        period: PERIOD,
+    }
+}
+
 /// The proof-of-possession message both owner keys sign at construction:
 /// `sha256("bondfire/v1/pop" || network_id || XDR(vault address) ||
 /// mldsa_key_hash || lms_pk)`. It binds the proof to this network, this
@@ -314,6 +588,26 @@ fn manages_keeper(e: &Env, contexts: &Vec<Context>) -> bool {
 #[soroban_sdk::contractclient(name = "VerifierClient")]
 pub trait VerifierInterface {
     fn verify(e: Env, hash: Bytes, key_data: Bytes, sig_data: Bytes) -> bool;
+}
+
+#[soroban_sdk::contractclient(name = "PoolClient")]
+pub trait PoolInterface {
+    fn get_reserves(e: Env) -> Vec<u128>;
+}
+
+#[soroban_sdk::contractclient(name = "SpendingLimitClient")]
+pub trait SpendingLimitInterface {
+    fn set_spending_limit(
+        e: Env,
+        spending_limit: i128,
+        context_rule: ContextRule,
+        smart_account: Address,
+    );
+}
+
+#[soroban_sdk::contractclient(name = "GuardClient")]
+pub trait GuardInterface {
+    fn set_terms(e: Env, account: Address, rule_id: u32, per_buy_max: i128, max_price: i128);
 }
 
 #[cfg(test)]

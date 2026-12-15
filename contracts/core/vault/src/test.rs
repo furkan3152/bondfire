@@ -599,3 +599,691 @@ proptest! {
         }
     }
 }
+
+// ------------------ keeper's pass ------------------
+
+use bondfire_swap_guard::{min_out_floor, GuardError, SwapGuard, SwapGuardClient};
+use soroban_sdk::{contract, contractimpl, symbol_short, testutils::Ledger as _};
+use stellar_accounts::policies::{spending_limit, Policy};
+use stellar_accounts::smart_account::ContextRule;
+
+use crate::{KeeperGranted, KeeperInfo, KeeperRevoked, MAX_GRANT, PERIOD};
+
+/// The OpenZeppelin spending-limit policy for these tests. It delegates to
+/// the same `stellar_accounts::policies::spending_limit` functions as the
+/// unmodified example in `contracts/core/spending-limit`, whose module is
+/// private and so cannot be registered from here.
+#[contract]
+pub struct SpendingLimitPolicy;
+
+#[contractimpl]
+impl Policy for SpendingLimitPolicy {
+    type AccountParams = spending_limit::SpendingLimitAccountParams;
+
+    fn enforce(
+        e: &Env,
+        context: Context,
+        authenticated_signers: Vec<Signer>,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
+        spending_limit::enforce(
+            e,
+            &context,
+            &authenticated_signers,
+            &context_rule,
+            &smart_account,
+        )
+    }
+
+    fn install(
+        e: &Env,
+        install_params: Self::AccountParams,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
+        spending_limit::install(e, &install_params, &context_rule, &smart_account)
+    }
+
+    fn uninstall(e: &Env, context_rule: ContextRule, smart_account: Address) {
+        spending_limit::uninstall(e, &context_rule, &smart_account)
+    }
+}
+
+#[contractimpl]
+impl SpendingLimitPolicy {
+    pub fn get_spending_limit_data(
+        e: Env,
+        context_rule_id: u32,
+        smart_account: Address,
+    ) -> spending_limit::SpendingLimitData {
+        spending_limit::get_spending_limit_data(&e, context_rule_id, &smart_account)
+    }
+
+    pub fn set_spending_limit(
+        e: Env,
+        spending_limit: i128,
+        context_rule: ContextRule,
+        smart_account: Address,
+    ) {
+        spending_limit::set_spending_limit(&e, spending_limit, &context_rule, &smart_account)
+    }
+}
+
+/// A test double of the pool: only its reserves, which set the spot price.
+#[contract]
+pub struct TestPool;
+
+#[contractimpl]
+impl TestPool {
+    pub fn set_reserves(e: Env, reserves: Vec<u128>) {
+        e.storage().instance().set(&symbol_short!("r"), &reserves);
+    }
+
+    pub fn get_reserves(e: Env) -> Vec<u128> {
+        e.storage()
+            .instance()
+            .get(&symbol_short!("r"))
+            .expect("reserves set by the test")
+    }
+}
+
+const USDC: i128 = 10_000_000;
+const AGENT_HASH: [u8; 32] = [0xa9; 32];
+const WEEKLY: i128 = 20 * USDC;
+/// Reserves as measured on mainnet on 15 Dec: USTRY (index 0), USDC (1).
+const RESERVE_USTRY: u128 = 10_159_215_771_321;
+const RESERVE_USDC: u128 = 10_987_297_531_219;
+
+pub(crate) struct KeeperCamp {
+    pub camp: Camp,
+    pub guard: SwapGuardClient<'static>,
+    pub limits: SpendingLimitPolicyClient<'static>,
+    pub spot: i128,
+}
+
+fn keeper_camp() -> KeeperCamp {
+    let e = Env::default();
+    e.ledger().set_sequence_number(10_000);
+    let mut cfg = config(&e);
+    cfg.swap_guard = e.register(SwapGuard, ());
+    cfg.spending_limit = e.register(SpendingLimitPolicy, ());
+    cfg.pool = e.register(TestPool, ());
+    TestPoolClient::new(&e, &cfg.pool).set_reserves(&vec![&e, RESERVE_USTRY, RESERVE_USDC]);
+    let guard = SwapGuardClient::new(&e, &cfg.swap_guard);
+    let limits = SpendingLimitPolicyClient::new(&e, &cfg.spending_limit);
+    let spot = (RESERVE_USDC as i128) * 10_000_000 / (RESERVE_USTRY as i128);
+    let camp = deploy_with(e, cfg, 0);
+    KeeperCamp {
+        camp,
+        guard,
+        limits,
+        spot,
+    }
+}
+
+impl KeeperCamp {
+    fn e(&self) -> &Env {
+        &self.camp.e
+    }
+
+    fn agent_hash(&self) -> BytesN<32> {
+        BytesN::from_array(self.e(), &AGENT_HASH)
+    }
+
+    fn agent_signer(&self) -> Signer {
+        Signer::External(
+            self.camp.config.mldsa_verifier.clone(),
+            Bytes::from_array(self.e(), &AGENT_HASH),
+        )
+    }
+
+    fn ceiling(&self) -> i128 {
+        self.spot * 103 / 100
+    }
+
+    fn valid_until(&self) -> u32 {
+        self.e().ledger().sequence() + MAX_GRANT
+    }
+
+    /// Grants with owner auth mocked; owner authorization itself is tested
+    /// through `__check_auth` above.
+    fn grant(&self, weekly: i128) -> KeeperInfo {
+        self.e().mock_all_auths();
+        self.camp.vault.grant_keeper(
+            &self.agent_hash(),
+            &weekly,
+            &self.ceiling(),
+            &self.valid_until(),
+        );
+        self.e().set_auths(&[]);
+        self.camp.vault.keeper().expect("granted")
+    }
+
+    fn swap_ctx(&self, amount: i128, out_min: i128) -> Context {
+        let e = self.e();
+        let cfg = &self.camp.config;
+        Context::Contract(ContractContext {
+            contract: cfg.pool.clone(),
+            fn_name: Symbol::new(e, "swap"),
+            args: vec![
+                e,
+                self.camp.address().into_val(e),
+                cfg.usdc_idx.into_val(e),
+                cfg.ustry_idx.into_val(e),
+                (amount as u128).into_val(e),
+                (out_min as u128).into_val(e),
+            ],
+        })
+    }
+
+    fn pay_ctx(&self, contract: &Address, amount: i128) -> Context {
+        let e = self.e();
+        Context::Contract(ContractContext {
+            contract: contract.clone(),
+            fn_name: Symbol::new(e, "transfer"),
+            args: vec![
+                e,
+                self.camp.address().into_val(e),
+                self.camp.config.pool.into_val(e),
+                amount.into_val(e),
+            ],
+        })
+    }
+
+    /// The agent's authorization of `contexts` under `rule_ids`.
+    fn agent_auth(&self, payload: &BytesN<32>, rule_ids: Vec<u32>) -> AuthPayload {
+        let e = self.e();
+        let digest = self.camp.digest(payload, &rule_ids);
+        let mut signers = Map::new(e);
+        signers.set(
+            self.agent_signer(),
+            double_signature(e, &Bytes::from_array(e, &AGENT_HASH), &digest),
+        );
+        AuthPayload {
+            signers,
+            context_rule_ids: rule_ids,
+        }
+    }
+
+    /// A keeper buy of `amount` USDC: the two contexts the host passes to
+    /// `__check_auth` for `pool.swap` with its `usdc.transfer`, signed by the
+    /// agent under the buy and pay rules.
+    fn try_buy(
+        &self,
+        keeper: &KeeperInfo,
+        amount: i128,
+    ) -> Result<(), Result<SmartAccountError, soroban_sdk::InvokeError>> {
+        let e = self.e();
+        let out_min = min_out_floor(e, amount, keeper.max_price);
+        let contexts = vec![
+            e,
+            self.swap_ctx(amount, out_min),
+            self.pay_ctx(&self.camp.config.usdc, amount),
+        ];
+        let payload = BytesN::from_array(e, &[amount as u8; 32]);
+        let auth = self.agent_auth(&payload, vec![e, keeper.buy_rule, keeper.pay_rule]);
+        self.camp.check_auth(&payload, auth, &contexts)
+    }
+
+    fn advance(&self, ledgers: u32) {
+        let now = self.e().ledger().sequence();
+        self.e().ledger().set_sequence_number(now + ledgers);
+    }
+}
+
+#[test]
+fn grant_installs_two_guarded_rules() {
+    let k = keeper_camp();
+    k.e().mock_all_auths();
+    let valid_until = k.valid_until();
+    k.camp
+        .vault
+        .grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &valid_until);
+    let events = k.e().events().all();
+    assert!(events.events().contains(
+        &KeeperGranted {
+            agent_key_hash: k.agent_hash(),
+            weekly_limit: WEEKLY,
+            max_price: k.ceiling(),
+            valid_until,
+            spot: k.spot
+        }
+        .to_xdr(k.e(), &k.camp.address())
+    ));
+    let keeper = k.camp.vault.keeper().expect("granted");
+    assert_eq!((keeper.buy_rule, keeper.pay_rule), (1, 2));
+    assert_eq!(
+        (keeper.weekly_limit, keeper.max_price),
+        (WEEKLY, k.ceiling())
+    );
+
+    let buy = k.camp.vault.get_context_rule(&1);
+    assert_eq!(
+        buy.context_type,
+        ContextRuleType::CallContract(k.camp.config.pool.clone())
+    );
+    assert_eq!(buy.signers, vec![k.e(), k.agent_signer()]);
+    assert_eq!(buy.policies, vec![k.e(), k.camp.config.swap_guard.clone()]);
+    assert_eq!(buy.valid_until, Some(keeper.valid_until));
+    let pay = k.camp.vault.get_context_rule(&2);
+    assert_eq!(
+        pay.context_type,
+        ContextRuleType::CallContract(k.camp.config.usdc.clone())
+    );
+    assert_eq!(pay.policies.len(), 2);
+    assert!(pay.policies.contains(&k.camp.config.spending_limit));
+    assert!(pay.policies.contains(&k.camp.config.swap_guard));
+
+    let guard_rule = k
+        .guard
+        .rule(&k.camp.address(), &1)
+        .expect("guard installed");
+    assert_eq!(
+        (guard_rule.per_buy_max, guard_rule.max_price),
+        (WEEKLY, k.ceiling())
+    );
+    assert_eq!(
+        k.limits
+            .get_spending_limit_data(&2, &k.camp.address())
+            .spending_limit,
+        WEEKLY
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn grant_requires_owner() {
+    let k = keeper_camp();
+    k.camp
+        .vault
+        .grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+}
+
+#[test]
+fn grant_twice_fails_keeper_exists() {
+    let k = keeper_camp();
+    k.grant(WEEKLY);
+    k.e().mock_all_auths();
+    let r = k
+        .camp
+        .vault
+        .try_grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+    assert_eq!(r.err(), Some(Ok(VaultError::KeeperExists.into())));
+}
+
+fn grant_error(
+    k: &KeeperCamp,
+    agent: &BytesN<32>,
+    weekly: i128,
+    price: i128,
+    valid_until: u32,
+) -> Option<VaultError> {
+    k.e().mock_all_auths();
+    match k
+        .camp
+        .vault
+        .try_grant_keeper(agent, &weekly, &price, &valid_until)
+    {
+        Err(Ok(err)) => VaultError::try_from(err).ok(),
+        _ => None,
+    }
+}
+
+#[test]
+fn grant_rejects_limit_over_max() {
+    let k = keeper_camp();
+    let (a, p, v) = (k.agent_hash(), k.ceiling(), k.valid_until());
+    assert_eq!(
+        grant_error(&k, &a, MAX_WEEKLY_LIMIT + 1, p, v),
+        Some(VaultError::InvalidLimit)
+    );
+    assert_eq!(
+        grant_error(&k, &a, USDC - 1, p, v),
+        Some(VaultError::InvalidLimit)
+    );
+    assert_eq!(grant_error(&k, &a, 0, p, v), Some(VaultError::InvalidLimit));
+}
+
+#[test]
+fn grant_rejects_price_over_spot_bound() {
+    let k = keeper_camp();
+    let (a, v) = (k.agent_hash(), k.valid_until());
+    let bound = k.spot * 105 / 100;
+    assert_eq!(
+        grant_error(&k, &a, WEEKLY, bound + 1, v),
+        Some(VaultError::InvalidPrice)
+    );
+    assert_eq!(
+        grant_error(&k, &a, WEEKLY, 0, v),
+        Some(VaultError::InvalidPrice)
+    );
+    assert_eq!(grant_error(&k, &a, WEEKLY, bound, v), None);
+}
+
+#[test]
+fn grant_rejects_expiry_over_max() {
+    let k = keeper_camp();
+    let (a, p) = (k.agent_hash(), k.ceiling());
+    let now = k.e().ledger().sequence();
+    assert_eq!(
+        grant_error(&k, &a, WEEKLY, p, now + MAX_GRANT + 1),
+        Some(VaultError::InvalidExpiry)
+    );
+    assert_eq!(
+        grant_error(&k, &a, WEEKLY, p, now),
+        Some(VaultError::InvalidExpiry)
+    );
+}
+
+#[test]
+fn grant_rejects_owner_key_as_agent() {
+    let k = keeper_camp();
+    let owner = BytesN::from_array(k.e(), &OWNER_MLDSA_HASH);
+    assert_eq!(
+        grant_error(&k, &owner, WEEKLY, k.ceiling(), k.valid_until()),
+        Some(VaultError::AgentKeyIsOwnerKey)
+    );
+}
+
+#[test]
+fn grant_rejects_empty_pool() {
+    let k = keeper_camp();
+    TestPoolClient::new(k.e(), &k.camp.config.pool).set_reserves(&vec![k.e(), 0u128, RESERVE_USDC]);
+    assert_eq!(
+        grant_error(&k, &k.agent_hash(), WEEKLY, 10_000_000, k.valid_until()),
+        Some(VaultError::InvalidPrice)
+    );
+}
+
+#[test]
+fn update_applies_same_spot_bound() {
+    let k = keeper_camp();
+    k.grant(WEEKLY);
+    k.e().mock_all_auths();
+    let r = k
+        .camp
+        .vault
+        .try_update_keeper(&WEEKLY, &(k.spot * 105 / 100 + 1), &k.valid_until());
+    assert_eq!(r.err(), Some(Ok(VaultError::InvalidPrice.into())));
+}
+
+#[test]
+fn update_and_revoke_need_a_keeper() {
+    let k = keeper_camp();
+    k.e().mock_all_auths();
+    assert_eq!(
+        k.camp
+            .vault
+            .try_update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until())
+            .err(),
+        Some(Ok(VaultError::NoKeeper.into()))
+    );
+    assert_eq!(
+        k.camp.vault.try_revoke_keeper().err(),
+        Some(Ok(VaultError::NoKeeper.into()))
+    );
+}
+
+// ------------------ the agent path ------------------
+
+#[test]
+fn agent_buy_within_limit_ok() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, 15 * USDC).is_ok());
+    let stats = k.guard.stats(&k.camp.address());
+    assert_eq!((stats.buys, stats.usdc_in), (1, 15 * USDC));
+    assert_eq!(
+        k.limits
+            .get_spending_limit_data(&keeper.pay_rule, &k.camp.address())
+            .cached_total_spent,
+        15 * USDC
+    );
+}
+
+#[test]
+fn agent_buy_over_limit_fails() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, 15 * USDC).is_ok());
+    k.advance(1);
+    // 15 + 10 > 20: OpenZeppelin's SpendingLimitExceeded (3221).
+    assert_eq!(
+        vault_error(k.try_buy(&keeper, 10 * USDC)),
+        Some(spending_limit::SpendingLimitError::SpendingLimitExceeded as u32)
+    );
+    assert!(k.try_buy(&keeper, 5 * USDC).is_ok());
+}
+
+#[test]
+fn agent_limit_rolls_after_period() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, WEEKLY).is_ok());
+    k.advance(PERIOD - 1);
+    assert!(k.try_buy(&keeper, USDC).is_err());
+    k.advance(1);
+    assert!(k.try_buy(&keeper, WEEKLY).is_ok());
+}
+
+#[test]
+fn renew_does_not_reset_weekly_window() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, WEEKLY).is_ok());
+    k.advance(100);
+    k.e().mock_all_auths();
+    k.camp
+        .vault
+        .update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until());
+    k.e().set_auths(&[]);
+    let renewed = k.camp.vault.keeper().expect("still granted");
+    assert_eq!(
+        (renewed.buy_rule, renewed.pay_rule),
+        (keeper.buy_rule, keeper.pay_rule)
+    );
+    k.advance(1);
+    assert!(
+        k.try_buy(&renewed, USDC).is_err(),
+        "the window of the first buy still applies"
+    );
+}
+
+#[test]
+fn update_raises_limit_at_once() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, WEEKLY).is_ok());
+    k.e().mock_all_auths();
+    k.camp
+        .vault
+        .update_keeper(&(2 * WEEKLY), &k.ceiling(), &k.valid_until());
+    k.e().set_auths(&[]);
+    k.advance(1);
+    let keeper = k.camp.vault.keeper().expect("granted");
+    assert!(k.try_buy(&keeper, WEEKLY).is_ok());
+    assert!(k.try_buy(&keeper, USDC).is_err());
+}
+
+#[test]
+fn update_on_expired_rules_revives() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    k.advance(keeper.valid_until - k.e().ledger().sequence() + 1);
+    assert_eq!(
+        vault_error(k.try_buy(&keeper, USDC)),
+        Some(SmartAccountError::UnvalidatedContext as u32)
+    );
+    k.e().mock_all_auths();
+    k.camp
+        .vault
+        .update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until());
+    k.e().set_auths(&[]);
+    assert!(k
+        .try_buy(&k.camp.vault.keeper().expect("granted"), USDC)
+        .is_ok());
+}
+
+#[test]
+fn revoke_removes_both_rules() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    k.e().mock_all_auths();
+    k.camp.vault.revoke_keeper();
+    let events = k.e().events().all();
+    assert!(events.events().contains(
+        &KeeperRevoked {
+            buy_rule: 1,
+            pay_rule: 2
+        }
+        .to_xdr(k.e(), &k.camp.address())
+    ));
+    k.e().set_auths(&[]);
+    assert!(k.camp.vault.keeper().is_none());
+    assert!(k.camp.vault.try_get_context_rule(&1).is_err());
+    assert!(k.camp.vault.try_get_context_rule(&2).is_err());
+    assert!(k.guard.rule(&k.camp.address(), &1).is_none());
+    assert!(k.try_buy(&keeper, USDC).is_err(), "agent_revoked_fails");
+    // Rule 0 is untouched.
+    assert_eq!(k.camp.vault.get_context_rule(&0).signers.len(), 2);
+}
+
+#[test]
+fn revoke_then_grant_again_ok() {
+    let k = keeper_camp();
+    let first = k.grant(WEEKLY);
+    assert!(k.try_buy(&first, USDC).is_ok());
+    k.e().mock_all_auths();
+    k.camp.vault.revoke_keeper();
+    k.e().set_auths(&[]);
+    let second = k.grant(WEEKLY);
+    assert_eq!((second.buy_rule, second.pay_rule), (3, 4));
+    // regrant_does_not_reset_weekly_window: the guard carries the window.
+    k.advance(1);
+    let early = k.try_buy(&second, USDC);
+    assert_eq!(vault_error(early), Some(GuardError::TooEarly as u32));
+    k.advance(PERIOD);
+    assert!(k.try_buy(&second, USDC).is_ok());
+}
+
+#[test]
+fn agent_cannot_use_rule_0() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let amount = USDC;
+    let contexts = vec![
+        e,
+        k.swap_ctx(amount, min_out_floor(e, amount, keeper.max_price)),
+        k.pay_ctx(&k.camp.config.usdc, amount),
+    ];
+    let payload = BytesN::from_array(e, &[1; 32]);
+    let auth = k.agent_auth(&payload, vec![e, 0, 0]);
+    // Rule 0 has no policy, so OpenZeppelin requires both owner signers.
+    assert_eq!(
+        vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+        Some(SmartAccountError::UnvalidatedContext as u32)
+    );
+}
+
+#[test]
+fn agent_cannot_transfer_ustry() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let contexts = vec![e, k.pay_ctx(&k.camp.config.ustry, USDC)];
+    let payload = BytesN::from_array(e, &[2; 32]);
+    for rule in [keeper.buy_rule, keeper.pay_rule] {
+        let auth = k.agent_auth(&payload, vec![e, rule]);
+        assert_eq!(
+            vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+            Some(SmartAccountError::UnvalidatedContext as u32)
+        );
+    }
+}
+
+#[test]
+fn agent_cannot_call_vault() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    for f in ["grant_keeper", "update_keeper", "revoke_keeper"] {
+        let contexts = vec![e, k.camp.call_vault(f)];
+        let payload = BytesN::from_array(e, &[3; 32]);
+        let auth = k.agent_auth(&payload, vec![e, keeper.buy_rule]);
+        assert_eq!(
+            vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+            Some(SmartAccountError::UnvalidatedContext as u32),
+            "{f}"
+        );
+    }
+}
+
+#[test]
+fn agent_cannot_call_policy() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let call = Context::Contract(ContractContext {
+        contract: k.camp.config.swap_guard.clone(),
+        fn_name: Symbol::new(e, "set_terms"),
+        args: Vec::new(e),
+    });
+    let payload = BytesN::from_array(e, &[4; 32]);
+    let auth = k.agent_auth(&payload, vec![e, keeper.pay_rule]);
+    assert_eq!(
+        vault_error(k.camp.check_auth(&payload, auth, &vec![e, call])),
+        Some(SmartAccountError::UnvalidatedContext as u32)
+    );
+}
+
+#[test]
+fn agent_swap_without_transfer_records_nothing() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let contexts = vec![
+        e,
+        k.swap_ctx(USDC, min_out_floor(e, USDC, keeper.max_price)),
+    ];
+    let payload = BytesN::from_array(e, &[5; 32]);
+    let auth = k.agent_auth(&payload, vec![e, keeper.buy_rule]);
+    assert!(k.camp.check_auth(&payload, auth, &contexts).is_ok());
+    assert_eq!(k.guard.stats(&k.camp.address()).buys, 0);
+}
+
+#[test]
+fn agent_transfer_without_swap_fails() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let contexts = vec![e, k.pay_ctx(&k.camp.config.usdc, USDC)];
+    let payload = BytesN::from_array(e, &[6; 32]);
+    let auth = k.agent_auth(&payload, vec![e, keeper.pay_rule]);
+    assert_eq!(
+        vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+        Some(GuardError::UnpairedTransfer as u32)
+    );
+}
+
+#[test]
+fn owner_sig_bound_to_rule_ids() {
+    let k = keeper_camp();
+    k.grant(WEEKLY);
+    let e = k.e();
+    let payload = BytesN::from_array(e, &[7; 32]);
+    let contexts = vec![e, k.pay_ctx(&k.camp.config.usdc, USDC)];
+    // Owner signatures made for rule 0, presented with rule id 2.
+    let mut auth = k.camp.owner_payload(&payload, 1, 1, true, true);
+    auth.context_rule_ids = vec![e, 2];
+    assert!(k.camp.check_auth(&payload, auth, &contexts).is_err());
+    assert_eq!(k.camp.vault.lms_next_leaf(), 1);
+}
+
+#[test]
+fn owner_can_take_out_while_keeper_granted() {
+    let k = keeper_camp();
+    k.grant(WEEKLY);
+    assert!(k.camp.owner_take_out(1));
+}

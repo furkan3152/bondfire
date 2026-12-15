@@ -282,7 +282,6 @@ dependencies = [
  "bondfire-test-keys",
  "bondfire-verifier-doubles",
  "bondfire-verifier-lms",
- "multisig-spending-limit-policy-example",
  "proptest",
  "soroban-sdk",
  "stellar-accounts",

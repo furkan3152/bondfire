@@ -1,4 +1,6 @@
-use soroban_sdk::{contracttype, Address, BytesN, Env};
+use soroban_sdk::{contracttype, panic_with_error, Address, BytesN, Env};
+
+use crate::VaultError;
 
 // ################## TYPES ##################
 
@@ -86,6 +88,10 @@ pub fn get_keeper(e: &Env) -> Option<KeeperInfo> {
     e.storage().instance().get(&VaultStorageKey::Keeper)
 }
 
+pub fn keeper_or_panic(e: &Env) -> KeeperInfo {
+    get_keeper(e).unwrap_or_else(|| panic_with_error!(e, VaultError::NoKeeper))
+}
+
 pub fn get_lms_next_leaf(e: &Env) -> u32 {
     e.storage()
         .instance()
@@ -103,6 +109,14 @@ pub fn set_guardians(e: &Env, guardians: &Guardians) {
     e.storage()
         .instance()
         .set(&VaultStorageKey::Guardians, guardians);
+}
+
+pub fn set_keeper(e: &Env, keeper: &KeeperInfo) {
+    e.storage().instance().set(&VaultStorageKey::Keeper, keeper);
+}
+
+pub fn remove_keeper(e: &Env) {
+    e.storage().instance().remove(&VaultStorageKey::Keeper);
 }
 
 pub fn set_lms_next_leaf(e: &Env, next: u32) {
