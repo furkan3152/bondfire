@@ -3,7 +3,7 @@
 # workspace, which excludes this directory.
 [workspace]
 resolver = "2"
-members = ["verifier-ml-dsa-65"]
+members = ["verifier-ml-dsa-65", "integration-tests"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,16 @@
+[package]
+name = "bondfire-integration-tests"
+description = "Cross-workspace suite: the release wasm of every Bondfire contract with real ML-DSA-65 and LMS signatures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+fips204 = { workspace = true }
+bondfire-test-keys = { path = "../../core/tests/test-keys" }

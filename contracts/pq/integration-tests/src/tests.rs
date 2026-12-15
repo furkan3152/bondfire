@@ -1,0 +1,368 @@
+//! The release wasm of every contract (from `wasm/`, built by
+//! `scripts/build-contracts.sh`) in the soroban-sdk 30 test environment, with
+//! real ML-DSA-65 signatures (Protocol 30 host function) and real LMS
+//! signatures. Costs are measured with VM metering on.
+
+extern crate std;
+
+use std::sync::OnceLock;
+
+use bondfire_test_keys::LmsTestKey;
+use fips204::{
+    ml_dsa_65,
+    traits::{KeyGen, SerDes, Signer as _},
+};
+use soroban_sdk::{
+    auth::{Context, ContractContext},
+    contract, contractimpl, contracttype, symbol_short,
+    testutils::{Address as _, Ledger as _},
+    vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, IntoVal, Map, Symbol, Val, Vec,
+};
+
+mod factory {
+    soroban_sdk::contractimport!(file = "../../../wasm/bondfire_factory.wasm");
+}
+mod vault {
+    soroban_sdk::contractimport!(file = "../../../wasm/bondfire_vault.wasm");
+}
+mod guard {
+    soroban_sdk::contractimport!(file = "../../../wasm/bondfire_swap_guard.wasm");
+}
+const LMS_VERIFIER: &[u8] = include_bytes!("../../../../wasm/bondfire_verifier_lms.wasm");
+const MLDSA_VERIFIER: &[u8] = include_bytes!("../../../../wasm/bondfire_verifier_ml_dsa_65.wasm");
+const SPENDING_LIMIT: &[u8] =
+    include_bytes!("../../../../wasm/multisig_spending_limit_policy_example.wasm");
+
+/// The message every `External` signer of an OpenZeppelin smart account
+/// signs is `sha256(XDR(AuthDigestPreimage))`; same layout as
+/// `stellar_accounts::smart_account::AuthDigestPreimage`.
+#[contracttype]
+struct AuthDigestPreimage {
+    account: Address,
+    signature_payload: BytesN<32>,
+    context_rule_ids: Vec<u32>,
+}
+
+/// A pool double: reserves only (they set the spot price for the grant).
+#[contract]
+pub struct TestPool;
+
+#[contractimpl]
+impl TestPool {
+    pub fn set_reserves(e: Env, reserves: Vec<u128>) {
+        e.storage().instance().set(&symbol_short!("r"), &reserves);
+    }
+
+    pub fn get_reserves(e: Env) -> Vec<u128> {
+        e.storage()
+            .instance()
+            .get(&symbol_short!("r"))
+            .expect("set by the test")
+    }
+}
+
+/// Owner cost limit (SPEC 6.1): both owner signatures under 30M CPU.
+const OWNER_AUTH_CPU_LIMIT: u64 = 30_000_000;
+/// Keeper buy limit (SPEC 6.1): one ML-DSA signature and both policies under
+/// 12M CPU.
+const AGENT_AUTH_CPU_LIMIT: u64 = 12_000_000;
+
+struct MlDsaKey {
+    public_key: [u8; 1952],
+    private_key: ml_dsa_65::PrivateKey,
+}
+
+impl MlDsaKey {
+    fn new(seed: u8) -> Self {
+        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
+        Self {
+            public_key: pk.into_bytes(),
+            private_key: sk,
+        }
+    }
+
+    fn key_hash(&self, e: &Env) -> BytesN<32> {
+        e.crypto()
+            .sha256(&Bytes::from_slice(e, &self.public_key))
+            .to_bytes()
+    }
+
+    /// `sig_data` for the ML-DSA verifier: `public_key || signature`.
+    fn sign(&self, e: &Env, message: &[u8]) -> Bytes {
+        let sig = self
+            .private_key
+            .try_sign_with_seed(&[0x11; 32], message, &[])
+            .expect("valid key");
+        let mut out = Bytes::from_slice(e, &self.public_key);
+        out.append(&Bytes::from_slice(e, &sig));
+        out
+    }
+}
+
+fn owner_lms() -> &'static LmsTestKey {
+    static KEY: OnceLock<LmsTestKey> = OnceLock::new();
+    KEY.get_or_init(|| LmsTestKey::new([0x3e; 16], [0x4f; 32]))
+}
+
+fn bytes_vec(b: &Bytes) -> std::vec::Vec<u8> {
+    let mut out = std::vec![0u8; b.len() as usize];
+    b.copy_into_slice(&mut out);
+    out
+}
+
+struct World {
+    e: Env,
+    config: factory::VaultConfig,
+    camp: Address,
+    owner: MlDsaKey,
+    pool: Address,
+}
+
+fn world() -> World {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+    e.ledger().set_sequence_number(50_000);
+    let pool = e.register(TestPool, ());
+    TestPoolClient::new(&e, &pool).set_reserves(&vec![
+        &e,
+        10_159_215_771_321u128,
+        10_987_297_531_219u128,
+    ]);
+    let config = factory::VaultConfig {
+        mldsa_verifier: e.register(MLDSA_VERIFIER, ()),
+        lms_verifier: e.register(LMS_VERIFIER, ()),
+        spending_limit: e.register(SPENDING_LIMIT, ()),
+        swap_guard: e.register(guard::WASM, ()),
+        pool: pool.clone(),
+        usdc: Address::generate(&e),
+        ustry: Address::generate(&e),
+        usdc_idx: 1,
+        ustry_idx: 0,
+        max_weekly_limit: 1_000_000_000,
+    };
+    let vault_hash = e.deployer().upload_contract_wasm(vault::WASM);
+    let factory_id = e.register(factory::WASM, (vault_hash, config.clone()));
+    let f = factory::Client::new(&e, &factory_id);
+
+    // Deploy a camp with real proofs of possession.
+    let owner = MlDsaKey::new(1);
+    let key_hash = owner.key_hash(&e);
+    let lms_pk = BytesN::from_array(&e, &owner_lms().public_key());
+    let salt = BytesN::from_array(&e, &[9; 32]);
+    let camp = f.predict_address(&key_hash, &lms_pk, &salt);
+    let mut input = Bytes::from_slice(&e, b"bondfire/v1/pop");
+    input.append(&e.ledger().network_id().into());
+    input.append(&camp.clone().to_xdr(&e));
+    input.append(&key_hash.clone().into());
+    input.append(&lms_pk.clone().into());
+    let pop = bytes_vec(&e.crypto().sha256(&input).into());
+    let deployed = f.deploy(
+        &key_hash,
+        &lms_pk,
+        &owner.sign(&e, &pop),
+        &Bytes::from_slice(&e, &owner_lms().sign(0, &pop)),
+        &salt,
+    );
+    assert_eq!(deployed, camp);
+    World {
+        e,
+        config,
+        camp,
+        owner,
+        pool,
+    }
+}
+
+impl World {
+    fn vault(&self) -> vault::Client<'_> {
+        vault::Client::new(&self.e, &self.camp)
+    }
+
+    fn digest(&self, payload: &BytesN<32>, rule_ids: &Vec<u32>) -> std::vec::Vec<u8> {
+        let preimage = AuthDigestPreimage {
+            account: self.camp.clone(),
+            signature_payload: payload.clone(),
+            context_rule_ids: rule_ids.clone(),
+        };
+        bytes_vec(&self.e.crypto().sha256(&preimage.to_xdr(&self.e)).into())
+    }
+
+    fn take_out(&self) -> Context {
+        let e = &self.e;
+        Context::Contract(ContractContext {
+            contract: self.config.ustry.clone(),
+            fn_name: Symbol::new(e, "transfer"),
+            args: vec![
+                e,
+                self.camp.into_val(e),
+                Address::generate(e).into_val(e),
+                10i128.into_val(e),
+            ],
+        })
+    }
+
+    /// Runs `__check_auth` of the camp wasm and returns the CPU it used.
+    fn check_auth(
+        &self,
+        payload: &BytesN<32>,
+        auth: vault::AuthPayload,
+        contexts: &Vec<Context>,
+    ) -> Result<u64, ()> {
+        self.e.cost_estimate().budget().reset_unlimited();
+        let auth: Val = auth.into_val(&self.e);
+        let r = self.e.try_invoke_contract_check_auth::<soroban_sdk::Error>(
+            &self.camp, payload, auth, contexts,
+        );
+        let cpu = self.e.cost_estimate().budget().cpu_instruction_cost();
+        r.map(|_| cpu).map_err(|_| ())
+    }
+
+    fn owner_auth(&self, payload: &BytesN<32>, q: u32, mldsa: &MlDsaKey) -> vault::AuthPayload {
+        let e = &self.e;
+        let rule_ids = vec![e, 0u32];
+        let digest = self.digest(payload, &rule_ids);
+        let mut signers = Map::new(e);
+        signers.set(
+            vault::Signer::External(self.config.mldsa_verifier.clone(), mldsa.key_hash(e).into()),
+            mldsa.sign(e, &digest),
+        );
+        signers.set(
+            vault::Signer::External(
+                self.config.lms_verifier.clone(),
+                Bytes::from_array(e, &owner_lms().public_key()),
+            ),
+            Bytes::from_slice(e, &owner_lms().sign(q, &digest)),
+        );
+        vault::AuthPayload {
+            signers,
+            context_rule_ids: rule_ids,
+        }
+    }
+}
+
+#[test]
+fn owner_auth_with_real_mldsa_and_lms() {
+    let w = world();
+    assert_eq!(w.vault().lms_next_leaf(), 1);
+    let payload = BytesN::from_array(&w.e, &[1; 32]);
+    let cpu = w
+        .check_auth(
+            &payload,
+            w.owner_auth(&payload, 1, &w.owner),
+            &vec![&w.e, w.take_out()],
+        )
+        .expect("owner authorized");
+    std::println!("owner authorization (ML-DSA-65 + LMS, wasm, metered): cpu={cpu}");
+    assert!(
+        cpu < OWNER_AUTH_CPU_LIMIT,
+        "owner authorization {cpu} >= {OWNER_AUTH_CPU_LIMIT}"
+    );
+    assert_eq!(w.vault().lms_next_leaf(), 2);
+}
+
+#[test]
+fn owner_auth_rejects_another_mldsa_key() {
+    let w = world();
+    let payload = BytesN::from_array(&w.e, &[2; 32]);
+    let stranger = MlDsaKey::new(2);
+    assert!(w
+        .check_auth(
+            &payload,
+            w.owner_auth(&payload, 1, &stranger),
+            &vec![&w.e, w.take_out()]
+        )
+        .is_err());
+    assert_eq!(w.vault().lms_next_leaf(), 1);
+}
+
+#[test]
+fn owner_auth_rejects_tampered_mldsa_signature() {
+    let w = world();
+    let payload = BytesN::from_array(&w.e, &[3; 32]);
+    let mut auth = w.owner_auth(&payload, 1, &w.owner);
+    let signer = vault::Signer::External(
+        w.config.mldsa_verifier.clone(),
+        w.owner.key_hash(&w.e).into(),
+    );
+    let mut sig = auth.signers.get(signer.clone()).expect("signed");
+    let last = sig.len() - 1;
+    sig.set(last, sig.get(last).expect("non-empty") ^ 1);
+    auth.signers.set(signer, sig);
+    assert!(w
+        .check_auth(&payload, auth, &vec![&w.e, w.take_out()])
+        .is_err());
+}
+
+#[test]
+fn keeper_buy_with_real_mldsa_agent_key() {
+    let w = world();
+    let e = &w.e;
+    let agent = MlDsaKey::new(7);
+    let weekly = 20 * 10_000_000i128;
+    let spot = 10_987_297_531_219i128 * 10_000_000 / 10_159_215_771_321;
+    let ceiling = spot * 103 / 100;
+
+    e.mock_all_auths();
+    w.vault().grant_keeper(
+        &agent.key_hash(e),
+        &weekly,
+        &ceiling,
+        &(e.ledger().sequence() + 100_000),
+    );
+    e.set_auths(&[]);
+    let keeper = w.vault().keeper().expect("granted");
+
+    let amount = 10 * 10_000_000i128;
+    let out_min = (amount * 10_000_000 + ceiling - 1) / ceiling;
+    let contexts = vec![
+        e,
+        Context::Contract(ContractContext {
+            contract: w.pool.clone(),
+            fn_name: Symbol::new(e, "swap"),
+            args: vec![
+                e,
+                w.camp.into_val(e),
+                1u32.into_val(e),
+                0u32.into_val(e),
+                (amount as u128).into_val(e),
+                (out_min as u128).into_val(e),
+            ],
+        }),
+        Context::Contract(ContractContext {
+            contract: w.config.usdc.clone(),
+            fn_name: Symbol::new(e, "transfer"),
+            args: vec![
+                e,
+                w.camp.into_val(e),
+                w.pool.into_val(e),
+                amount.into_val(e),
+            ],
+        }),
+    ];
+    let payload = BytesN::from_array(e, &[4; 32]);
+    let rule_ids = vec![e, keeper.buy_rule, keeper.pay_rule];
+    let digest = w.digest(&payload, &rule_ids);
+    let mut signers = Map::new(e);
+    signers.set(
+        vault::Signer::External(w.config.mldsa_verifier.clone(), agent.key_hash(e).into()),
+        agent.sign(e, &digest),
+    );
+    let auth = vault::AuthPayload {
+        signers,
+        context_rule_ids: rule_ids,
+    };
+
+    let cpu = w
+        .check_auth(&payload, auth, &contexts)
+        .expect("keeper buy authorized");
+    std::println!("keeper buy authorization (ML-DSA-65 + spending limit + swap guard, wasm, metered): cpu={cpu}");
+    assert!(
+        cpu < AGENT_AUTH_CPU_LIMIT,
+        "keeper buy authorization {cpu} >= {AGENT_AUTH_CPU_LIMIT}"
+    );
+
+    let g = guard::Client::new(e, &w.config.swap_guard);
+    assert_eq!(g.stats(&w.camp).usdc_in, amount);
+}
