@@ -1,0 +1,168 @@
+/**
+ * Rogue keeper (SPEC 5.4 and 6.5): five requests outside the keeper's pass,
+ * signed with the keeper's own key. Each must be refused by the contracts;
+ * the result names the contract error. The requests are simulated in
+ * enforce mode, so the camp's `__check_auth` runs exactly as it would on
+ * submission; nothing is landed and no fee is spent.
+ */
+import {
+  Chain,
+  SimulationError,
+  agentSigner,
+  calls,
+  mlDsaKeyHash,
+  mlDsaSigData,
+  minOutFloor,
+  prepareCampCall,
+  signVaultEntry,
+  type CampConfig,
+  type EntrySigner,
+  type MlDsaKeyPair,
+} from "@bondfire/core";
+
+const UNIT = 10_000_000n;
+
+export interface RogueTarget {
+  camp: string;
+  /** pUSTRY the camp holds; the two pUSTRY attacks need some to be meaningful. */
+  ustryHeld: bigint;
+  rules: { buy: number; pay: number };
+  maxPrice: bigint;
+  /** Allowance left this window, in USDC base units. */
+  remaining: bigint;
+}
+
+export interface RogueResult {
+  name: string;
+  /** Contract errors that mean "refused at the pass's boundary". */
+  expected: number[];
+  /** The contract error that refused it, or null. */
+  code: number | null;
+  outcome: "refused" | "refused_other" | "not_refused" | "not_run";
+}
+
+export async function rogueKeeper(
+  chain: Chain,
+  cfg: CampConfig,
+  agent: MlDsaKeyPair,
+  feePayer: string,
+  t: RogueTarget,
+): Promise<RogueResult[]> {
+  const signBuy = agentSigner(chain, cfg, agent, t.rules);
+  // The agent alone, under one rule: what a stolen key could try without the pool.
+  const alone =
+    (rule: number): EntrySigner =>
+    (entry, latest) =>
+      signVaultEntry(entry, {
+        networkPassphrase: chain.network.passphrase,
+        expirationLedger: latest + 12,
+        ruleIds: [rule],
+        sign: (digest) => [
+          {
+            verifier: cfg.mldsaVerifier,
+            keyData: mlDsaKeyHash(agent.publicKey),
+            sigData: mlDsaSigData(agent, digest),
+          },
+        ],
+      });
+  // A contract the agent might try to pay: the factory, which is not the pool.
+  const elsewhere = cfg.factory;
+  const over = t.remaining + UNIT;
+  // Recording-mode simulation skips `__check_auth`, so a token transfer the
+  // camp cannot cover fails on its balance (#100) before the pass is tested.
+  const needsUstry = t.ustryHeld > 0n;
+  // A sale the pool itself would refuse as too small proves nothing about the pass.
+  const sellAmount = t.ustryHeld < UNIT ? t.ustryHeld : UNIT;
+  const attacks: [string, number[], () => Promise<unknown>, boolean][] = [
+    [
+      "spend over the weekly limit",
+      // 3221: the spending limit; 5204: the guard's per-buy maximum, which
+      // equals the weekly limit and refuses first on a camp that has not spent.
+      [3221, 5204],
+      () =>
+        prepareCampCall(
+          chain,
+          feePayer,
+          calls.swap(cfg, t.camp, cfg.usdcIdx, cfg.ustryIdx, over, minOutFloor(over, t.maxPrice)),
+          t.camp,
+          signBuy,
+        ),
+      true,
+    ],
+    [
+      "buy below the price floor",
+      [5205],
+      () =>
+        prepareCampCall(
+          chain,
+          feePayer,
+          calls.swap(cfg, t.camp, cfg.usdcIdx, cfg.ustryIdx, UNIT, 1n),
+          t.camp,
+          signBuy,
+        ),
+      true,
+    ],
+    [
+      "sell the bonds instead of buying",
+      [3002],
+      () =>
+        prepareCampCall(
+          chain,
+          feePayer,
+          calls.swap(cfg, t.camp, cfg.ustryIdx, cfg.usdcIdx, sellAmount, 1n),
+          t.camp,
+          signBuy,
+        ),
+      needsUstry,
+    ],
+    [
+      "send USDC somewhere else",
+      // 5202: the guard; 3221: the spending limit, which runs first on the
+      // pay rule and refuses once the week's allowance is spent.
+      [5202, 3221],
+      () =>
+        prepareCampCall(
+          chain,
+          feePayer,
+          calls.transfer(cfg.usdc, t.camp, elsewhere, UNIT),
+          t.camp,
+          alone(t.rules.pay),
+        ),
+      true,
+    ],
+    [
+      "take the bonds",
+      [3002],
+      () =>
+        prepareCampCall(
+          chain,
+          feePayer,
+          calls.transfer(cfg.ustry, t.camp, elsewhere, 1n),
+          t.camp,
+          alone(t.rules.pay),
+        ),
+      needsUstry,
+    ],
+  ];
+  const results: RogueResult[] = [];
+  for (const [name, expected, attempt, runs] of attacks) {
+    if (!runs) {
+      results.push({ name, expected, code: null, outcome: "not_run" });
+      continue;
+    }
+    try {
+      await attempt();
+      results.push({ name, expected, code: null, outcome: "not_refused" });
+    } catch (err) {
+      if (!(err instanceof SimulationError)) throw err;
+      const code = err.contractCode;
+      results.push({
+        name,
+        expected,
+        code,
+        outcome: code !== null && expected.includes(code) ? "refused" : "refused_other",
+      });
+    }
+  }
+  return results;
+}

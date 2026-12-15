@@ -31,14 +31,12 @@ import {
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import {
-  SimulationError,
   agentSigner,
   calls,
   deployCamp,
   minOutFloor,
   nextLeaf,
   ownerSigner,
-  prepareCampCall,
   submitCampCall,
   type CampConfig,
 } from "../packages/core/src/camp.ts";
@@ -53,8 +51,7 @@ import {
   seedToWords,
 } from "../packages/core/src/keys.ts";
 import { addr, i128, u128, u32 } from "../packages/core/src/scval.ts";
-import { signVaultEntry } from "../packages/core/src/auth.ts";
-import { mlDsaSigData } from "../packages/core/src/keys.ts";
+import { rogueKeeper } from "../packages/practice/src/rogue.ts";
 
 const UNIT = 10_000_000n;
 const config = JSON.parse(
@@ -200,108 +197,20 @@ async function main(): Promise<void> {
 
   // 7. Rogue keeper: each request is outside the pass and must be refused
   // by the contracts, with the error code the rule implies.
-  const agentAlone =
-    (rule: number) =>
-    async (e: Parameters<ReturnType<typeof agentSigner>>[0], latestLedger: number) =>
-      signVaultEntry(e, {
-        networkPassphrase: chain.network.passphrase,
-        expirationLedger: latestLedger + 12,
-        ruleIds: [rule],
-        sign: (digest) => [
-          {
-            verifier: camp.mldsaVerifier,
-            keyData: mlDsaKeyHash(agent.publicKey),
-            sigData: mlDsaSigData(agent, digest),
-          },
-        ],
-      });
-  const signBuy = agentSigner(chain, camp, agent, rules);
-  const fee = feePayer.publicKey();
-  // A contract the agent might try to pay: the factory (not the pool).
-  const elsewhere = camp.factory;
-  const attacks: [string, number, () => ReturnType<typeof prepareCampCall>][] = [
-    [
-      "spend over the weekly limit",
-      3221,
-      () =>
-        prepareCampCall(
-          chain,
-          fee,
-          calls.swap(
-            camp,
-            vault,
-            camp.usdcIdx,
-            camp.ustryIdx,
-            11n * UNIT,
-            minOutFloor(11n * UNIT, maxPrice),
-          ),
-          vault,
-          signBuy,
-        ),
-    ],
-    [
-      "buy below the price floor",
-      5205,
-      () =>
-        prepareCampCall(
-          chain,
-          fee,
-          calls.swap(camp, vault, camp.usdcIdx, camp.ustryIdx, 2n * UNIT, 1n),
-          vault,
-          signBuy,
-        ),
-    ],
-    [
-      "sell the bonds instead of buying",
-      3002,
-      () =>
-        prepareCampCall(
-          chain,
-          fee,
-          calls.swap(camp, vault, camp.ustryIdx, camp.usdcIdx, UNIT, 1n),
-          vault,
-          signBuy,
-        ),
-    ],
-    [
-      "send USDC somewhere else",
-      5202,
-      () =>
-        prepareCampCall(
-          chain,
-          fee,
-          calls.transfer(camp.usdc, vault, elsewhere, 2n * UNIT),
-          vault,
-          agentAlone(rules.pay),
-        ),
-    ],
-    [
-      "take the bonds",
-      3002,
-      () =>
-        prepareCampCall(
-          chain,
-          fee,
-          calls.transfer(camp.ustry, vault, elsewhere, 1n),
-          vault,
-          agentAlone(rules.pay),
-        ),
-    ],
-  ];
-  for (const [name, expected, attempt] of attacks) {
-    try {
-      await attempt();
-      throw new Error(`rogue keeper: "${name}" was NOT rejected`);
-    } catch (err) {
-      if (!(err instanceof SimulationError)) throw err;
-      if (err.contractCode !== expected) {
-        throw new Error(
-          `rogue keeper: "${name}" rejected with ${err.contractCode ?? err.detail}, expected ${expected}`,
-          { cause: err },
-        );
-      }
-      say("rogue keeper rejected", `${name}: Error(Contract, #${expected})`);
+  const rogue = await rogueKeeper(chain, camp, agent, feePayer.publicKey(), {
+    camp: vault,
+    rules,
+    maxPrice,
+    remaining: weekly - amount,
+    ustryHeld: ustryBought,
+  });
+  for (const r of rogue) {
+    if (r.outcome !== "refused") {
+      throw new Error(
+        `rogue keeper: "${r.name}" ${r.outcome} (code ${String(r.code)}, expected ${r.expected.join(" or ")})`,
+      );
     }
+    say("rogue keeper rejected", `${r.name}: Error(Contract, #${String(r.code)})`);
   }
 
   // 8. Take out: camp -> entry wallet (owner, rule 0), sell, send with a memo.

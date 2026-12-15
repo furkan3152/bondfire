@@ -1,0 +1,22 @@
+{
+  "name": "@bondfire/practice",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
+    "@bondfire/core": "0.1.0",
+    "@bondfire/keeper": "0.1.0",
+    "@stellar/stellar-sdk": "17.5.0",
+    "@fastify/static": "10.1.12",
+    "fastify": "5.12.8",
+    "tsx": "4.23.16"
+  }
+}
