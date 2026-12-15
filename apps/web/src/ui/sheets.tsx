@@ -1,11 +1,13 @@
 /** The sheets: Add wood, Keeper's pass, Take out, and the menu (SPEC 5.2). */
 import { useEffect, useState } from "react";
 
-import { FUNDING_MIN, UNIT, toUnits, type CampChain, type CampView } from "../chain/camp.ts";
+import type { CampChain } from "../chain/camp.ts";
+import { FUNDING_MIN, UNIT, toUnits, type CampView } from "../chain/constants.ts";
 import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "../env.ts";
 import type { Scene } from "../scene/scene.ts";
 import type { Toast } from "../App.tsx";
-import { CopyButton, HoldButton, Qr, Sheet, groups, usd } from "./common.tsx";
+import { CopyButton, HoldButton, Sheet, groups, usd } from "./common.tsx";
+import { Qr } from "./qr.tsx";
 import type { strings } from "./strings.ts";
 
 type T = ReturnType<typeof strings>;

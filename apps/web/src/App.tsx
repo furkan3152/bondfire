@@ -2,13 +2,13 @@
  * The owner app (SPEC 5): one scene, three numbers, three actions. First
  * run is the only sequence of screens; everything else is a sheet.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CampChain, FUNDING_MIN, KEEPER_PERIOD, type CampView } from "./chain/camp.ts";
+import type { CampChain } from "./chain/camp.ts";
+import { FUNDING_MIN, KEEPER_PERIOD, type CampView } from "./chain/constants.ts";
 import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
 import { Scene } from "./scene/scene.ts";
 import { loadCamp, saveCamp, unlock, isPin } from "./store/secure.ts";
-import { AddWoodSheet, MenuSheet, PassSheet, TakeOutSheet } from "./ui/sheets.tsx";
 import { usd } from "./ui/common.tsx";
 import { strings, type Lang } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
@@ -31,6 +31,16 @@ interface RecoveryFile {
   words: string[];
 }
 
+// The sheets and the Stellar SDK load after the first paint (SPEC 5.3 budget).
+const AddWoodSheet = lazy(() =>
+  import("./ui/sheets.tsx").then((m) => ({ default: m.AddWoodSheet })),
+);
+const PassSheet = lazy(() => import("./ui/sheets.tsx").then((m) => ({ default: m.PassSheet })));
+const TakeOutSheet = lazy(() =>
+  import("./ui/sheets.tsx").then((m) => ({ default: m.TakeOutSheet })),
+);
+const MenuSheet = lazy(() => import("./ui/sheets.tsx").then((m) => ({ default: m.MenuSheet })));
+
 const IN_APP = /FBAN|FBAV|Instagram|Line\/|Twitter|TelegramBot|; wv\)/i;
 
 export function App() {
@@ -45,7 +55,17 @@ export function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const worker = useMemo(() => new KeyWorker(), []);
-  const chain = useMemo(() => (owner ? new CampChain(worker, owner) : null), [worker, owner]);
+  const [chain, setChain] = useState<CampChain | null>(null);
+  useEffect(() => {
+    if (!owner) return;
+    let live = true;
+    void import("./chain/camp.ts").then((m) => {
+      if (live) setChain(new m.CampChain(worker, owner));
+    });
+    return () => {
+      live = false;
+    };
+  }, [worker, owner]);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
   const [camp, setCamp] = useState<string | null>(null);
@@ -404,59 +424,61 @@ export function App() {
               </button>
             </p>
           )}
-          {sheet === "wood" && chain && camp && view && (
-            <AddWoodSheet
-              t={t}
-              chain={chain}
-              camp={camp}
-              view={view}
-              onClose={() => {
-                setSheet(null);
-              }}
-              onToast={say}
-              onRefresh={refresh}
-            />
-          )}
-          {sheet === "pass" && chain && camp && view && (
-            <PassSheet
-              t={t}
-              chain={chain}
-              camp={camp}
-              view={view}
-              scene={scene.current}
-              onClose={() => {
-                setSheet(null);
-              }}
-              onToast={say}
-              onRefresh={refresh}
-            />
-          )}
-          {sheet === "takeout" && chain && camp && view && (
-            <TakeOutSheet
-              t={t}
-              chain={chain}
-              camp={camp}
-              view={view}
-              scene={scene.current}
-              onClose={() => {
-                setSheet(null);
-              }}
-              onToast={say}
-              onRefresh={refresh}
-            />
-          )}
-          {sheet === "menu" && (
-            <MenuSheet
-              t={t}
-              view={view}
-              onClose={() => {
-                setSheet(null);
-              }}
-              onLang={() => {
-                setLang(lang === "en" ? "tr" : "en");
-              }}
-            />
-          )}
+          <Suspense fallback={null}>
+            {sheet === "wood" && chain && camp && view && (
+              <AddWoodSheet
+                t={t}
+                chain={chain}
+                camp={camp}
+                view={view}
+                onClose={() => {
+                  setSheet(null);
+                }}
+                onToast={say}
+                onRefresh={refresh}
+              />
+            )}
+            {sheet === "pass" && chain && camp && view && (
+              <PassSheet
+                t={t}
+                chain={chain}
+                camp={camp}
+                view={view}
+                scene={scene.current}
+                onClose={() => {
+                  setSheet(null);
+                }}
+                onToast={say}
+                onRefresh={refresh}
+              />
+            )}
+            {sheet === "takeout" && chain && camp && view && (
+              <TakeOutSheet
+                t={t}
+                chain={chain}
+                camp={camp}
+                view={view}
+                scene={scene.current}
+                onClose={() => {
+                  setSheet(null);
+                }}
+                onToast={say}
+                onRefresh={refresh}
+              />
+            )}
+            {sheet === "menu" && (
+              <MenuSheet
+                t={t}
+                view={view}
+                onClose={() => {
+                  setSheet(null);
+                }}
+                onLang={() => {
+                  setLang(lang === "en" ? "tr" : "en");
+                }}
+              />
+            )}
+          </Suspense>
         </main>
       )}
     </div>
