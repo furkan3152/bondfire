@@ -23,7 +23,7 @@ import {
 } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry, type ExternalSignature } from "./auth.ts";
-import type { Chain, SorobanResult } from "./chain.ts";
+import type { Chain, SorobanResult, TxSigner } from "./chain.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
 import { addr, bytes, i128, u128, u32 } from "./scval.ts";
@@ -73,6 +73,18 @@ export async function submitCampCall(
   const prepared = await prepareCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
   prepared.sign(feePayer);
   return chain.send(prepared);
+}
+
+/** {@link submitCampCall} with the envelope signed by a {@link TxSigner}. */
+export async function submitCampCallWith(
+  chain: Chain,
+  feePayer: TxSigner,
+  call: ContractCall,
+  camp: string,
+  signCamp: EntrySigner,
+): Promise<SorobanResult> {
+  const prepared = await prepareCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
+  return chain.send(await feePayer.signTransaction(prepared));
 }
 
 /** Everything of {@link submitCampCall} except the envelope signature. */
@@ -191,6 +203,45 @@ export function ownerSigner(
     });
 }
 
+/** The owner's public keys, for signing with keys held elsewhere. */
+export interface OwnerPublic {
+  mldsaPublicKey: Uint8Array;
+  lmsPublicKey: Uint8Array;
+}
+
+/**
+ * Rule-0 signer whose two signatures come from `signDigest` (the browser's
+ * key worker). It must return ML-DSA `sig_data` (public key || signature)
+ * and an LMS signature at `leaf`; the leaf inside the LMS signature is
+ * checked before anything is sent.
+ */
+export function remoteOwnerSigner(
+  chain: Chain,
+  config: CampConfig,
+  owner: OwnerPublic,
+  leaf: number,
+  signDigest: (digest: Uint8Array, leaf: number) => Promise<{ mldsa: Uint8Array; lms: Uint8Array }>,
+): EntrySigner {
+  return (entry, latest) =>
+    signVaultEntry(entry, {
+      networkPassphrase: chain.network.passphrase,
+      expirationLedger: latest + OWNER_AUTH_LEDGERS,
+      ruleIds: new Array<number>(countInvocations(entry.rootInvocation)).fill(0),
+      sign: async (digest): Promise<ExternalSignature[]> => {
+        const sigs = await signDigest(digest, leaf);
+        if (signatureLeaf(sigs.lms) !== leaf) throw new Error("LMS signature uses another leaf");
+        return [
+          {
+            verifier: config.mldsaVerifier,
+            keyData: mlDsaKeyHash(owner.mldsaPublicKey),
+            sigData: sigs.mldsa,
+          },
+          { verifier: config.lmsVerifier, keyData: owner.lmsPublicKey, sigData: sigs.lms },
+        ];
+      },
+    });
+}
+
 /** An entry signer for a keeper buy: rules `[buy, pay]` and the agent key. */
 export function agentSigner(
   chain: Chain,
@@ -230,7 +281,7 @@ export function popMessage(
 ): Uint8Array {
   const parts = [
     POP_DOMAIN,
-    hash(Buffer.from(networkPassphrase)),
+    hash(new TextEncoder().encode(networkPassphrase)),
     new Address(camp).toScVal().toXdr(),
     mldsaKeyHashBytes,
     lmsPublicKey,
@@ -241,7 +292,7 @@ export function popMessage(
     input.set(p, o);
     o += p.length;
   }
-  return hash(Buffer.from(input));
+  return hash(input);
 }
 
 /** The camp address the factory gives these keys and salt. */

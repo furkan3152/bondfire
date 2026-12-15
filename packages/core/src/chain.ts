@@ -17,6 +17,8 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 
+import { fromHex, toHex } from "./hex.ts";
+
 import type { Network } from "./keys.ts";
 
 export interface NetworkSettings {
@@ -95,6 +97,33 @@ export class Chain {
     return this.send(prepared);
   }
 
+  /** Like {@link submitSoroban}, with the envelope signed by `signer` (e.g. a key worker). */
+  async submitSorobanWith(signer: TxSigner, operation: xdr.Operation): Promise<SorobanResult> {
+    const account = await this.rpc.getAccount(signer.publicKey());
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.network.passphrase,
+    })
+      .addOperation(operation)
+      .setTimeout(120)
+      .build();
+    const prepared = await this.rpc.prepareTransaction(tx);
+    return this.send(await signer.signTransaction(prepared));
+  }
+
+  /** Invokes `method` on `contract`, the envelope signed by `signer`. */
+  async invokeWith(
+    signer: TxSigner,
+    contract: string,
+    method: string,
+    args: xdr.ScVal[],
+  ): Promise<SorobanResult> {
+    return this.submitSorobanWith(
+      signer,
+      Operation.invokeContractFunction({ contract, function: method, args }),
+    );
+  }
+
   /** Sends a signed transaction and waits for its final status. */
   async send(tx: Transaction): Promise<SorobanResult> {
     const sent = await this.rpc.sendTransaction(tx);
@@ -146,7 +175,7 @@ export class Chain {
   async uploadWasm(source: Keypair, wasm: Uint8Array): Promise<string> {
     const result = await this.submitSoroban(source, Operation.uploadContractWasm({ wasm }));
     if (result.returnValue === null) throw new Error("upload returned no hash");
-    return Buffer.from(scValToNative(result.returnValue) as Uint8Array).toString("hex");
+    return toHex(scValToNative(result.returnValue) as Uint8Array);
   }
 
   /** Deploys a contract from an uploaded wasm with constructor arguments. */
@@ -160,7 +189,7 @@ export class Chain {
       source,
       Operation.createCustomContract({
         address: new Address(source.publicKey()),
-        wasmHash: Buffer.from(wasmHash, "hex"),
+        wasmHash: fromHex(wasmHash),
         constructorArgs,
         ...(salt === undefined ? {} : { salt }),
       }),
@@ -181,6 +210,22 @@ export class Chain {
       Operation.invokeContractFunction({ contract, function: method, args }),
     );
   }
+}
+
+/** Signs transaction envelopes without exposing the key (a Keypair or a worker). */
+export interface TxSigner {
+  publicKey(): string;
+  signTransaction(tx: Transaction): Promise<Transaction>;
+}
+
+export function keypairSigner(kp: Keypair): TxSigner {
+  return {
+    publicKey: () => kp.publicKey(),
+    signTransaction: (tx) => {
+      tx.sign(kp);
+      return Promise.resolve(tx);
+    },
+  };
 }
 
 export interface SorobanResult {
