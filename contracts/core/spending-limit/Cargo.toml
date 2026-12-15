@@ -1,0 +1,24 @@
+# OpenZeppelin Stellar Contracts v0.8.0,
+# examples/multisig-smart-account/spending-limit-policy (MIT, Copyright (c)
+# OpenZeppelin). The source files in src/ are copied byte for byte and are not
+# modified; this manifest keeps the upstream package name, crate type and
+# dependencies so the release wasm equals a build of the upstream example.
+[package]
+name = "multisig-spending-limit-policy-example"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/OpenZeppelin/stellar-contracts"
+publish = false
+version = "0.8.0"
+authors = ["OpenZeppelin"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+stellar-accounts = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

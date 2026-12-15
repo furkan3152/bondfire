@@ -110,7 +110,7 @@ jobs:
           curl -sSLO https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
           echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
           tar xzf cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/.cargo/bin"
-          cargo llvm-cov --locked --ignore-filename-regex '(^|/)test\.rs$' --fail-under-lines 90
+          cargo llvm-cov --locked --ignore-filename-regex '((^|/)test\.rs|/spending-limit/src/.*)$' --fail-under-lines 90
       - name: Install Stellar CLI 30.0.1
         run: |
           curl -sSL -o stellar.tgz https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz
@@ -122,6 +122,17 @@ jobs:
             "batch_canonicalize_key canonicalize_key verify"
           scripts/check-contract-wasm.sh Cargo.toml bondfire-swap-guard bondfire-swap-guard \
             "enforce install rule set_terms stats uninstall"
+      - name: spending_limit_wasm_equals_unmodified_example
+        run: |
+          # 96b51fd0... is the wasm of OpenZeppelin stellar-contracts v0.8.0
+          # examples/multisig-smart-account/spending-limit-policy built
+          # unmodified with Stellar CLI 30.0.1 (docs/DESIGN.md).
+          upstream=https://raw.githubusercontent.com/OpenZeppelin/stellar-contracts/v0.8.0/examples/multisig-smart-account/spending-limit-policy/src
+          for f in lib.rs contract.rs; do
+            curl -sSL "$upstream/$f" | cmp - "contracts/core/spending-limit/src/$f"
+          done
+          stellar contract build --package multisig-spending-limit-policy-example --out-dir "$RUNNER_TEMP/sl"
+          echo "96b51fd0c67c146c526f607a6b84b37417be25efb2d19fc000caf26e4b0195f5  $RUNNER_TEMP/sl/multisig_spending_limit_policy_example.wasm" | sha256sum -c -
 
   supply-chain:
     name: supply chain (cargo deny, cargo audit)
