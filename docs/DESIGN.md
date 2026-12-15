@@ -94,8 +94,16 @@ Every dependency, with the reason it is needed.
 | Crate or package | Version | Where | Why |
 |---|---|---|---|
 | `soroban-sdk` | `=30.0.0` | `contracts/pq` | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30 |
+| `soroban-sdk` | `=28.0.0` | root workspace (`contracts/core`) | The version OpenZeppelin `stellar-accounts` 0.8.0 is built on; the vault, guard, factory and LMS verifier share it so they test against the real account library |
 | `fips204` | `=0.4.6` | `contracts/pq`, dev-dependency only | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0) |
 | `@noble/post-quantum` | `0.8.0` | not a project dependency | Used once, outside the repository, to generate the cross-implementation test vector `noble-ml-dsa-65.json`; the generator script is committed next to it |
+
+### Advisories in the dependency graph (15 Dec)
+
+`cargo deny` and `cargo audit` run in CI for both workspaces.
+
+- Four advisories are ignored, with reasons in `deny.toml` and `.cargo/audit.toml`: RUSTSEC-2026-0387 (crypto-bigint), RUSTSEC-2026-0620 (curve25519-dalek 4.1.3), RUSTSEC-2026-0543 (chrono) and RUSTSEC-2024-0436 (paste). Each crate reaches Bondfire only through `soroban-env-host`, the native test environment that soroban-sdk pins, and CI fails if any of them appears in the `wasm32v1-none` dependency graph of a contract.
+- heapless 0.8.0 is in the wasm graph of every soroban-sdk 28 contract, through `stellar-strkey` 0.0.16. `cargo audit` reports nine "unsound" warnings for it (RUSTSEC-2026-0574 to -0582). They concern `IndexMap`, `Deque`, `SortedLinkedList`, `FindMutView`, the treiber stack, `Spsc` and generic `Drop` unwinding. `stellar-strkey` uses only `heapless::String` and `heapless::Vec` of bytes, whose drops cannot panic, and contracts are built with `panic = "abort"`. The warnings are informational and do not fail the job. The fixed heapless version can only arrive through a soroban-sdk release.
 
 ## Departures from the plan
 
