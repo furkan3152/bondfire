@@ -43,13 +43,15 @@ for (const [name, v] of Object.entries(report.vulnerabilities ?? {})) {
     const walk = (node, path) => {
       for (const [dep, child] of Object.entries(node.dependencies ?? {})) {
         const next = [...path, dep];
-        if (dep === name && child.version && !child.version.startsWith("4.")) paths.push(next.join(" > "));
+        if (dep === name && child.version && !child.version.startsWith("4."))
+          paths.push(next.join(" > "));
         walk(child, next);
       }
     };
     walk(tree, []);
     const outside = paths.filter((p) => !p.includes(exception.onlyUnder));
-    if (outside.length > 0) failures.push(`${id} reached outside ${exception.onlyUnder}: ${outside.join("; ")}`);
+    if (outside.length > 0)
+      failures.push(`${id} reached outside ${exception.onlyUnder}: ${outside.join("; ")}`);
     else console.log(`reviewed exception ${id} (${name}) only under ${exception.onlyUnder}`);
   }
 }

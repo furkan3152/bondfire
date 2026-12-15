@@ -30,9 +30,14 @@ while (todo.length > 0) {
   reachable.add(file);
   if (!file.endsWith(".js")) continue;
   const code = readFileSync(new URL(file, dist), "utf8");
-  for (const m of code.matchAll(/["'`](?:\.\/|\/assets\/|assets\/)([\w.-]+\.js)["'`]/g)) todo.push(`assets/${m[1]}`);
+  for (const m of code.matchAll(/["'`](?:\.\/|\/assets\/|assets\/)([\w.-]+\.js)["'`]/g))
+    todo.push(`assets/${m[1]}`);
 }
-const leaks = [...reachable].filter((f) => f.endsWith(".js") && /StellarWalletsKit|stellar-wallets-kit|swk-/.test(readFileSync(new URL(f, dist), "utf8")));
+const leaks = [...reachable].filter(
+  (f) =>
+    f.endsWith(".js") &&
+    /StellarWalletsKit|stellar-wallets-kit|swk-/.test(readFileSync(new URL(f, dist), "utf8")),
+);
 if (leaks.length > 0) {
   console.error(`owner app reaches Wallets Kit code: ${leaks.join(", ")}`);
   process.exit(1);
