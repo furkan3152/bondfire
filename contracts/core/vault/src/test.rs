@@ -1293,7 +1293,8 @@ fn owner_can_take_out_while_keeper_granted() {
 /// The client (`packages/core/src/auth.ts`) must produce the same digest and
 /// `AuthPayload` bytes as OpenZeppelin's types. Both test suites read the
 /// same fixture.
-const AUTH_VECTORS: &str = include_str!("../../../../packages/core/test/fixtures/auth-vectors.json");
+const AUTH_VECTORS: &str =
+    include_str!("../../../../packages/core/test/fixtures/auth-vectors.json");
 
 fn fixture_field(name: &str) -> std::string::String {
     let key = std::format!("\"{name}\":");
@@ -1312,18 +1313,66 @@ fn auth_vectors_match_fixture() {
     use soroban_sdk::String as SorobanString;
     let e = Env::default();
     let account = Address::from_string(&SorobanString::from_str(&e, &fixture_field("account")));
-    let verifier_a = Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_a")));
-    let verifier_b = Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_b")));
+    let verifier_a =
+        Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_a")));
+    let verifier_b =
+        Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_b")));
     let payload = BytesN::from_array(&e, &[7u8; 32]);
 
-    let digest = AuthDigestPreimage { account, signature_payload: payload, context_rule_ids: vec![&e, 1u32, 2u32] }.digest(&e);
+    let digest = AuthDigestPreimage {
+        account,
+        signature_payload: payload,
+        context_rule_ids: vec![&e, 1u32, 2u32],
+    }
+    .digest(&e);
     assert_eq!(hex_of(&digest.into()), fixture_field("digest_rules_1_2"));
 
     let mut signers = Map::new(&e);
-    signers.set(Signer::External(verifier_b, Bytes::from_array(&e, &[2u8; 4])), Bytes::from_array(&e, &[0xbb; 3]));
-    signers.set(Signer::External(verifier_a.clone(), Bytes::from_array(&e, &[9u8; 4])), Bytes::from_array(&e, &[0xa9; 3]));
-    signers.set(Signer::External(verifier_a, Bytes::from_array(&e, &[1u8; 4])), Bytes::from_array(&e, &[0xa1; 3]));
-    let payload = AuthPayload { signers, context_rule_ids: vec![&e, 0u32] };
+    signers.set(
+        Signer::External(verifier_b, Bytes::from_array(&e, &[2u8; 4])),
+        Bytes::from_array(&e, &[0xbb; 3]),
+    );
+    signers.set(
+        Signer::External(verifier_a.clone(), Bytes::from_array(&e, &[9u8; 4])),
+        Bytes::from_array(&e, &[0xa9; 3]),
+    );
+    signers.set(
+        Signer::External(verifier_a, Bytes::from_array(&e, &[1u8; 4])),
+        Bytes::from_array(&e, &[0xa1; 3]),
+    );
+    let payload = AuthPayload {
+        signers,
+        context_rule_ids: vec![&e, 0u32],
+    };
     let val: Val = payload.into_val(&e);
     assert_eq!(hex_of(&val.to_xdr(&e)), fixture_field("auth_payload_xdr"));
+}
+
+#[test]
+fn pop_message_matches_fixture() {
+    use soroban_sdk::String as SorobanString;
+    let e = Env::default();
+    let passphrase = fixture_field("pop_network_passphrase");
+    let network_id = e
+        .crypto()
+        .sha256(&Bytes::from_slice(&e, passphrase.as_bytes()));
+    e.ledger()
+        .with_mut(|l| l.network_id = network_id.to_array());
+    let camp = Address::from_string(&SorobanString::from_str(&e, &fixture_field("account")));
+    let guardians = Guardians {
+        mldsa_key_hash: BytesN::from_array(&e, &[0x11; 32]),
+        lms_pk: BytesN::from_array(&e, &[0x22; 56]),
+    };
+    assert_eq!(
+        hex_of(&Bytes::from_array(&e, &[0x11; 32])),
+        fixture_field("pop_mldsa_key_hash")
+    );
+    assert_eq!(
+        hex_of(&Bytes::from_array(&e, &[0x22; 56])),
+        fixture_field("pop_lms_pk")
+    );
+    assert_eq!(
+        hex_of(&pop_message(&e, &camp, &guardians)),
+        fixture_field("pop_message")
+    );
 }
