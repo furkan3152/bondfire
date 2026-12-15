@@ -40,6 +40,10 @@ pub const SIGNATURE_LEN: u32 = 4 + OTS_SIGNATURE_LEN + 4 + H * N;
 pub const D_MESG: [u8; 2] = [0x81, 0x81];
 /// Domain separator for the LM-OTS public key hash (RFC 8554, section 4.3).
 pub const D_PBLC: [u8; 2] = [0x80, 0x80];
+/// Domain separator for leaf nodes of the Merkle tree (RFC 8554, section 5.3).
+pub const D_LEAF: [u8; 2] = [0x82, 0x82];
+/// Domain separator for interior nodes of the Merkle tree (RFC 8554, section 5.3).
+pub const D_INTR: [u8; 2] = [0x83, 0x83];
 
 // Offsets inside the signature.
 const SIG_OTS_TYPE: u32 = 4;
@@ -145,6 +149,65 @@ fn read_u32(bytes: &Bytes, offset: u32) -> u32 {
     let mut buf = [0u8; 4];
     bytes.slice(offset..offset + 4).copy_into_slice(&mut buf);
     u32::from_be_bytes(buf)
+}
+
+// ################## VERIFICATION ##################
+
+/// Verifies an LMS signature over `message` (RFC 8554, Algorithm 6). Returns
+/// `false` when the signature does not match the key; panics with a typed
+/// error when the key or signature is malformed (see [`parse_public_key`] and
+/// [`parse_signature`]).
+pub fn verify(e: &Env, key_data: &Bytes, sig_data: &Bytes, message: &Bytes) -> bool {
+    let key = parse_public_key(e, key_data);
+    let sig = parse_signature(e, sig_data);
+    let kc = ots_public_key_candidate(e, &key.id, sig.q, message, &sig.c, &sig.y);
+    root_from_path(e, &key.id, sig.q, &kc, &sig.path) == key.root
+}
+
+/// Computes the Merkle root implied by the one-time key candidate of leaf `q`
+/// and its authentication path (RFC 8554, Algorithm 6a, steps 4 to 7).
+///
+/// `path` must be `H * N` bytes; [`parse_signature`] guarantees it.
+pub fn root_from_path(
+    e: &Env,
+    id: &BytesN<16>,
+    q: u32,
+    kc: &BytesN<32>,
+    path: &Bytes,
+) -> BytesN<32> {
+    let id = id.to_array();
+    let mut node = LEAVES + q;
+
+    // tmp = H(I || u32str(node_num) || u16str(D_LEAF) || Kc)
+    let mut leaf = [0u8; 16 + 4 + 2 + 32];
+    leaf[..16].copy_from_slice(&id);
+    leaf[16..20].copy_from_slice(&node.to_be_bytes());
+    leaf[20..22].copy_from_slice(&D_LEAF);
+    leaf[22..].copy_from_slice(&kc.to_array());
+    let mut tmp = e.crypto().sha256(&Bytes::from_array(e, &leaf)).to_array();
+
+    // Interior: H(I || u32str(node_num / 2) || u16str(D_INTR) || left || right)
+    let mut interior = [0u8; 16 + 4 + 2 + 32 + 32];
+    interior[..16].copy_from_slice(&id);
+    interior[20..22].copy_from_slice(&D_INTR);
+    let mut sibling = [0u8; 32];
+    for i in 0..H {
+        path.slice(i * N..(i + 1) * N).copy_into_slice(&mut sibling);
+        interior[16..20].copy_from_slice(&(node / 2).to_be_bytes());
+        if node % 2 == 1 {
+            interior[22..54].copy_from_slice(&sibling);
+            interior[54..].copy_from_slice(&tmp);
+        } else {
+            interior[22..54].copy_from_slice(&tmp);
+            interior[54..].copy_from_slice(&sibling);
+        }
+        tmp = e
+            .crypto()
+            .sha256(&Bytes::from_array(e, &interior))
+            .to_array();
+        node /= 2;
+    }
+    BytesN::from_array(e, &tmp)
 }
 
 // ################## LM-OTS ##################

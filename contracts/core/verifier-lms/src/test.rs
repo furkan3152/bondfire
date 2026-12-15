@@ -10,8 +10,8 @@ use signature::RandomizedSignerMut;
 use soroban_sdk::{Bytes, BytesN, Env};
 
 use crate::lms::{
-    ots_public_key_candidate, parse_public_key, parse_signature, LEAVES, LMOTS_SHA256_N32_W4,
-    LMS_SHA256_M32_H10, PUBLIC_KEY_LEN, SIGNATURE_LEN,
+    ots_public_key_candidate, parse_public_key, parse_signature, verify, LEAVES,
+    LMOTS_SHA256_N32_W4, LMS_SHA256_M32_H10, PUBLIC_KEY_LEN, SIGNATURE_LEN,
 };
 
 /// A deterministic RNG for the reference signer: SplitMix64. It only draws
@@ -224,4 +224,62 @@ fn lms_ots_candidate_matches_reference_public_key() {
         &Bytes::from_slice(&e, &sig[36..]),
     );
     assert_ne!(other.to_array().as_slice(), k);
+}
+
+// ------------------ RFC 8554 vectors ------------------
+
+const RFC_TC2_TOP: &str = include_str!("../test-vectors/rfc8554-tc2-top.json");
+
+fn hex(s: &str) -> StdVec<u8> {
+    assert!(s.len().is_multiple_of(2), "hex string of odd length");
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex digit"))
+        .collect()
+}
+
+/// Reads a hex string field from a flat JSON test vector.
+fn json_field<'a>(json: &'a str, name: &str) -> &'a str {
+    let key = std::format!("\"{name}\":");
+    let after_key = json.find(&key).expect("field present") + key.len();
+    let start = after_key + json[after_key..].find('"').expect("opening quote") + 1;
+    let len = json[start..].find('"').expect("closing quote");
+    &json[start..start + len]
+}
+
+struct Vector {
+    key: Bytes,
+    sig: Bytes,
+    message: Bytes,
+}
+
+fn rfc_vector(e: &Env) -> Vector {
+    let key = hex(json_field(RFC_TC2_TOP, "public_key"));
+    let sig = hex(json_field(RFC_TC2_TOP, "signature"));
+    let message = hex(json_field(RFC_TC2_TOP, "message"));
+    assert_eq!((key.len(), sig.len(), message.len()), (56, 2508, 56));
+    Vector {
+        key: Bytes::from_slice(e, &key),
+        sig: Bytes::from_slice(e, &sig),
+        message: Bytes::from_slice(e, &message),
+    }
+}
+
+/// RFC 8554 Appendix F, Test Case 2: the top-level tree is
+/// `LMS_SHA256_M32_H10` / `LMOTS_SHA256_N32_W4`, and its signature (q = 3)
+/// signs the second-level public key.
+#[test]
+fn lms_rfc8554_vectors() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    assert!(verify(&e, &v.key, &v.sig, &v.message));
+}
+
+#[test]
+fn lms_rfc8554_vector_rejects_other_message() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    let mut message = v.message.clone();
+    message.set(0, message.get(0).expect("non-empty") ^ 0x01);
+    assert!(!verify(&e, &v.key, &v.sig, &message));
 }

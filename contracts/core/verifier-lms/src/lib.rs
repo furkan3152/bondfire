@@ -46,8 +46,6 @@ pub enum LmsVerifierError {
     UnsupportedOtsType = 5113,
     /// The leaf index `q` is 1,024 or more.
     LeafOutOfRange = 5114,
-    /// The signature does not verify against the key and message.
-    InvalidSignature = 5115,
 }
 
 #[cfg(test)]
