@@ -91,17 +91,17 @@ Read on 15 Dec 2026 from the sources named in each entry. Each entry was re-chec
 
 Every dependency, with the reason it is needed.
 
-| Crate or package | Version | Where | Why |
-|---|---|---|---|
-| `soroban-sdk` | `=30.0.0` | `contracts/pq` | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30 |
-| `soroban-sdk` | `=28.0.0` | root workspace (`contracts/core`) | The version OpenZeppelin `stellar-accounts` 0.8.0 is built on; the vault, guard, factory and LMS verifier share it so they test against the real account library |
-| `stellar-accounts` | `=0.8.0` | root workspace | OpenZeppelin's audited smart-account library: the `Policy` and `Verifier` interfaces, context rules and `do_check_auth` (MIT) |
-| `stellar-tokens` | `=0.8.0` | root workspace (`practice-token` only) | OpenZeppelin's audited SEP-41 fungible token base for the testnet stand-in `pUSTRY` (MIT) |
-| `fips204` | `=0.4.6` | `contracts/pq`, dev-dependency only | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0) |
-| `lms-signature` | `=0.1.0-rc.2` | root workspace, dev-dependency only | RustCrypto's LMS implementation: the reference for the differential and mutation tests of the LMS verifier (Apache-2.0 OR MIT). A pre-release; it never ships, and the RFC 8554 vector is checked independently of it |
-| `rand_core`, `signature`, `hybrid-array` | `=0.10.1`, `=3.0.0`, `=0.4.16` | root workspace, dev-dependencies only | The trait and array types the reference signer's API takes and returns |
-| `proptest` | `=1.12.0` | root workspace, dev-dependency only | Property tests (SPEC 6.2) |
-| `@noble/post-quantum` | `0.8.0` | not a project dependency | Used once, outside the repository, to generate the cross-implementation test vector `noble-ml-dsa-65.json`; the generator script is committed next to it |
+| Crate or package                         | Version                        | Where                                  | Why                                                                                                                                                                                                                   |
+| ---------------------------------------- | ------------------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `soroban-sdk`                            | `=30.0.0`                      | `contracts/pq`                         | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30                                                                                                                              |
+| `soroban-sdk`                            | `=28.0.0`                      | root workspace (`contracts/core`)      | The version OpenZeppelin `stellar-accounts` 0.8.0 is built on; the vault, guard, factory and LMS verifier share it so they test against the real account library                                                      |
+| `stellar-accounts`                       | `=0.8.0`                       | root workspace                         | OpenZeppelin's audited smart-account library: the `Policy` and `Verifier` interfaces, context rules and `do_check_auth` (MIT)                                                                                         |
+| `stellar-tokens`                         | `=0.8.0`                       | root workspace (`practice-token` only) | OpenZeppelin's audited SEP-41 fungible token base for the testnet stand-in `pUSTRY` (MIT)                                                                                                                             |
+| `fips204`                                | `=0.4.6`                       | `contracts/pq`, dev-dependency only    | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0)                                                                                                                        |
+| `lms-signature`                          | `=0.1.0-rc.2`                  | root workspace, dev-dependency only    | RustCrypto's LMS implementation: the reference for the differential and mutation tests of the LMS verifier (Apache-2.0 OR MIT). A pre-release; it never ships, and the RFC 8554 vector is checked independently of it |
+| `rand_core`, `signature`, `hybrid-array` | `=0.10.1`, `=3.0.0`, `=0.4.16` | root workspace, dev-dependencies only  | The trait and array types the reference signer's API takes and returns                                                                                                                                                |
+| `proptest`                               | `=1.12.0`                      | root workspace, dev-dependency only    | Property tests (SPEC 6.2)                                                                                                                                                                                             |
+| `@noble/post-quantum`                    | `0.8.0`                        | not a project dependency               | Used once, outside the repository, to generate the cross-implementation test vector `noble-ml-dsa-65.json`; the generator script is committed next to it                                                              |
 
 ### Advisories in the dependency graph (15 Dec)
 
@@ -109,6 +109,16 @@ Every dependency, with the reason it is needed.
 
 - Four advisories are ignored, with reasons in `deny.toml` and `.cargo/audit.toml`: RUSTSEC-2026-0387 (crypto-bigint), RUSTSEC-2026-0620 (curve25519-dalek 4.1.3), RUSTSEC-2026-0543 (chrono) and RUSTSEC-2024-0436 (paste). Each crate reaches Bondfire only through `soroban-env-host`, the native test environment that soroban-sdk pins, and CI fails if any of them appears in the `wasm32v1-none` dependency graph of a contract.
 - heapless 0.8.0 is in the wasm graph of every soroban-sdk 28 contract, through `stellar-strkey` 0.0.16. `cargo audit` reports nine "unsound" warnings for it (RUSTSEC-2026-0574 to -0582). They concern `IndexMap`, `Deque`, `SortedLinkedList`, `FindMutView`, the treiber stack, `Spsc` and generic `Drop` unwinding. `stellar-strkey` uses only `heapless::String` and `heapless::Vec` of bytes, whose drops cannot panic, and contracts are built with `panic = "abort"`. The warnings are informational and do not fail the job. The fixed heapless version can only arrive through a soroban-sdk release.
+
+### TypeScript packages
+
+| Package                                                                                                                      | Version                          | Where            | Why                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- | ----------------------------------------------------------------------------------------- |
+| `@stellar/stellar-sdk`                                                                                                       | `17.5.0`                         | `packages/core`  | Transactions, XDR, RPC and Horizon clients, authorization entries (Apache-2.0)            |
+| `@noble/post-quantum`                                                                                                        | `0.8.0`                          | `packages/core`  | ML-DSA-65 key generation and signing in the browser (MIT)                                 |
+| `@noble/hashes`                                                                                                              | `2.5.0`                          | `packages/core`  | SHA-256 for the LMS signer and the digests, HKDF for key derivation (MIT)                 |
+| `@scure/bip39`                                                                                                               | `2.5.0`                          | `packages/core`  | Encodes the 32-byte camp seed as 24 words and checks them (MIT; same author as noble)     |
+| `typescript`, `typescript-eslint`, `eslint`, `@eslint/js`, `prettier`, `vitest`, `@vitest/coverage-v8`, `tsx`, `@types/node` | exact versions in `package.json` | development only | Strict type checking, type-checked lint, formatting, tests with coverage, running scripts |
 
 ## Departures from the plan
 
@@ -128,4 +138,6 @@ Every dependency, with the reason it is needed.
   - Keeper buy authorization with a real ML-DSA-65 agent signature, the OpenZeppelin spending-limit policy and the swap guard: 6,769,948 CPU instructions, under the 12M bound (`keeper_buy_with_real_mldsa_agent_key`).
   - Both are far below the network's 100M CPU per transaction. The contexts are built by the test as the host builds them; the same flows run as real transactions on testnet.
 - **`pUSTRY` has no faucet parameter** (15 Dec). SPEC 3.3 gives `practice-token` an `open_faucet` flag for a `pUSDC` fallback. Real Circle testnet USDC is available (decision 16), so the fallback token is not built and the flag is dropped. The token mints its whole supply once in the constructor and exports no mint function; CI checks its export list.
-
+- **Owner-app run-time dependencies** (15 Dec). SPEC 3.8 lists six; the build uses `@scure/bip39` for the 24-word encoding instead of a hand-copied word list, and the entry key comes from the Stellar SDK's own `Keypair.fromRawEd25519Seed`, so `@noble/curves` is not needed. The count stays six.
+- **Authorization entries use the SDK's signer callback** (15 Dec). JS SDK 17.5.0 makes CAP-71 address-bound (`v2`) credentials the default, whose signature payload also binds the account address. `signVaultEntry` lets the SDK's `authorizeEntry` compute that payload for either credential form and returns the camp's `AuthPayload` as a caller-built `signatureScVal`, so the payload rules live in one audited place. Tests cover both forms.
+- **One byte-level fixture for both languages** (15 Dec). `packages/core/test/fixtures/auth-vectors.json` holds an OpenZeppelin auth digest and an `AuthPayload` encoding produced by the Rust types (`auth_vectors_match_fixture` in the vault tests); the TypeScript encoder must produce the same bytes.

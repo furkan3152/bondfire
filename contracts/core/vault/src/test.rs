@@ -1287,3 +1287,43 @@ fn owner_can_take_out_while_keeper_granted() {
     k.grant(WEEKLY);
     assert!(k.camp.owner_take_out(1));
 }
+
+// ------------------ cross-language vectors ------------------
+
+/// The client (`packages/core/src/auth.ts`) must produce the same digest and
+/// `AuthPayload` bytes as OpenZeppelin's types. Both test suites read the
+/// same fixture.
+const AUTH_VECTORS: &str = include_str!("../../../../packages/core/test/fixtures/auth-vectors.json");
+
+fn fixture_field(name: &str) -> std::string::String {
+    let key = std::format!("\"{name}\":");
+    let after = AUTH_VECTORS.find(&key).expect("field present") + key.len();
+    let start = after + AUTH_VECTORS[after..].find('"').expect("opening quote") + 1;
+    let len = AUTH_VECTORS[start..].find('"').expect("closing quote");
+    AUTH_VECTORS[start..start + len].into()
+}
+
+fn hex_of(b: &Bytes) -> std::string::String {
+    to_vec(b).iter().map(|x| std::format!("{x:02x}")).collect()
+}
+
+#[test]
+fn auth_vectors_match_fixture() {
+    use soroban_sdk::String as SorobanString;
+    let e = Env::default();
+    let account = Address::from_string(&SorobanString::from_str(&e, &fixture_field("account")));
+    let verifier_a = Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_a")));
+    let verifier_b = Address::from_string(&SorobanString::from_str(&e, &fixture_field("verifier_b")));
+    let payload = BytesN::from_array(&e, &[7u8; 32]);
+
+    let digest = AuthDigestPreimage { account, signature_payload: payload, context_rule_ids: vec![&e, 1u32, 2u32] }.digest(&e);
+    assert_eq!(hex_of(&digest.into()), fixture_field("digest_rules_1_2"));
+
+    let mut signers = Map::new(&e);
+    signers.set(Signer::External(verifier_b, Bytes::from_array(&e, &[2u8; 4])), Bytes::from_array(&e, &[0xbb; 3]));
+    signers.set(Signer::External(verifier_a.clone(), Bytes::from_array(&e, &[9u8; 4])), Bytes::from_array(&e, &[0xa9; 3]));
+    signers.set(Signer::External(verifier_a, Bytes::from_array(&e, &[1u8; 4])), Bytes::from_array(&e, &[0xa1; 3]));
+    let payload = AuthPayload { signers, context_rule_ids: vec![&e, 0u32] };
+    let val: Val = payload.into_val(&e);
+    assert_eq!(hex_of(&val.to_xdr(&e)), fixture_field("auth_payload_xdr"));
+}

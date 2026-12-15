@@ -4,11 +4,11 @@
 
 The repository is built from its root. The commands below are added as each part of the project lands; a command is listed here only once it works.
 
-| Command | What it does |
-|---|---|
-| `cargo test` | Tests the soroban-sdk 28 workspace at the repository root (contracts under `contracts/core/`) |
-| `cargo test --manifest-path contracts/pq/Cargo.toml` | Tests the soroban-sdk 30 workspace (`contracts/pq/`) |
-| `scripts/build-contracts.sh` | Builds every contract with Stellar CLI 30.0.1 into `wasm/` and writes `wasm/SHA256SUMS` (a plain `cargo build --target wasm32v1-none` is refused by soroban-sdk). Commit `wasm/` with any contract change; CI rebuilds and compares |
+| Command                                              | What it does                                                                                                                                                                                                                        |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cargo test`                                         | Tests the soroban-sdk 28 workspace at the repository root (contracts under `contracts/core/`)                                                                                                                                       |
+| `cargo test --manifest-path contracts/pq/Cargo.toml` | Tests the soroban-sdk 30 workspace (`contracts/pq/`)                                                                                                                                                                                |
+| `scripts/build-contracts.sh`                         | Builds every contract with Stellar CLI 30.0.1 into `wasm/` and writes `wasm/SHA256SUMS` (a plain `cargo build --target wasm32v1-none` is refused by soroban-sdk). Commit `wasm/` with any contract change; CI rebuilds and compares |
 
 The Rust toolchain is pinned in `rust-toolchain.toml` and the Node version in `.nvmrc`.
 

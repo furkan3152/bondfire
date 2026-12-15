@@ -1,0 +1,16 @@
+{
+  "name": "@bondfire/core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0",
+    "@scure/bip39": "2.5.0",
+    "@stellar/stellar-sdk": "17.5.0"
+  }
+}

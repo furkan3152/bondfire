@@ -1,0 +1,6 @@
+target
+wasm
+docs/pre-window
+contracts
+package-lock.json
+**/test/fixtures/*.json

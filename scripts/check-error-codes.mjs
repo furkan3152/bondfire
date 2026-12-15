@@ -43,11 +43,14 @@ for (const file of rustFiles(join(root, "contracts"))) {
       else seen.set(n, where);
       const range = crate && RANGES[crate];
       if (!range) problems.push(`${where}: no error range for this crate`);
-      else if (n < range[0] || n > range[1]) problems.push(`${where}: ${n} outside ${range[0]}–${range[1]}`);
+      else if (n < range[0] || n > range[1])
+        problems.push(`${where}: ${n} outside ${range[0]}–${range[1]}`);
     }
   }
 }
 
 for (const p of problems) console.error(p);
-console.log(`checked ${seen.size} error codes: ${problems.length ? "problems found" : "unique and in range"}`);
+console.log(
+  `checked ${seen.size} error codes: ${problems.length ? "problems found" : "unique and in range"}`,
+);
 process.exit(problems.length ? 1 : 0);
