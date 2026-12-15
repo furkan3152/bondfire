@@ -20,6 +20,25 @@ while (queue.length > 0) {
   for (const m of code.matchAll(/^import\s*(?:[^"']*from\s*)?["']\.\/([^"']+\.js)["']/gm))
     queue.push(`assets/${m[1]}`);
 }
+// owner_bundle_has_no_wallets_kit: nothing the owner app can load (static or
+// dynamic imports, workers) contains Stellar Wallets Kit (SPEC 3.7).
+const reachable = new Set();
+const todo = [...first];
+while (todo.length > 0) {
+  const file = todo.shift();
+  if (reachable.has(file)) continue;
+  reachable.add(file);
+  if (!file.endsWith(".js")) continue;
+  const code = readFileSync(new URL(file, dist), "utf8");
+  for (const m of code.matchAll(/["'`](?:\.\/|\/assets\/|assets\/)([\w.-]+\.js)["'`]/g)) todo.push(`assets/${m[1]}`);
+}
+const leaks = [...reachable].filter((f) => f.endsWith(".js") && /StellarWalletsKit|stellar-wallets-kit|swk-/.test(readFileSync(new URL(f, dist), "utf8")));
+if (leaks.length > 0) {
+  console.error(`owner app reaches Wallets Kit code: ${leaks.join(", ")}`);
+  process.exit(1);
+}
+console.log(`owner app: ${String(reachable.size)} reachable files, no Wallets Kit code`);
+
 let total = 0;
 for (const file of seen) {
   const size = gzipSync(readFileSync(new URL(file, dist))).length;

@@ -1,0 +1,20 @@
+{
+  "note": "Gift-page wallets (SPEC decision 26). `tested` is true only when an automated testnet funding test for that wallet is green in CI; none is yet.",
+  "wallets": [
+    { "id": "albedo", "name": "Albedo", "kind": "web popup", "tested": false },
+    { "id": "xbull", "name": "xBull", "kind": "web popup or extension", "tested": false },
+    {
+      "id": "varial",
+      "name": "Varial (formerly Freighter)",
+      "kind": "browser extension",
+      "tested": false,
+      "note": "Can send to a camp (C) address (read in its source)."
+    },
+    {
+      "id": "metamask",
+      "name": "MetaMask (Stellar Snap)",
+      "kind": "browser extension",
+      "tested": false
+    }
+  ]
+}

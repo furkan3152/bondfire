@@ -382,3 +382,7 @@ form {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+.gift-banner {
+  height: 48px;
+  border-radius: 12px;
+}

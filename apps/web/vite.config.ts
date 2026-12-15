@@ -9,7 +9,13 @@ if (network !== "testnet" && network !== "mainnet") throw new Error(`VITE_NETWOR
 export default defineConfig({
   plugins: [react()],
   define: { __NETWORK__: JSON.stringify(network) },
-  build: { outDir: "dist", target: "es2023", sourcemap: false },
+  build: {
+    outDir: "dist",
+    target: "es2023",
+    sourcemap: false,
+    // Two pages: the owner app and the gift page (served from its own origin).
+    rolldownOptions: { input: { app: "index.html", gift: "gift.html" } },
+  },
   worker: { format: "es" },
   server: { proxy: { "/api": "http://localhost:8787" } },
 });

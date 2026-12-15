@@ -74,6 +74,18 @@ test("judge path on testnet", async ({ page }) => {
   await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
   await expect(page.getByText(/next buy · \d+ min/)).toBeVisible({ timeout: 120_000 });
 
+  // The gift page for this camp: its own page, no keys, wallets labelled honestly.
+  const campHref = await page.locator(".numbers .big").getAttribute("href");
+  const camp = /C[A-Z2-7]{55}/.exec(campHref ?? "")?.[0];
+  expect(camp).toBeTruthy();
+  const gift = await page.context().newPage();
+  await gift.goto(practice ? `/c/${camp ?? ""}` : `/gift.html?c=${camp ?? ""}`);
+  await expect(gift.getByRole("heading", { name: "Add a log to this fire" })).toBeVisible();
+  await expect(gift.getByText("Gifts can't be undone.")).toBeVisible();
+  await expect(gift.getByText(/Not tested by us/).first()).toBeVisible();
+  await axe(gift, "gift page");
+  await gift.close();
+
   await page.getByRole("button", { name: "Menu" }).click();
   const menu = page.getByRole("dialog", { name: "Menu" });
   await menu.getByRole("button", { name: "Proof" }).click();

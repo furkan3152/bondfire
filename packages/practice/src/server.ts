@@ -213,6 +213,8 @@ const staticDir = resolve(process.env["STATIC_DIR"] ?? "apps/web/dist");
 if (existsSync(staticDir)) {
   const { default: fastifyStatic } = await import("@fastify/static");
   await app.register(fastifyStatic, { root: staticDir });
+  // The gift page; in production it is its own origin (gift.<domain>/c/<camp>).
+  app.get("/c/:camp", (_req, reply) => reply.sendFile("gift.html"));
 }
 
 // The keeper loop (every 15 minutes) and the rebalancer (hourly), in process.
