@@ -108,6 +108,22 @@ jobs:
           echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
           tar xzf cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -C "$HOME/.cargo/bin"
           cargo llvm-cov --locked --ignore-filename-regex '(^|/)test\.rs$' --fail-under-lines 90
+      - name: Install Stellar CLI 30.0.1
+        run: |
+          curl -sSL -o stellar.tgz https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz
+          echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  stellar.tgz" | sha256sum -c -
+          tar xzf stellar.tgz -C "$HOME/.cargo/bin" stellar
+      - name: Build the LMS verifier wasm and check its exports and meta
+        run: |
+          stellar contract build --package bondfire-verifier-lms --out-dir "$RUNNER_TEMP/wasm"
+          wasm="$RUNNER_TEMP/wasm/bondfire_verifier_lms.wasm"
+          sha256sum "$wasm"
+          exports=$(stellar contract info interface --wasm "$wasm" --output json | jq -r '.[] | select(.function_v0) | .function_v0.name' | sort | tr '\n' ' ')
+          echo "exports: $exports"
+          test "$exports" = "batch_canonicalize_key canonicalize_key verify "
+          stellar contract info meta --wasm "$wasm" | tee "$RUNNER_TEMP/meta.txt"
+          grep -q 'name: bondfire-verifier-lms' "$RUNNER_TEMP/meta.txt"
+          grep -q 'binver: 0.1.0' "$RUNNER_TEMP/meta.txt"
 
   supply-chain:
     name: supply chain (cargo deny, cargo audit)
