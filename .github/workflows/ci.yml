@@ -53,6 +53,28 @@ jobs:
             echo "the check passed a file it must reject" && exit 1
           fi
 
+  typescript:
+    name: TypeScript (lint, types, format, tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: ESLint (typescript-eslint strict, type-checked)
+        run: npm run lint
+      - name: tsc --noEmit (strict)
+        run: npm run typecheck
+      - name: Prettier
+        run: npm run format:check
+      - name: Vitest with coverage (80% of lines in packages/core)
+        run: npx vitest run --coverage
+      - name: npm audit (run-time dependencies)
+        run: npm audit --omit=dev --audit-level=high
+
   contracts-pq:
     name: contracts/pq (soroban-sdk 30)
     runs-on: ubuntu-24.04
