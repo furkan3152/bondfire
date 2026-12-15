@@ -19,9 +19,11 @@ use signature::{RandomizedSignerMut, Verifier};
 use soroban_sdk::{Bytes, BytesN, Env};
 
 use crate::lms::{
-    ots_public_key_candidate, parse_public_key, parse_signature, verify, LEAVES,
-    LMOTS_SHA256_N32_W4, LMS_SHA256_M32_H10, PUBLIC_KEY_LEN, SIGNATURE_LEN,
+    candidate_from_digits, ots_public_key_candidate, parse_public_key, parse_signature,
+    root_from_path, verify, LEAVES, LMOTS_SHA256_N32_W4, LMS_SHA256_M32_H10, PUBLIC_KEY_LEN,
+    SIGNATURE_LEN,
 };
+use crate::{LmsVerifier, LmsVerifierClient};
 
 /// A deterministic RNG for the reference signer: SplitMix64. It only draws
 /// the randomizer `C`, so it needs to be reproducible, not secret.
@@ -465,4 +467,97 @@ proptest! {
         buf[i] = buf[i].wrapping_add(delta);
         prop_assert_ne!(try_verify(&e, &key, &sig, &message), Some(true));
     }
+}
+
+// ------------------ contract interface ------------------
+
+fn client(e: &Env) -> LmsVerifierClient<'_> {
+    LmsVerifierClient::new(e, &e.register(LmsVerifier, ()))
+}
+
+#[test]
+fn lms_contract_verifies_rfc_vector_and_rejects_wrong_payload() {
+    let e = Env::default();
+    let c = client(&e);
+    let v = rfc_vector(&e);
+    assert!(c.verify(&v.message, &v.key, &v.sig));
+    let mut other = v.message.clone();
+    other.push_back(0);
+    assert!(!c.verify(&other, &v.key, &v.sig));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5110)")]
+fn lms_contract_rejects_bad_key_length() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    let mut key = v.key.clone();
+    key.pop_back();
+    client(&e).verify(&v.message, &key, &v.sig);
+}
+
+#[test]
+fn lms_canonicalize_is_identity() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    let c = client(&e);
+    assert_eq!(c.canonicalize_key(&v.key), v.key);
+    let keys = soroban_sdk::vec![
+        &e,
+        v.key.clone(),
+        Bytes::from_slice(&e, &key_bytes()),
+        v.key.clone()
+    ];
+    assert_eq!(c.batch_canonicalize_key(&keys), keys);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5112)")]
+fn lms_canonicalize_rejects_wrong_type() {
+    let e = Env::default();
+    let mut k = key_bytes();
+    k[3] = 0x05;
+    client(&e).canonicalize_key(&Bytes::from_slice(&e, &k));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5110)")]
+fn lms_batch_canonicalize_rejects_bad_length() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    client(&e).batch_canonicalize_key(&soroban_sdk::vec![&e, v.key, Bytes::new(&e)]);
+}
+
+/// The host-side cost of the most expensive verification: every chain digit
+/// 0, so all 67 chains run 15 hashes (1,005 chain hashes), plus parsing, the
+/// message hash, `Kc` and the 11 Merkle hashes. Measured outside the VM;
+/// the wasm cost with metering is measured by the cross-workspace suite.
+#[test]
+fn lms_worst_case_host_cost_under_20m() {
+    let e = Env::default();
+    let v = rfc_vector(&e);
+    e.cost_estimate().budget().reset_unlimited();
+
+    // Everything `verify` does, with the digits forced to the worst case.
+    let key = parse_public_key(&e, &v.key);
+    let sig = parse_signature(&e, &v.sig);
+    let _ = ots_public_key_candidate(&e, &key.id, sig.q, &v.message, &sig.c, &sig.y);
+    let kc = candidate_from_digits(
+        &e,
+        &key.id.to_array(),
+        &sig.q.to_be_bytes(),
+        &[0u8; 34],
+        &sig.y,
+    );
+    let _ = root_from_path(&e, &key.id, sig.q, &kc, &sig.path);
+    let worst = e.cost_estimate().budget().cpu_instruction_cost();
+
+    e.cost_estimate().budget().reset_unlimited();
+    assert!(client(&e).verify(&v.message, &v.key, &v.sig));
+    let rfc = e.cost_estimate().budget().cpu_instruction_cost();
+
+    std::println!(
+        "verifier-lms host-side cost: worst case cpu={worst}, RFC vector verify cpu={rfc}"
+    );
+    assert!(worst < 20_000_000, "worst case {worst} >= 20M");
 }

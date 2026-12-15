@@ -242,18 +242,32 @@ pub fn ots_public_key_candidate(
     digits[..32].copy_from_slice(&q_hash);
     digits[32..].copy_from_slice(&checksum(&q_hash).to_be_bytes());
 
+    candidate_from_digits(e, &id, &q_be, &digits, y)
+}
+
+/// Runs the `p` hash chains from the signature values `y` up to `2^w - 1`
+/// and hashes their ends into `Kc` (RFC 8554, Algorithm 4b, steps 3 and 4).
+/// The work is `sum(15 - digit)` chain hashes: at most 1,005 when every digit
+/// is 0.
+pub(crate) fn candidate_from_digits(
+    e: &Env,
+    id: &[u8; 16],
+    q_be: &[u8; 4],
+    digits: &[u8; 34],
+    y: &Bytes,
+) -> BytesN<32> {
     // Chain input: I || u32str(q) || u16str(i) || u8str(j) || tmp.
     let mut chain = [0u8; 16 + 4 + 2 + 1 + 32];
-    chain[..16].copy_from_slice(&id);
-    chain[16..20].copy_from_slice(&q_be);
+    chain[..16].copy_from_slice(id);
+    chain[16..20].copy_from_slice(q_be);
 
     // Kc = H(I || u32str(q) || u16str(D_PBLC) || z[0] || ... || z[p-1])
-    let mut k_input = Bytes::from_array(e, &id);
-    k_input.extend_from_array(&q_be);
+    let mut k_input = Bytes::from_array(e, id);
+    k_input.extend_from_array(q_be);
     k_input.extend_from_array(&D_PBLC);
 
     for i in 0..P {
-        let a = coef(&digits, i);
+        let a = coef(digits, i);
         chain[20..22].copy_from_slice(&(i as u16).to_be_bytes());
         y.slice(i * N..(i + 1) * N)
             .copy_into_slice(&mut chain[23..]);
