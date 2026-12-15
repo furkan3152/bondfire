@@ -1,0 +1,108 @@
+/**
+ * The judge path of SPEC 5.4 on testnet, in Pixel 7 emulation, with real
+ * transactions: keys, recovery file, PIN, friendbot as the exchange, the
+ * camp deploy, the keeper's pass (ML-DSA-65 + LMS), the sweep and, with the
+ * practice service, the keeper's buy, the rogue keeper and the take-out to
+ * the practice exchange. axe checks every sheet on the way.
+ */
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const practice = Boolean(process.env["PRACTICE_URL"]);
+
+async function axe(page: Page, where: string) {
+  // @axe-core/playwright types a newer Page; the API it calls is the same in 1.63.
+  const result = await new AxeBuilder({
+    page: page as unknown as ConstructorParameters<typeof AxeBuilder>[0]["page"],
+  }).analyze();
+  expect(result.violations.map((v) => `${where}: ${v.id} (${String(v.nodes.length)})`)).toEqual([]);
+}
+
+/** Presses "Hold to sign" for longer than its 0.8 s once it is enabled. */
+async function hold(page: Page, scope: Page | Locator) {
+  const button = scope.getByRole("button", { name: "Hold to sign" });
+  await expect(button).toBeEnabled();
+  await button.scrollIntoViewIfNeeded();
+  const box = await button.boundingBox();
+  if (!box) throw new Error("no button box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(1100);
+  await page.mouse.up();
+}
+
+test("judge path on testnet", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+
+  await page.goto("/");
+  await expect(page.getByText("Save in US Treasuries.")).toBeVisible();
+  await axe(page, "welcome");
+
+  // 1. Keys, recovery file saved and opened again, PIN.
+  await page.getByRole("button", { name: "Practice camp" }).click();
+  const save = page.getByRole("button", { name: "Save file" });
+  await expect(save).toBeVisible();
+  await axe(page, "save key");
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  const file = join(tmpdir(), `bondfire-e2e-${String(Date.now())}.json`);
+  await download.saveAs(file);
+  await page.locator("input[type=file]").setInputFiles(file);
+  const pin = page.getByRole("textbox", { name: "Set a 6-digit PIN" });
+  await expect(pin).toBeVisible();
+  await axe(page, "pin");
+  await pin.fill("135790");
+  await page.getByRole("button", { name: "OK" }).click();
+
+  // 2. Friendbot plays the exchange; the camp deploys by itself.
+  const wood = page.getByRole("dialog", { name: "Add wood" });
+  await expect(wood).toBeVisible();
+  await axe(page, "add wood");
+  await wood.getByRole("button", { name: /Get test fuel/ }).click();
+  await wood.getByRole("button", { name: "Close" }).click();
+
+  // 3. The keeper's pass, then conversion and sweep with no tap.
+  const pass = page.getByRole("dialog", { name: "Keeper's pass" });
+  await expect(pass).toBeVisible({ timeout: 180_000 });
+  await axe(page, "keeper's pass");
+  await pass.getByRole("radio", { name: "$10" }).click();
+  await hold(page, pass);
+  await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
+  await pass.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
+  await expect(page.getByText(/next buy · \d+ min/)).toBeVisible({ timeout: 120_000 });
+
+  await page.getByRole("button", { name: "Menu" }).click();
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  await menu.getByRole("button", { name: "Proof" }).click();
+  await axe(page, "menu: proof");
+  await menu.getByRole("button", { name: "Close" }).click();
+
+  if (practice) {
+    // 4-5. The real keeper, then the rogue keeper.
+    await page.getByRole("button", { name: "Keeper's pass" }).click();
+    await pass.getByRole("button", { name: "Run the keeper now" }).click();
+    await expect(pass.locator(".results li").first()).toContainText(/Keeper (bought|is waiting)/, {
+      timeout: 240_000,
+    });
+    await pass.getByRole("button", { name: "Rogue keeper" }).click();
+    const lines = pass.locator(".results li");
+    await expect(lines).toHaveCount(5, { timeout: 120_000 });
+    for (const line of await lines.allTextContents())
+      expect(line).toMatch(/Rejected in simulation|Not run/);
+    await pass.getByRole("button", { name: "Close" }).click();
+
+    // 6. Take out to the practice exchange (memo required), as XLM.
+    await expect(page.getByText(/[1-9]\d*\.\d{2} bonds/)).toBeVisible({ timeout: 120_000 });
+    await page.getByRole("button", { name: "Take out" }).click();
+    const out = page.getByRole("dialog", { name: "Take out" });
+    await axe(page, "take out");
+    await out.getByRole("textbox", { name: "Memo" }).fill("424242");
+    await hold(page, out);
+    await expect(out.locator(".results li")).toHaveCount(3, { timeout: 240_000 });
+    await expect(out.locator(".results li").nth(2)).toContainText("memo 424242");
+  }
+  expect(errors).toEqual([]);
+});

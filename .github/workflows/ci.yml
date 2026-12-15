@@ -74,6 +74,10 @@ jobs:
         run: npm run format:check
       - name: Vitest with coverage (80% of lines in packages/core)
         run: npx vitest run --coverage
+      - name: Build the owner app (testnet)
+        run: npm --workspace @bondfire/web run build:testnet
+      - name: owner_app_shell_under_150kb
+        run: node scripts/check-web-budget.mjs
       - name: npm audit (run-time dependencies)
         run: npm audit --omit=dev --audit-level=high
 

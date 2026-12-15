@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "build:testnet": "VITE_NETWORK=testnet vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "e2e": "playwright test --trace off"
   },
   "dependencies": {
     "@bondfire/core": "0.1.0",

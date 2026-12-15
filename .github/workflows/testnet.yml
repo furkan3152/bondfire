@@ -34,3 +34,23 @@ jobs:
         run: npm run check:testnet
       - name: Whole flow with real ML-DSA-65 and LMS signatures
         run: npm run demo
+
+  browser:
+    name: judge path in Pixel 7 emulation (owner steps, axe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: demo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Chromium for Playwright 1.63.0
+        run: npx playwright install --with-deps chromium
+      - name: Build the owner app (testnet)
+        run: npm --workspace @bondfire/web run build:testnet
+      - name: Keys, recovery file, PIN, friendbot, deploy, keeper's pass, sweep (real testnet)
+        run: npm --workspace @bondfire/web run e2e

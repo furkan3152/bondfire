@@ -271,9 +271,7 @@ export function App() {
 
   return (
     <div className="app">
-      <div className="badge" aria-label={IS_TESTNET ? "testnet" : "mainnet"}>
-        {IS_TESTNET ? "TEST · play money" : "MAIN"}
-      </div>
+      <header className="badge">{IS_TESTNET ? "TEST · play money" : "MAIN"}</header>
       {phase === "loading" && <main className="screen center" aria-busy="true" />}
       {phase === "welcome" && (
         <main className="screen center">
@@ -359,6 +357,7 @@ export function App() {
       )}
       {phase === "home" && (
         <main className="home">
+          <h1 className="sr-only">Bondfire</h1>
           <canvas ref={canvas} className="scene" aria-hidden="true" />
           <Numbers view={view} t={t} stale={stale} onRetry={() => void refresh()} />
           <div className="actions">
