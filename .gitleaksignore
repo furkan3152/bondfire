@@ -1,0 +1,5 @@
+# Reviewed false positives (public values, not secrets).
+# config/testnet.json: sha256 of the published practice-token wasm (key name contains "token").
+7cbb803ab84aa7a939a49915b25c7e1085e246db:config/testnet.json:generic-api-key:12
+# config/testnet.json: sha256 of the published testnet agent public key (decision 13).
+507082ca0a568acdfb07186c5b92465464103028:config/testnet.json:generic-api-key:40
