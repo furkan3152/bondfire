@@ -1,0 +1,18 @@
+[package]
+name = "bondfire-verifier-doubles"
+description = "Test double for the ML-DSA verifier, for the soroban-sdk 28 test suites only. Never built into wasm/ or deployed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

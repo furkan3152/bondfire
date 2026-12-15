@@ -3,7 +3,14 @@
 # separate workspace and is excluded here.
 [workspace]
 resolver = "2"
-members = ["contracts/core/verifier-lms", "contracts/core/swap-guard"]
+members = [
+  "contracts/core/verifier-lms",
+  "contracts/core/swap-guard",
+  "contracts/core/tests/verifier-doubles",
+]
+# The test double is built and tested only when named (`-p` or
+# `--workspace`); a plain `cargo build` or `cargo test` leaves it out.
+default-members = ["contracts/core/verifier-lms", "contracts/core/swap-guard"]
 exclude = ["contracts/pq"]
 
 [workspace.package]
