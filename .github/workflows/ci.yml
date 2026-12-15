@@ -39,6 +39,8 @@ jobs:
         run: node scripts/check-evaluator-wording.mjs
       - name: Contract error codes are unique and in range
         run: node scripts/check-error-codes.mjs
+      - name: render_yaml_secrets_not_synced
+        run: node scripts/check-render-yaml.mjs
       - name: The error-code check fails on a duplicated code
         run: |
           mkdir -p "$RUNNER_TEMP/dup/contracts/core/vault/src"
