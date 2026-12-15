@@ -1,5 +1,6 @@
-//! Parameters, type codes and parsing for `LMS_SHA256_M32_H10` with
-//! `LMOTS_SHA256_N32_W4` (RFC 8554, sections 4 and 5).
+//! Parameters, type codes, parsing and verification steps for
+//! `LMS_SHA256_M32_H10` with `LMOTS_SHA256_N32_W4` (RFC 8554, sections 4
+//! and 5). Every hash is the host's SHA-256.
 
 use soroban_sdk::{panic_with_error, Bytes, BytesN, Env};
 
@@ -34,6 +35,11 @@ pub const PUBLIC_KEY_LEN: u32 = 4 + 4 + ID_LEN + N;
 pub const OTS_SIGNATURE_LEN: u32 = 4 + N + P * N;
 /// Length of the LMS signature: `q || ots_signature || lms_type || path`.
 pub const SIGNATURE_LEN: u32 = 4 + OTS_SIGNATURE_LEN + 4 + H * N;
+
+/// Domain separator for the message hash `Q` (RFC 8554, section 4.3).
+pub const D_MESG: [u8; 2] = [0x81, 0x81];
+/// Domain separator for the LM-OTS public key hash (RFC 8554, section 4.3).
+pub const D_PBLC: [u8; 2] = [0x80, 0x80];
 
 // Offsets inside the signature.
 const SIG_OTS_TYPE: u32 = 4;
@@ -139,4 +145,83 @@ fn read_u32(bytes: &Bytes, offset: u32) -> u32 {
     let mut buf = [0u8; 4];
     bytes.slice(offset..offset + 4).copy_into_slice(&mut buf);
     u32::from_be_bytes(buf)
+}
+
+// ################## LM-OTS ##################
+
+/// Computes the LM-OTS public key candidate `Kc` from a signature, following
+/// RFC 8554 Algorithm 4b. The signature is valid for leaf `q` only if `Kc` is
+/// the leaf's one-time public key, which the caller checks through the
+/// Merkle path.
+///
+/// `y` must be `P * N` bytes; [`parse_signature`] guarantees it.
+pub fn ots_public_key_candidate(
+    e: &Env,
+    id: &BytesN<16>,
+    q: u32,
+    message: &Bytes,
+    c: &BytesN<32>,
+    y: &Bytes,
+) -> BytesN<32> {
+    let id = id.to_array();
+    let q_be = q.to_be_bytes();
+
+    // Q = H(I || u32str(q) || u16str(D_MESG) || C || message)
+    let mut q_input = Bytes::from_array(e, &id);
+    q_input.extend_from_array(&q_be);
+    q_input.extend_from_array(&D_MESG);
+    q_input.extend_from_array(&c.to_array());
+    q_input.append(message);
+    let q_hash = e.crypto().sha256(&q_input).to_array();
+
+    // Q || Cksm(Q): 64 message digits and 3 checksum digits of w = 4 bits.
+    let mut digits = [0u8; 34];
+    digits[..32].copy_from_slice(&q_hash);
+    digits[32..].copy_from_slice(&checksum(&q_hash).to_be_bytes());
+
+    // Chain input: I || u32str(q) || u16str(i) || u8str(j) || tmp.
+    let mut chain = [0u8; 16 + 4 + 2 + 1 + 32];
+    chain[..16].copy_from_slice(&id);
+    chain[16..20].copy_from_slice(&q_be);
+
+    // Kc = H(I || u32str(q) || u16str(D_PBLC) || z[0] || ... || z[p-1])
+    let mut k_input = Bytes::from_array(e, &id);
+    k_input.extend_from_array(&q_be);
+    k_input.extend_from_array(&D_PBLC);
+
+    for i in 0..P {
+        let a = coef(&digits, i);
+        chain[20..22].copy_from_slice(&(i as u16).to_be_bytes());
+        y.slice(i * N..(i + 1) * N)
+            .copy_into_slice(&mut chain[23..]);
+        for j in a..15 {
+            chain[22] = j;
+            let next = e.crypto().sha256(&Bytes::from_array(e, &chain)).to_array();
+            chain[23..].copy_from_slice(&next);
+        }
+        k_input.extend_from_slice(&chain[23..]);
+    }
+    e.crypto().sha256(&k_input).to_bytes()
+}
+
+/// The `i`-th 4-bit digit of `bytes`, most significant nibble first
+/// (`coef(S, i, 4)` in RFC 8554, section 3.1.3).
+fn coef(bytes: &[u8; 34], i: u32) -> u8 {
+    let byte = bytes[(i / 2) as usize];
+    if i.is_multiple_of(2) {
+        byte >> 4
+    } else {
+        byte & 0x0f
+    }
+}
+
+/// The LM-OTS checksum of a 32-byte message hash for w = 4 (RFC 8554,
+/// Algorithm 2): the sum of `15 - digit` over its 64 digits, shifted left by
+/// `LS`.
+fn checksum(q_hash: &[u8; 32]) -> u16 {
+    let sum: u16 = q_hash
+        .iter()
+        .map(|b| u16::from(15 - (b >> 4)) + u16::from(15 - (b & 0x0f)))
+        .sum();
+    sum << LS
 }

@@ -16,3 +16,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+lms-signature = { workspace = true }
+rand_core = { workspace = true }
+signature = { workspace = true }
+hybrid-array = { workspace = true }

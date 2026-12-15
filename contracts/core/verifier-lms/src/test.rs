@@ -2,12 +2,47 @@ extern crate std;
 
 use std::vec::Vec as StdVec;
 
-use soroban_sdk::{Bytes, Env};
+use core::convert::Infallible;
+
+use lms_signature::ots::{LmsOtsSha256N32W4, SigningKey as OtsSigningKey};
+use rand_core::{TryCryptoRng, TryRng};
+use signature::RandomizedSignerMut;
+use soroban_sdk::{Bytes, BytesN, Env};
 
 use crate::lms::{
-    parse_public_key, parse_signature, LEAVES, LMOTS_SHA256_N32_W4, LMS_SHA256_M32_H10,
-    PUBLIC_KEY_LEN, SIGNATURE_LEN,
+    ots_public_key_candidate, parse_public_key, parse_signature, LEAVES, LMOTS_SHA256_N32_W4,
+    LMS_SHA256_M32_H10, PUBLIC_KEY_LEN, SIGNATURE_LEN,
 };
+
+/// A deterministic RNG for the reference signer: SplitMix64. It only draws
+/// the randomizer `C`, so it needs to be reproducible, not secret.
+struct TestRng(u64);
+
+impl TryRng for TestRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok(self.try_next_u64()? as u32)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Ok(z ^ (z >> 31))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        for chunk in dst.chunks_mut(8) {
+            let v = self.try_next_u64()?.to_le_bytes();
+            chunk.copy_from_slice(&v[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for TestRng {}
 
 /// A key with the supported type codes, `I = [0x11; 16]` and
 /// `T[1] = [0x22; 32]`.
@@ -147,4 +182,46 @@ fn lms_rejects_q_out_of_range() {
 fn lms_rejects_q_max_u32() {
     let e = Env::default();
     parse_signature(&e, &Bytes::from_slice(&e, &sig_bytes(u32::MAX)));
+}
+
+// ------------------ LM-OTS ------------------
+
+#[test]
+fn lms_ots_candidate_matches_reference_public_key() {
+    let e = Env::default();
+    let id = [0xa5u8; 16];
+    let q = 517;
+    let message = b"bondfire lm-ots vector";
+
+    let mut sk = OtsSigningKey::<LmsOtsSha256N32W4>::new_from_seed(q, id, [0x3cu8; 32]);
+    // Reference public key encoding: u32 type || I || u32 q || K.
+    let pk: hybrid_array::Array<u8, hybrid_array::sizes::U56> = sk.public().into();
+    let k = &pk[4 + 16 + 4..];
+    // Reference signature encoding: u32 type || C || y[0..67].
+    let sig: lms_signature::ots::signature::Output<LmsOtsSha256N32W4> = sk
+        .try_sign_with_rng(&mut TestRng(1), message)
+        .expect("one-time key not used yet")
+        .into();
+    assert_eq!(sig.len(), 4 + 32 + 67 * 32);
+
+    let candidate = ots_public_key_candidate(
+        &e,
+        &BytesN::from_array(&e, &id),
+        q,
+        &Bytes::from_slice(&e, message),
+        &BytesN::from_array(&e, &sig[4..36].try_into().expect("32 bytes")),
+        &Bytes::from_slice(&e, &sig[36..]),
+    );
+    assert_eq!(candidate.to_array().as_slice(), k);
+
+    // The same signature over another message gives another candidate.
+    let other = ots_public_key_candidate(
+        &e,
+        &BytesN::from_array(&e, &id),
+        q,
+        &Bytes::from_slice(&e, b"another message"),
+        &BytesN::from_array(&e, &sig[4..36].try_into().expect("32 bytes")),
+        &Bytes::from_slice(&e, &sig[36..]),
+    );
+    assert_ne!(other.to_array().as_slice(), k);
 }
