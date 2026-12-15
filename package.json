@@ -18,7 +18,10 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "demo": "tsx scripts/demo.ts",
+    "deploy:testnet": "tsx scripts/deploy.ts testnet",
+    "check:testnet": "tsx scripts/check-deployment.ts testnet"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
