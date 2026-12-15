@@ -1,0 +1,30 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local configuration and secrets (never committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Stellar CLI local state
+.stellar/
+
+# Playwright and Lighthouse output
+test-results/
+playwright-report/
+.lighthouseci/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
