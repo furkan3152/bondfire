@@ -18,8 +18,12 @@ import { DEADLINE, MIN_BUY, UNIT } from "./constants.ts";
 
 /** Lower bound of a ledger's close interval, for converting a time span into ledgers. */
 const MIN_LEDGER_SECONDS = 5;
-/** Ledgers one getEvents request scans (measured on the testnet RPC, 15 Dec). */
-const EVENT_WINDOW = 10_000;
+/**
+ * Ledgers per getEvents request. One request scans at most 10,000 (measured
+ * on the testnet RPC, 15 Dec); half that keeps each request well inside the
+ * server's processing limit.
+ */
+const EVENT_WINDOW = 5_000;
 
 export interface NetworkConfig {
   network: "testnet" | "mainnet";
@@ -160,6 +164,22 @@ export class LedgerClock {
   }
 }
 
+/** Retries an RPC read that the server refused as too heavy (-32001), with backoff. */
+async function withRetry<T>(read: () => Promise<T>, attempts = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await read();
+    } catch (error) {
+      const busy =
+        typeof error === "object" &&
+        error !== null &&
+        (error as { code?: unknown }).code === -32001;
+      if (!busy || i >= attempts) throw error;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
+    }
+  }
+}
+
 /** USDC transfers into the camp after `afterLedger`, oldest first. */
 export async function transfersIn(
   chain: Chain,
@@ -204,10 +224,13 @@ export async function transfersIn(
   // explicit windows (endLedger is exclusive).
   for (let start = startLedger; start <= health.latestLedger; start += EVENT_WINDOW) {
     const endLedger = Math.min(start + EVENT_WINDOW, health.latestLedger + 1);
-    let page = await chain.rpc.getEvents({ filters, startLedger: start, endLedger, limit: 100 });
+    let page = await withRetry(() =>
+      chain.rpc.getEvents({ filters, startLedger: start, endLedger, limit: 100 }),
+    );
     take(page.events);
     while (page.events.length === 100) {
-      page = await chain.rpc.getEvents({ filters, cursor: page.cursor, limit: 100 });
+      const cursor = page.cursor;
+      page = await withRetry(() => chain.rpc.getEvents({ filters, cursor, limit: 100 }));
       take(page.events.filter((e) => e.ledger < endLedger));
       if (page.events.some((e) => e.ledger >= endLedger)) break;
     }

@@ -418,3 +418,86 @@ function deciderData(
     flags,
   };
 }
+
+export type Preview =
+  | { camp: string; result: "skipped"; reason: string }
+  | {
+      camp: string;
+      result: "decided";
+      route: "model" | "rule";
+      action: Decision["action"];
+      amount: bigint;
+      cap: bigint;
+      decider: Decision["decider"];
+      cause: RuleCause | null;
+      reasonCode: Decision["reason"];
+      note: string | null;
+      recheckAfterHours: number | null;
+      waitingHours: number | null;
+      immediateQuote: bigint;
+    };
+
+/**
+ * What the keeper would decide for one camp now, without buying or
+ * recording anything (the practice route `GET /api/practice/decision`).
+ */
+export async function previewDecision(o: KeeperOptions, camp: string): Promise<Preview> {
+  const { chain, cfg } = o;
+  const ledger = await latestLedger(chain);
+  const state = await readCamp(chain, cfg, camp, ledger);
+  if ("skip" in state) return { camp, result: "skipped", reason: state.skip };
+  const waiting = await campWaiting(chain, cfg, state, new LedgerClock(chain));
+  const problem = await poolProblem(chain, cfg);
+  if (problem !== null) return { camp, result: "skipped", reason: problem };
+  const capQuote = await quote(chain, cfg, state.cap, state.keeper.max_price);
+  if (capQuote.out < capQuote.guardFloor)
+    return { camp, result: "skipped", reason: "price_above_cap" };
+  let history: SignedRecord[] | null;
+  try {
+    history = o.log.read(camp);
+  } catch {
+    history = null;
+  }
+  const r = route({
+    modelConfigured: o.anthropic !== null,
+    cap: state.cap,
+    waiting,
+    modelCallsInWindow:
+      history === null
+        ? null
+        : history.filter((h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD)
+            .length,
+    tokenBudgetLeft: o.modelCallsLeft > 0,
+    // A preview always asks: a pending re-check only delays the hosted run.
+    recheckAt: null,
+    now: ledger,
+  });
+  if (r.path === "skip") return { camp, result: "skipped", reason: r.reason };
+  const d = await decideFor(
+    o,
+    r,
+    state,
+    waiting,
+    await o.reference(),
+    history ?? [],
+    capQuote,
+    await reserves(chain, cfg),
+    0,
+    o.alert ?? (() => undefined),
+  );
+  return {
+    camp,
+    result: "decided",
+    route: r.path,
+    action: d.action,
+    amount: d.amount,
+    cap: state.cap,
+    decider: d.decider,
+    cause: d.cause,
+    reasonCode: d.reason,
+    note: d.note,
+    recheckAfterHours: d.recheck,
+    waitingHours: Number.isFinite(waiting) ? Math.floor(waiting / 3600) : null,
+    immediateQuote: capQuote.out,
+  };
+}
