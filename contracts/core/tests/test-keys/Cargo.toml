@@ -1,0 +1,18 @@
+[package]
+name = "bondfire-test-keys"
+description = "LMS test signer that can sign at any leaf, for the soroban-sdk 28 test suites only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+lms-signature = { workspace = true }
+rand_core = { workspace = true }
+signature = { workspace = true }
+hybrid-array = { workspace = true }
+sha2 = { workspace = true }

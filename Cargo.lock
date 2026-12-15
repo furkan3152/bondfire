@@ -264,6 +264,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bondfire-test-keys"
+version = "0.1.0"
+dependencies = [
+ "hybrid-array",
+ "lms-signature",
+ "rand_core 0.10.1",
+ "sha2 0.10.9",
+ "signature 3.0.0",
+]
+
+[[package]]
 name = "bondfire-verifier-doubles"
 version = "0.1.0"
 dependencies = [
