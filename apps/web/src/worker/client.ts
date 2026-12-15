@@ -1,0 +1,73 @@
+/** Promise wrapper around the key worker. */
+import type { OwnerPublicInfo, Request, Response } from "./protocol.ts";
+
+type Pending = { resolve: (r: Response) => void; reject: (e: Error) => void };
+
+export class KeyWorker {
+  private readonly worker = new Worker(new URL("./keys.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  private readonly pending = new Map<number, Pending>();
+  private next = 1;
+
+  constructor() {
+    this.worker.onmessage = (
+      e: MessageEvent<{ id: number; ok: boolean; res?: Response; error?: string }>,
+    ) => {
+      const p = this.pending.get(e.data.id);
+      if (!p) return;
+      this.pending.delete(e.data.id);
+      if (e.data.ok && e.data.res) p.resolve(e.data.res);
+      else p.reject(new Error(e.data.error ?? "worker error"));
+    };
+  }
+
+  private call(req: Request): Promise<Response> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker.postMessage({ id, req });
+    });
+  }
+
+  async open(
+    req: Extract<Request, { op: "create" | "load" | "fromWords" }>,
+  ): Promise<OwnerPublicInfo> {
+    const r = await this.call(req);
+    if (r.op !== "public") throw new Error("unexpected worker reply");
+    return r.info;
+  }
+
+  async words(): Promise<string[]> {
+    const r = await this.call({ op: "words" });
+    if (r.op !== "words") throw new Error("unexpected worker reply");
+    return r.words;
+  }
+
+  async seed(): Promise<Uint8Array> {
+    const r = await this.call({ op: "seed" });
+    if (r.op !== "seed") throw new Error("unexpected worker reply");
+    return r.seed;
+  }
+
+  async signDigest(
+    digest: Uint8Array,
+    leaf: number,
+  ): Promise<{ mldsa: Uint8Array; lms: Uint8Array }> {
+    const r = await this.call({ op: "signDigest", digest, leaf });
+    if (r.op !== "sigs") throw new Error("unexpected worker reply");
+    return { mldsa: r.mldsa, lms: r.lms };
+  }
+
+  async pop(message: Uint8Array): Promise<{ mldsa: Uint8Array; lms: Uint8Array }> {
+    const r = await this.call({ op: "pop", message });
+    if (r.op !== "sigs") throw new Error("unexpected worker reply");
+    return { mldsa: r.mldsa, lms: r.lms };
+  }
+
+  async signTx(xdr: string, passphrase: string): Promise<string> {
+    const r = await this.call({ op: "signTx", xdr, passphrase });
+    if (r.op !== "signedTx") throw new Error("unexpected worker reply");
+    return r.xdr;
+  }
+}
