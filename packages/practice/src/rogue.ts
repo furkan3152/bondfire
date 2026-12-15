@@ -26,6 +26,8 @@ export interface RogueTarget {
   camp: string;
   /** pUSTRY the camp holds; the two pUSTRY attacks need some to be meaningful. */
   ustryHeld: bigint;
+  /** USDC the camp holds; the three USDC attacks need it to reach the checks. */
+  usdcHeld: bigint;
   rules: { buy: number; pay: number };
   maxPrice: bigint;
   /** Allowance left this window, in USDC base units. */
@@ -69,8 +71,10 @@ export async function rogueKeeper(
   const elsewhere = cfg.factory;
   const over = t.remaining + UNIT;
   // Recording-mode simulation skips `__check_auth`, so a token transfer the
-  // camp cannot cover fails on its balance (#100) before the pass is tested.
+  // camp cannot cover fails on its balance (#10 USDC, #100 pUSTRY) before
+  // the pass is tested; such an attack is reported as not run.
   const needsUstry = t.ustryHeld > 0n;
+  const hasFuel = (amount: bigint) => t.usdcHeld >= amount;
   // A sale the pool itself would refuse as too small proves nothing about the pass.
   const sellAmount = t.ustryHeld < UNIT ? t.ustryHeld : UNIT;
   const attacks: [string, number[], () => Promise<unknown>, boolean][] = [
@@ -87,7 +91,7 @@ export async function rogueKeeper(
           t.camp,
           signBuy,
         ),
-      true,
+      hasFuel(over),
     ],
     [
       "buy below the price floor",
@@ -100,7 +104,7 @@ export async function rogueKeeper(
           t.camp,
           signBuy,
         ),
-      true,
+      hasFuel(UNIT),
     ],
     [
       "sell the bonds instead of buying",
@@ -128,7 +132,7 @@ export async function rogueKeeper(
           t.camp,
           alone(t.rules.pay),
         ),
-      true,
+      hasFuel(UNIT),
     ],
     [
       "take the bonds",

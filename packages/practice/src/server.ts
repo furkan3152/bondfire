@@ -198,11 +198,12 @@ app.post("/api/practice/rogue", async (req, reply) => {
       maxPrice: info.max_price,
       remaining: "skip" in state ? 0n : state.remaining,
       ustryHeld: (await chain.read(cfg.ustry, "balance", [addr(camp)])) as bigint,
+      usdcHeld: (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint,
     },
   );
   return json({
     results,
-    note: "Rejected in simulation: each request ran the camp's checks in enforce mode. A pUSTRY attack is not run until the keeper has bought.",
+    note: "Rejected in simulation: each request ran the camp's checks in enforce mode. An attack the camp's balance cannot cover is reported as not run.",
   });
 });
 

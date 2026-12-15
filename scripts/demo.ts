@@ -203,6 +203,7 @@ async function main(): Promise<void> {
     maxPrice,
     remaining: weekly - amount,
     ustryHeld: ustryBought,
+    usdcHeld: await balance(camp.usdc, vault),
   });
   for (const r of rogue) {
     if (r.outcome !== "refused") {
