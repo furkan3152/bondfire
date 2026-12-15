@@ -6,8 +6,8 @@ The repository is built from its root. The commands below are added as each part
 
 | Command | What it does |
 |---|---|
-| `cargo test` | Tests the soroban-sdk 28 workspace (contracts under `contracts/core/`) |
 | `cargo test --manifest-path contracts/pq/Cargo.toml` | Tests the soroban-sdk 30 workspace (`contracts/pq/`) |
+| `stellar contract build --manifest-path contracts/pq/Cargo.toml --package bondfire-verifier-ml-dsa-65` | Builds the ML-DSA-65 verifier wasm (Stellar CLI 30.0.1; a plain `cargo build --target wasm32v1-none` is refused by soroban-sdk) |
 
 The Rust toolchain is pinned in `rust-toolchain.toml` and the Node version in `.nvmrc`.
 
