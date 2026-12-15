@@ -1,4 +1,4 @@
-# Same advisories and reasons as the `ignore` list in /deny.toml: each crate
+# Same advisories and reasons as the `ignore` list in deny.toml: each crate
 # reaches this workspace only through soroban-env-host (the native test
 # environment) and is absent from the wasm32v1-none graph of the contract.
 [advisories]
