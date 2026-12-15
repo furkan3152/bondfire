@@ -32,11 +32,11 @@ import {
   StrKey,
   TransactionBuilder,
   scValToNative,
-  xdr,
 } from "@stellar/stellar-sdk";
 import { createHash } from "node:crypto";
 
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { readMainnetNav } from "../packages/core/src/nav.ts";
 import { addr, bytes, i128, str, struct, u128, u32, vec } from "../packages/core/src/scval.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -47,8 +47,6 @@ const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZL
 const TESTNET_USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const TESTNET_AQUA_ISSUER = "GAHPYWLK6YRN7CVYZOO4H3VDRZ7PVF5UJGLZCSPAEIKJE2XSWF5LAGER";
 const TESTNET_AQUARIUS_ROUTER = "CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD";
-const MAINNET_REDSTONE_FEED = "CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF";
-const MAINNET_USTRY_SAC = "CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR";
 
 const UNIT = 10_000_000n; // 7 decimals
 const PUSTRY_SUPPLY = 1_000_000n * UNIT;
@@ -70,20 +68,6 @@ function deployerKey(): Keypair {
 
 function log(step: string, detail = ""): void {
   process.stdout.write(`${step}${detail ? `: ${detail}` : ""}\n`);
-}
-
-/** USTRY NAV from the mainnet RedStone feed, in 7-decimal USDC units. */
-async function mainnetNav(): Promise<{ nav7: bigint; timestamp: bigint }> {
-  const mainnet = new Chain(NETWORKS.mainnet);
-  const decimals = (await mainnet.read(MAINNET_REDSTONE_FEED, "decimals")) as number;
-  const assetArg = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Stellar"), addr(MAINNET_USTRY_SAC)]);
-  const data = (await mainnet.read(MAINNET_REDSTONE_FEED, "lastprice", [assetArg])) as {
-    price: bigint;
-    timestamp: bigint;
-  } | null;
-  if (data === null) throw new Error("RedStone feed returned no USTRY price");
-  const nav7 = (data.price * UNIT) / 10n ** BigInt(decimals);
-  return { nav7, timestamp: data.timestamp };
 }
 
 async function classic(
@@ -196,7 +180,7 @@ async function main(): Promise<void> {
   );
 
   // 4. pUSTRY/USDC pool through the Aquarius router, seeded at the mainnet NAV.
-  const { nav7, timestamp } = await mainnetNav();
+  const { nav7, timestamp } = await readMainnetNav();
   log("mainnet NAV", `${Number(nav7) / 1e7} (RedStone, timestamp ${timestamp})`);
   const tokens = [pUstry, TESTNET_USDC_SAC].sort((a, b) =>
     Buffer.compare(Buffer.from(StrKey.decodeContract(a)), Buffer.from(StrKey.decodeContract(b))),
