@@ -37,6 +37,15 @@ jobs:
           SUMS
       - name: agent_facing_files_have_no_evaluator_wording
         run: node scripts/check-evaluator-wording.mjs
+      - name: Contract error codes are unique and in range
+        run: node scripts/check-error-codes.mjs
+      - name: The error-code check fails on a duplicated code
+        run: |
+          mkdir -p "$RUNNER_TEMP/dup/contracts/core/vault/src"
+          printf '#[contracterror]\npub enum E {\n    A = 5300,\n    B = 5300,\n}\n' > "$RUNNER_TEMP/dup/contracts/core/vault/src/lib.rs"
+          if node scripts/check-error-codes.mjs "$RUNNER_TEMP/dup"; then
+            echo "the check passed a duplicated code" && exit 1
+          fi
       - name: The wording check fails on a known bad file
         run: |
           printf 'Built for the judges.\n' > "$RUNNER_TEMP/bad.md"
@@ -76,16 +85,10 @@ jobs:
           echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  stellar.tgz" | sha256sum -c -
           tar xzf stellar.tgz -C "$HOME/.cargo/bin" stellar
       - name: Build the wasm and check its exports and meta
+        working-directory: .
         run: |
-          stellar contract build --package bondfire-verifier-ml-dsa-65 --out-dir "$RUNNER_TEMP/wasm"
-          wasm="$RUNNER_TEMP/wasm/bondfire_verifier_ml_dsa_65.wasm"
-          sha256sum "$wasm"
-          exports=$(stellar contract info interface --wasm "$wasm" --output json | jq -r '.[] | select(.function_v0) | .function_v0.name' | sort | tr '\n' ' ')
-          echo "exports: $exports"
-          test "$exports" = "batch_canonicalize_key canonicalize_key verify "
-          stellar contract info meta --wasm "$wasm" | tee "$RUNNER_TEMP/meta.txt"
-          grep -q 'name: bondfire-verifier-ml-dsa-65' "$RUNNER_TEMP/meta.txt"
-          grep -q 'binver: 0.1.0' "$RUNNER_TEMP/meta.txt"
+          scripts/check-contract-wasm.sh contracts/pq/Cargo.toml bondfire-verifier-ml-dsa-65 bondfire-verifier-ml-dsa-65 \
+            "batch_canonicalize_key canonicalize_key verify"
 
   contracts-core:
     name: contracts/core (soroban-sdk 28, repository root)
@@ -113,17 +116,12 @@ jobs:
           curl -sSL -o stellar.tgz https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz
           echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  stellar.tgz" | sha256sum -c -
           tar xzf stellar.tgz -C "$HOME/.cargo/bin" stellar
-      - name: Build the LMS verifier wasm and check its exports and meta
+      - name: Build each contract wasm and check its exports and meta
         run: |
-          stellar contract build --package bondfire-verifier-lms --out-dir "$RUNNER_TEMP/wasm"
-          wasm="$RUNNER_TEMP/wasm/bondfire_verifier_lms.wasm"
-          sha256sum "$wasm"
-          exports=$(stellar contract info interface --wasm "$wasm" --output json | jq -r '.[] | select(.function_v0) | .function_v0.name' | sort | tr '\n' ' ')
-          echo "exports: $exports"
-          test "$exports" = "batch_canonicalize_key canonicalize_key verify "
-          stellar contract info meta --wasm "$wasm" | tee "$RUNNER_TEMP/meta.txt"
-          grep -q 'name: bondfire-verifier-lms' "$RUNNER_TEMP/meta.txt"
-          grep -q 'binver: 0.1.0' "$RUNNER_TEMP/meta.txt"
+          scripts/check-contract-wasm.sh Cargo.toml bondfire-verifier-lms bondfire-verifier-lms \
+            "batch_canonicalize_key canonicalize_key verify"
+          scripts/check-contract-wasm.sh Cargo.toml bondfire-swap-guard bondfire-swap-guard \
+            "enforce install rule set_terms stats uninstall"
 
   supply-chain:
     name: supply chain (cargo deny, cargo audit)
@@ -160,3 +158,4 @@ jobs:
           }
           (cd contracts/pq && check bondfire-verifier-ml-dsa-65)
           check bondfire-verifier-lms
+          check bondfire-swap-guard
