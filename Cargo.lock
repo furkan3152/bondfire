@@ -275,6 +275,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bondfire-vault"
+version = "0.1.0"
+dependencies = [
+ "bondfire-swap-guard",
+ "bondfire-test-keys",
+ "bondfire-verifier-doubles",
+ "bondfire-verifier-lms",
+ "multisig-spending-limit-policy-example",
+ "proptest",
+ "soroban-sdk",
+ "stellar-accounts",
+]
+
+[[package]]
 name = "bondfire-verifier-doubles"
 version = "0.1.0"
 dependencies = [

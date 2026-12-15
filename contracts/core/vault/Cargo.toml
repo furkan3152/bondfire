@@ -1,0 +1,25 @@
+[package]
+name = "bondfire-vault"
+description = "Bondfire camp: an OpenZeppelin smart account with a two-family post-quantum owner rule and a bounded keeper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+stellar-accounts = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+proptest = { workspace = true }
+bondfire-verifier-lms = { path = "../verifier-lms" }
+bondfire-swap-guard = { path = "../swap-guard" }
+multisig-spending-limit-policy-example = { path = "../spending-limit" }
+bondfire-verifier-doubles = { path = "../tests/verifier-doubles" }
+bondfire-test-keys = { path = "../tests/test-keys" }
