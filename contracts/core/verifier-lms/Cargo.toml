@@ -20,3 +20,4 @@ lms-signature = { workspace = true }
 rand_core = { workspace = true }
 signature = { workspace = true }
 hybrid-array = { workspace = true }
+proptest = { workspace = true }

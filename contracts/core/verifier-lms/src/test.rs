@@ -4,9 +4,18 @@ use std::vec::Vec as StdVec;
 
 use core::convert::Infallible;
 
-use lms_signature::ots::{LmsOtsSha256N32W4, SigningKey as OtsSigningKey};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::OnceLock,
+};
+
+use lms_signature::{
+    lms::{LmsSha256M32H10, Signature as LmsSignature, SigningKey as LmsSigningKey},
+    ots::{LmsOtsSha256N32W4, SigningKey as OtsSigningKey},
+};
+use proptest::prelude::*;
 use rand_core::{TryCryptoRng, TryRng};
-use signature::RandomizedSignerMut;
+use signature::{RandomizedSignerMut, Verifier};
 use soroban_sdk::{Bytes, BytesN, Env};
 
 use crate::lms::{
@@ -282,4 +291,178 @@ fn lms_rfc8554_vector_rejects_other_message() {
     let mut message = v.message.clone();
     message.set(0, message.get(0).expect("non-empty") ^ 0x01);
     assert!(!verify(&e, &v.key, &v.sig, &message));
+}
+
+// ------------------ reference signer ------------------
+
+type RefMode = LmsSha256M32H10<LmsOtsSha256N32W4>;
+
+/// One reference key and 1,000 signatures made with it, in leaf order
+/// q = 0..1000, over messages of varied length. Built once per test run:
+/// generating an H10 key computes all 1,024 one-time public keys.
+struct Reference {
+    key: StdVec<u8>,
+    signed: StdVec<(StdVec<u8>, StdVec<u8>)>,
+}
+
+const REFERENCE_SIGNATURES: u32 = 1000;
+
+fn reference() -> &'static Reference {
+    static REFERENCE: OnceLock<Reference> = OnceLock::new();
+    REFERENCE.get_or_init(|| {
+        let mut sk = LmsSigningKey::<RefMode>::new_from_seed([0x5eu8; 16], [0x7bu8; 32])
+            .expect("32-byte seed");
+        let key: StdVec<u8> =
+            hybrid_array::Array::<u8, hybrid_array::sizes::U56>::from(sk.public()).to_vec();
+        let mut rng = TestRng(2);
+        let signed = (0..REFERENCE_SIGNATURES)
+            .map(|i| {
+                let len = (i as usize * 37) % 97;
+                let message: StdVec<u8> =
+                    (0..len).map(|j| (i as usize * 31 + j * 7) as u8).collect();
+                let sig: LmsSignature<RefMode> = sk
+                    .try_sign_with_rng(&mut rng, &message)
+                    .expect("unused leaf");
+                (message, StdVec::<u8>::from(sig))
+            })
+            .collect();
+        Reference { key, signed }
+    })
+}
+
+/// Runs `verify` and reports a typed rejection as `None`.
+fn try_verify(e: &Env, key: &[u8], sig: &[u8], message: &[u8]) -> Option<bool> {
+    catch_unwind(AssertUnwindSafe(|| {
+        verify(
+            e,
+            &Bytes::from_slice(e, key),
+            &Bytes::from_slice(e, sig),
+            &Bytes::from_slice(e, message),
+        )
+    }))
+    .ok()
+}
+
+fn reference_accepts(key: &[u8], sig: &[u8], message: &[u8]) -> bool {
+    let Ok(vk) = lms_signature::lms::VerifyingKey::<RefMode>::try_from(key) else {
+        return false;
+    };
+    let Ok(sig) = LmsSignature::<RefMode>::try_from(sig) else {
+        return false;
+    };
+    vk.verify(message, &sig).is_ok()
+}
+
+#[test]
+fn lms_differential_vs_reference_1000_random() {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+    let r = reference();
+    assert_eq!(r.signed.len(), REFERENCE_SIGNATURES as usize);
+    for (q, (message, sig)) in r.signed.iter().enumerate() {
+        assert_eq!(
+            u32::from_be_bytes(sig[..4].try_into().expect("4 bytes")),
+            q as u32
+        );
+        assert!(
+            reference_accepts(&r.key, sig, message),
+            "reference rejects its own leaf {q}"
+        );
+        assert_eq!(
+            try_verify(&e, &r.key, sig, message),
+            Some(true),
+            "leaf {q} rejected"
+        );
+
+        // The same signature over a different message: both reject.
+        let mut other = message.clone();
+        other.push(q as u8);
+        assert!(!reference_accepts(&r.key, sig, &other));
+        assert_eq!(
+            try_verify(&e, &r.key, sig, &other),
+            Some(false),
+            "leaf {q} accepted a wrong message"
+        );
+    }
+}
+
+#[test]
+fn lms_rejects_signature_of_another_leaf_moved_to_this_q() {
+    let e = Env::default();
+    let r = reference();
+    let (message, sig) = &r.signed[10];
+    let mut moved = sig.clone();
+    moved[..4].copy_from_slice(&11u32.to_be_bytes());
+    assert_eq!(try_verify(&e, &r.key, &moved, message), Some(false));
+}
+
+/// Flips one bit in every byte of each value field of the signature and the
+/// key (C, each y[i], each path node, q, I and T[1]); each flip must make the
+/// signature invalid. Type-code fields are covered by the typecode tests.
+#[test]
+fn lms_rejects_bitflip_each_field() {
+    let e = Env::default();
+    e.cost_estimate().budget().reset_unlimited();
+    let r = reference();
+    let (message, sig) = &r.signed[5];
+
+    // q: bytes 0..4 (a flip in the top bytes is out of range: typed error).
+    // C: 8..40, y: 40..2184, path: 2188..2508.
+    let ranges = [(0usize, 4usize), (8, 40), (40, 2184), (2188, 2508)];
+    for (start, end) in ranges {
+        for i in start..end {
+            let mut bad = sig.clone();
+            bad[i] ^= 1 << (i % 8);
+            let result = try_verify(&e, &r.key, &bad, message);
+            assert_ne!(
+                result,
+                Some(true),
+                "signature byte {i} flipped and still accepted"
+            );
+        }
+    }
+    // I: key bytes 8..24, T[1]: 24..56.
+    for i in 8..56 {
+        let mut bad = r.key.clone();
+        bad[i] ^= 1 << (i % 8);
+        assert_eq!(
+            try_verify(&e, &bad, sig, message),
+            Some(false),
+            "key byte {i} flipped"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Any single-byte change anywhere in the signature, key or message is
+    /// either rejected with a typed error or verifies as false; it never
+    /// verifies as true.
+    #[test]
+    fn prop_lms_random_mutation_rejected(
+        leaf in 0usize..REFERENCE_SIGNATURES as usize,
+        target in 0u8..3,
+        position in any::<prop::sample::Index>(),
+        delta in 1u8..=255,
+    ) {
+        let e = Env::default();
+        e.cost_estimate().budget().reset_unlimited();
+        let r = reference();
+        let (message, sig) = &r.signed[leaf];
+        let (mut key, mut sig, mut message) = (r.key.clone(), sig.clone(), message.clone());
+        let buf = match target {
+            0 => &mut sig,
+            1 => &mut key,
+            _ => {
+                if message.is_empty() {
+                    message.push(0);
+                }
+                &mut message
+            }
+        };
+        let i = position.index(buf.len());
+        buf[i] = buf[i].wrapping_add(delta);
+        prop_assert_ne!(try_verify(&e, &key, &sig, &message), Some(true));
+    }
 }

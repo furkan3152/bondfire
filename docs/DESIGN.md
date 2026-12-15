@@ -96,6 +96,9 @@ Every dependency, with the reason it is needed.
 | `soroban-sdk` | `=30.0.0` | `contracts/pq` | The ML-DSA-65 host function (`ml_dsa_65_verify`, CAP-87) exists only from soroban-sdk 30 |
 | `soroban-sdk` | `=28.0.0` | root workspace (`contracts/core`) | The version OpenZeppelin `stellar-accounts` 0.8.0 is built on; the vault, guard, factory and LMS verifier share it so they test against the real account library |
 | `fips204` | `=0.4.6` | `contracts/pq`, dev-dependency only | Generates ML-DSA-65 keys and signatures in tests; never part of a contract (MIT OR Apache-2.0) |
+| `lms-signature` | `=0.1.0-rc.2` | root workspace, dev-dependency only | RustCrypto's LMS implementation: the reference for the differential and mutation tests of the LMS verifier (Apache-2.0 OR MIT). A pre-release; it never ships, and the RFC 8554 vector is checked independently of it |
+| `rand_core`, `signature`, `hybrid-array` | `=0.10.1`, `=3.0.0`, `=0.4.16` | root workspace, dev-dependencies only | The trait and array types the reference signer's API takes and returns |
+| `proptest` | `=1.12.0` | root workspace, dev-dependency only | Property tests (SPEC 6.2) |
 | `@noble/post-quantum` | `0.8.0` | not a project dependency | Used once, outside the repository, to generate the cross-implementation test vector `noble-ml-dsa-65.json`; the generator script is committed next to it |
 
 ### Advisories in the dependency graph (15 Dec)
