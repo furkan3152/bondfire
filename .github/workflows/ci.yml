@@ -125,6 +125,8 @@ jobs:
           # no_upgrade_fn_in_wasm_exports, no_generic_rule_mgmt_exports
           scripts/check-contract-wasm.sh Cargo.toml bondfire-vault bondfire-vault \
             "__check_auth __constructor config get_context_rule get_context_rules_count grant_keeper guardians keeper lms_next_leaf revoke_keeper update_keeper"
+      - name: Committed wasm/ equals a fresh release build
+        run: scripts/build-contracts.sh --check
       - name: spending_limit_wasm_equals_unmodified_example
         run: |
           # 96b51fd0... is the wasm of OpenZeppelin stellar-contracts v0.8.0
