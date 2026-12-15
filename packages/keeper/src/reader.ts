@@ -1,0 +1,276 @@
+/**
+ * What the keeper reads from chain for one run (SPEC 3.7, steps 1-3). All
+ * reads are simulations or RPC queries; nothing here signs.
+ */
+import { createHash } from "node:crypto";
+import { scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Chain, addr, minOutFloor, u128, u32 } from "@bondfire/core";
+
+import {
+  allowanceSince,
+  fuelSince,
+  remainingAt,
+  waitingSeconds,
+  type Spending,
+  type Transfer,
+} from "./clock.ts";
+import { DEADLINE, MIN_BUY, UNIT } from "./constants.ts";
+
+/** Lower bound of a ledger's close interval, for converting a time span into ledgers. */
+const MIN_LEDGER_SECONDS = 5;
+/** Ledgers one getEvents request scans (measured on the testnet RPC, 15 Dec). */
+const EVENT_WINDOW = 10_000;
+
+export interface NetworkConfig {
+  network: "testnet" | "mainnet";
+  factory: string;
+  spendingLimit: string;
+  swapGuard: string;
+  pool: string;
+  /** sha256 of the pool wasm(s) the keeper trusts (threat row 14). */
+  poolWasmHashes: string[];
+  usdc: string;
+  ustry: string;
+  usdcIdx: number;
+  ustryIdx: number;
+  /** sha256 of the published agent public key, hex (decision 13). */
+  agentKeyHash: string;
+}
+
+export interface KeeperInfo {
+  buy_rule: number;
+  pay_rule: number;
+  agent_key_hash: Uint8Array;
+  weekly_limit: bigint;
+  max_price: bigint;
+  valid_until: number;
+}
+
+export type Ineligible =
+  "no_keeper" | "other_agent" | "expired" | "not_yet_valid" | "below_min_buy";
+
+export interface CampState {
+  camp: string;
+  ledger: number;
+  keeper: KeeperInfo;
+  fuel: bigint;
+  remaining: bigint;
+  cap: bigint;
+  buys: number;
+  lastBuyLedger: number;
+  windowLedgersLeft: number;
+}
+
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+export async function listCamps(chain: Chain, cfg: NetworkConfig): Promise<string[]> {
+  const count = Number(await chain.read(cfg.factory, "vault_count"));
+  const camps: string[] = [];
+  for (let i = 0; i < count; i++)
+    camps.push((await chain.read(cfg.factory, "vault_at", [u32(i)])) as string);
+  return camps;
+}
+
+export async function latestLedger(chain: Chain): Promise<number> {
+  return (await chain.rpc.getLatestLedger()).sequence;
+}
+
+/** Steps 1 and the cap: eligibility, fuel, allowance. */
+export async function readCamp(
+  chain: Chain,
+  cfg: NetworkConfig,
+  camp: string,
+  ledger: number,
+): Promise<CampState | { camp: string; skip: Ineligible }> {
+  const keeper = (await chain.read(camp, "keeper")) as KeeperInfo | null | undefined;
+  if (!keeper) return { camp, skip: "no_keeper" };
+  if (hex(keeper.agent_key_hash) !== cfg.agentKeyHash) return { camp, skip: "other_agent" };
+  if (keeper.valid_until <= ledger) return { camp, skip: "expired" };
+  const rule = (await chain.read(cfg.swapGuard, "rule", [addr(camp), u32(keeper.buy_rule)])) as {
+    not_before: number;
+  } | null;
+  if (!rule || rule.not_before > ledger) return { camp, skip: "not_yet_valid" };
+
+  const fuel = (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint;
+  const spending = await readSpending(chain, cfg, camp, keeper.pay_rule);
+  const remaining = remainingAt(spending, ledger);
+  const cap = fuel < remaining ? fuel : remaining;
+  if (cap < MIN_BUY) return { camp, skip: "below_min_buy" };
+  const stats = (await chain.read(cfg.swapGuard, "stats", [addr(camp)])) as {
+    buys: number;
+    last_buy_ledger: number;
+  };
+  const oldest = spending.history[0]?.ledger;
+  return {
+    camp,
+    ledger,
+    keeper,
+    fuel,
+    remaining,
+    cap,
+    buys: stats.buys,
+    lastBuyLedger: stats.last_buy_ledger,
+    windowLedgersLeft:
+      oldest === undefined ? 0 : Math.max(0, oldest + spending.periodLedgers - ledger),
+  };
+}
+
+export async function readSpending(
+  chain: Chain,
+  cfg: NetworkConfig,
+  camp: string,
+  payRule: number,
+): Promise<Spending> {
+  const data = (await chain.read(cfg.spendingLimit, "get_spending_limit_data", [
+    u32(payRule),
+    addr(camp),
+  ])) as {
+    spending_limit: bigint;
+    period_ledgers: number;
+    spending_history: { amount: bigint; ledger_sequence: number }[];
+  };
+  return {
+    limit: data.spending_limit,
+    periodLedgers: data.period_ledgers,
+    history: data.spending_history.map((e) => ({ amount: e.amount, ledger: e.ledger_sequence })),
+  };
+}
+
+/** Close times by ledger, from RPC; `null` outside retention. */
+export class LedgerClock {
+  private readonly cache = new Map<number, number | null>();
+  constructor(private readonly chain: Chain) {}
+
+  async load(ledgers: (number | null)[]): Promise<void> {
+    for (const l of ledgers) {
+      if (l === null || l <= 0 || this.cache.has(l)) continue;
+      try {
+        const page = await this.chain.rpc.getLedgers({ startLedger: l, pagination: { limit: 1 } });
+        const found = page.ledgers[0];
+        this.cache.set(l, found?.sequence === l ? Number(found.ledgerCloseTime) : null);
+      } catch {
+        // Outside retention: unknown, which the clock treats as old.
+        this.cache.set(l, null);
+      }
+    }
+  }
+
+  get(ledger: number): number | null {
+    return this.cache.get(ledger) ?? null;
+  }
+}
+
+/** USDC transfers into the camp after `afterLedger`, oldest first. */
+export async function transfersIn(
+  chain: Chain,
+  cfg: NetworkConfig,
+  camp: string,
+  afterLedger: number,
+): Promise<Transfer[]> {
+  const health = await chain.rpc.getHealth();
+  // Fuel older than DEADLINE is bought by the rule anyway, so the clock never
+  // needs to look further back; a shorter scan also stays within RPC limits.
+  const lookback = Math.ceil((DEADLINE * 1.1) / MIN_LEDGER_SECONDS);
+  const startLedger = Math.max(
+    afterLedger + 1,
+    health.oldestLedger,
+    health.latestLedger - lookback,
+  );
+  // SAC transfers have exactly four topics: transfer, from, to, asset.
+  const topics = [
+    [xdr.ScVal.scvSymbol("transfer").toXdr("base64"), "*", addr(camp).toXdr("base64"), "*"],
+  ];
+  const filters = [{ type: "contract" as const, contractIds: [cfg.usdc], topics }];
+  const seen = new Set<string>();
+  const out: Transfer[] = [];
+  const take = (events: { id: string; ledger: number; value: xdr.ScVal }[]) => {
+    for (const ev of events) {
+      if (seen.has(ev.id)) continue;
+      seen.add(ev.id);
+      const value: unknown = scValToNative(ev.value);
+      // A SAC transfer carries the amount, or a map with it for muxed destinations.
+      const amount =
+        typeof value === "bigint"
+          ? value
+          : typeof value === "object" &&
+              value !== null &&
+              typeof (value as { amount?: unknown }).amount === "bigint"
+            ? (value as { amount: bigint }).amount
+            : 0n;
+      if (amount > 0n) out.push({ amount, ledger: ev.ledger });
+    }
+  };
+  // One request scans at most EVENT_WINDOW ledgers, so the range is walked in
+  // explicit windows (endLedger is exclusive).
+  for (let start = startLedger; start <= health.latestLedger; start += EVENT_WINDOW) {
+    const endLedger = Math.min(start + EVENT_WINDOW, health.latestLedger + 1);
+    let page = await chain.rpc.getEvents({ filters, startLedger: start, endLedger, limit: 100 });
+    take(page.events);
+    while (page.events.length === 100) {
+      page = await chain.rpc.getEvents({ filters, cursor: page.cursor, limit: 100 });
+      take(page.events.filter((e) => e.ledger < endLedger));
+      if (page.events.some((e) => e.ledger >= endLedger)) break;
+    }
+  }
+  out.sort((x, y) => x.ledger - y.ledger);
+  return out;
+}
+
+/** Step 3: seconds the camp's fuel has been waiting, from chain data only. */
+export async function campWaiting(
+  chain: Chain,
+  cfg: NetworkConfig,
+  state: CampState,
+  clock: LedgerClock,
+): Promise<number> {
+  const spending = await readSpending(chain, cfg, state.camp, state.keeper.pay_rule);
+  const tAllow = allowanceSince(spending, state.ledger);
+  const arrivals = await transfersIn(chain, cfg, state.camp, state.lastBuyLedger);
+  const tFuel = fuelSince(state.fuel, state.lastBuyLedger, arrivals);
+  await clock.load([tAllow, tFuel, state.ledger]);
+  const now = clock.get(state.ledger);
+  if (now === null) throw new Error("no close time for the current ledger");
+  return waitingSeconds(now, tFuel, tAllow, (l) => clock.get(l));
+}
+
+export interface Quote {
+  amount: bigint;
+  out: bigint;
+  /** USDC per USTRY, 7 decimals. */
+  price: bigint;
+  guardFloor: bigint;
+}
+
+export async function quote(
+  chain: Chain,
+  cfg: NetworkConfig,
+  amount: bigint,
+  maxPrice: bigint,
+): Promise<Quote> {
+  const out = (await chain.read(cfg.pool, "estimate_swap", [
+    u32(cfg.usdcIdx),
+    u32(cfg.ustryIdx),
+    u128(amount),
+  ])) as bigint;
+  return {
+    amount,
+    out,
+    price: out > 0n ? (amount * UNIT) / out : 0n,
+    guardFloor: minOutFloor(amount, maxPrice),
+  };
+}
+
+export type PoolProblem = "pool_wasm_changed" | "pool_swap_killed";
+
+/** Step 2's pool checks; `null` when the pool may be used. */
+export async function poolProblem(chain: Chain, cfg: NetworkConfig): Promise<PoolProblem | null> {
+  const wasm = await chain.rpc.getContractWasmByContractId(cfg.pool);
+  const sum = createHash("sha256").update(wasm).digest("hex");
+  if (!cfg.poolWasmHashes.includes(sum)) return "pool_wasm_changed";
+  if ((await chain.read(cfg.pool, "get_is_killed_swap")) === true) return "pool_swap_killed";
+  return null;
+}
+
+export async function reserves(chain: Chain, cfg: NetworkConfig): Promise<bigint[]> {
+  return (await chain.read(cfg.pool, "get_reserves")) as bigint[];
+}

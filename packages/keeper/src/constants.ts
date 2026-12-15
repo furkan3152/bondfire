@@ -1,0 +1,27 @@
+/**
+ * Keeper constants (SPEC, conventions and section 3.7). Amounts are USDC
+ * base units (7 decimals); times are seconds.
+ */
+export const UNIT = 10_000_000n;
+/** Smallest buy: 1 USDC. */
+export const MIN_BUY = UNIT;
+/** Below this cap the rule buys at once; the model is not asked. */
+export const MODEL_MIN_CAP = 5n * UNIT;
+/** The spending-limit window, in ledgers (vault `PERIOD`). */
+export const PERIOD = 120_960;
+/** After a model failure the rule waits this long before it buys. */
+export const GRACE = 24 * 3600;
+/** Fuel never waits longer than this. */
+export const DEADLINE = 72 * 3600;
+/** Model calls per camp per spending window. */
+export const MAX_MODEL_CALLS = 8;
+/** NAV older than this is flagged to the model. */
+export const NAV_MAX_AGE = 129_600;
+/** `out_min` is at least the quote less this (0.5%), in basis points. */
+export const QUOTE_SLIPPAGE_BPS = 50n;
+/** Model ID; one model only (SPEC 3.7). */
+export const MODEL = "claude-haiku-5-5";
+/** Tool rounds per decision. */
+export const MAX_TOOL_ROUNDS = 4;
+/** Planning value until the first measured call (SPEC 3.7). */
+export const MODEL_TIMEOUT_MS = 30_000;

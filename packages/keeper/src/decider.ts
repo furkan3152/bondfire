@@ -1,0 +1,255 @@
+/**
+ * The model decider (SPEC 3.7, step 5): one Claude conversation with four
+ * read-only tools and a structured final answer. Every input the model sees
+ * is a number, an enum or a ledger integer produced by our code; there is
+ * no buy tool. The answer is validated by `validateAnswer` before anything
+ * acts on it, and the contracts bound whatever gets through.
+ */
+import Anthropic from "@anthropic-ai/sdk";
+
+import { MAX_TOOL_ROUNDS, MIN_BUY, MODEL, MODEL_TIMEOUT_MS } from "./constants.ts";
+import type { ModelResponseInfo } from "./record.ts";
+import { ANSWER_SCHEMA } from "./validate.ts";
+
+/** Numbers only; amounts in USDC or USTRY base units (7 decimals). */
+export interface CampView {
+  fuel: number;
+  remaining: number;
+  weekly_limit: number;
+  max_price: number;
+  window_ledgers_left: number;
+  hours_fuel_waiting: number | null;
+}
+
+export interface QuoteView {
+  out: number;
+  /** USDC per USTRY, 7 decimals. */
+  price: number;
+  guard_floor: number;
+}
+
+export interface NavView {
+  nav: number | null;
+  age_seconds: number | null;
+  reference_price: number;
+  reference_source: "redstone_nav" | "testnet_rebalancer_target";
+}
+
+export interface PricePoint {
+  ledger: number;
+  pool_price: number;
+  nav: number | null;
+}
+
+export type AnomalyFlag = "premium_above_threshold" | "nav_stale" | "reserves_moved" | "off_target";
+
+/** The data behind the tools, for one camp. */
+export interface DeciderData {
+  campAlias: string;
+  cap: bigint;
+  camp: CampView;
+  quote(amount: bigint): Promise<QuoteView>;
+  nav: NavView;
+  recentPrices: PricePoint[];
+  flags: AnomalyFlag[];
+}
+
+export type DeciderResult =
+  | { kind: "answer"; raw: unknown; response: ModelResponseInfo }
+  | {
+      kind: "failure";
+      cause: "model_timeout" | "model_invalid";
+      detail: string;
+      response: ModelResponseInfo | null;
+    };
+
+const SYSTEM = `You are the keeper of a savings camp on Stellar. The camp holds USDC ("fuel") and buys USTRY, a tokenised US Treasury fund, from an on-chain pool.
+The owner has already set hard limits on chain: a weekly spending limit and a price ceiling (max_price). Any buy you choose must stay inside them; the contracts reject anything else.
+You decide two things only: whether to buy now or wait, and how much (an integer amount of USDC base units, 7 decimals, between ${MIN_BUY.toString()} and the camp's cap).
+Waiting is useful only when the pool price is unusually high against the reference price or the data looks wrong; fuel that waits too long is bought by a fixed rule anyway.
+Amounts and prices are integers with 7 decimals (10000000 = 1.0). Use the tools to read the camp, a quote and the reference price, then give the final answer.
+The note is one plain sentence of at most 160 characters for the owner: no links, no addresses, no advice.`;
+
+const TOOLS: Anthropic.Tool[] = [
+  {
+    name: "get_camp_state",
+    description:
+      "Fuel (USDC in the camp), remaining weekly allowance, weekly limit, price ceiling, ledgers left in the spending window and hours the fuel has been waiting.",
+    input_schema: {
+      type: "object",
+      properties: { camp_alias: { type: "string" } },
+      required: ["camp_alias"],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: "get_quote",
+    description:
+      "Pool quote for buying USTRY with `amount` USDC base units: USTRY out, the implied price and the smallest out the price ceiling allows.",
+    input_schema: {
+      type: "object",
+      properties: { amount: { type: "integer" } },
+      required: ["amount"],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: "get_nav",
+    description:
+      "Reference price: on mainnet the RedStone USTRY NAV and its age; on testnet the practice pool's rebalancer target (nav is null there).",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    strict: true,
+  },
+  {
+    name: "get_recent_prices",
+    description: "Recent pool prices (and NAV where known) by ledger, oldest first.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    strict: true,
+  },
+];
+
+async function runTool(data: DeciderData, block: Anthropic.ToolUseBlock): Promise<string> {
+  const input = block.input as Record<string, unknown>;
+  switch (block.name) {
+    case "get_camp_state":
+      return JSON.stringify({ ...data.camp, cap: Number(data.cap), anomaly_flags: data.flags });
+    case "get_quote": {
+      const amount = input.amount;
+      if (typeof amount !== "number" || !Number.isSafeInteger(amount)) {
+        throw new Error("amount must be an integer");
+      }
+      const units = BigInt(amount);
+      if (units < MIN_BUY || units > data.cap) {
+        throw new Error(`amount must be between ${MIN_BUY.toString()} and ${data.cap.toString()}`);
+      }
+      return JSON.stringify(await data.quote(units));
+    }
+    case "get_nav":
+      return JSON.stringify(data.nav);
+    case "get_recent_prices":
+      return JSON.stringify(data.recentPrices);
+    default:
+      throw new Error("unknown tool");
+  }
+}
+
+function info(
+  response: Anthropic.Message,
+  usage: { input_tokens: number; output_tokens: number },
+): ModelResponseInfo {
+  return { id: response.id, model: response.model, stop_reason: response.stop_reason, usage };
+}
+
+export async function decide(
+  client: Anthropic,
+  data: DeciderData,
+  model: string = MODEL,
+): Promise<DeciderResult> {
+  const messages: Anthropic.MessageParam[] = [
+    {
+      role: "user",
+      content: `Camp ${data.campAlias}: decide whether to buy now and how much.`,
+    },
+  ];
+  const usage = { input_tokens: 0, output_tokens: 0 };
+  let last: Anthropic.Message | null = null;
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    let response: Anthropic.Message;
+    try {
+      response = await client.messages.create(
+        {
+          model,
+          max_tokens: 4096,
+          system: SYSTEM,
+          tools: TOOLS,
+          tool_choice: { type: "auto" },
+          output_config: {
+            effort: "low",
+            format: { type: "json_schema", schema: ANSWER_SCHEMA },
+          },
+          messages,
+        },
+        { timeout: MODEL_TIMEOUT_MS, maxRetries: 1 },
+      );
+    } catch (error) {
+      const detail =
+        error instanceof Anthropic.APIError
+          ? `api_${String(error.status ?? "connection")}`
+          : "error";
+      return {
+        kind: "failure",
+        cause: "model_timeout",
+        detail,
+        response: last && info(last, usage),
+      };
+    }
+    last = response;
+    usage.input_tokens += response.usage.input_tokens;
+    usage.output_tokens += response.usage.output_tokens;
+
+    if (response.stop_reason === "refusal" || response.stop_reason === "max_tokens") {
+      return {
+        kind: "failure",
+        cause: "model_invalid",
+        detail: response.stop_reason,
+        response: info(response, usage),
+      };
+    }
+    if (response.stop_reason === "tool_use") {
+      if (round === MAX_TOOL_ROUNDS) break;
+      messages.push({ role: "assistant", content: response.content });
+      const results: Anthropic.ToolResultBlockParam[] = [];
+      for (const block of response.content) {
+        if (block.type !== "tool_use") continue;
+        try {
+          results.push({
+            type: "tool_result",
+            tool_use_id: block.id,
+            content: await runTool(data, block),
+          });
+        } catch (error) {
+          results.push({
+            type: "tool_result",
+            tool_use_id: block.id,
+            content: error instanceof Error ? error.message : "tool failed",
+            is_error: true,
+          });
+        }
+      }
+      messages.push({ role: "user", content: results });
+      continue;
+    }
+    const text = response.content.find((b): b is Anthropic.TextBlock => b.type === "text");
+    if (!text) {
+      return {
+        kind: "failure",
+        cause: "model_invalid",
+        detail: "no_text",
+        response: info(response, usage),
+      };
+    }
+    try {
+      return {
+        kind: "answer",
+        raw: JSON.parse(text.text) as unknown,
+        response: info(response, usage),
+      };
+    } catch {
+      return {
+        kind: "failure",
+        cause: "model_invalid",
+        detail: "not_json",
+        response: info(response, usage),
+      };
+    }
+  }
+  return {
+    kind: "failure",
+    cause: "model_invalid",
+    detail: "too_many_tool_rounds",
+    response: last && info(last, usage),
+  };
+}

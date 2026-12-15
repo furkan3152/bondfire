@@ -21,7 +21,8 @@
     "format:check": "prettier --check .",
     "demo": "tsx scripts/demo.ts",
     "deploy:testnet": "tsx scripts/deploy.ts testnet",
-    "check:testnet": "tsx scripts/check-deployment.ts testnet"
+    "check:testnet": "tsx scripts/check-deployment.ts testnet",
+    "keeper": "packages/keeper/bin/stellar-bondfire"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

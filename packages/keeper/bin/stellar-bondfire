@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+// Launcher for the TypeScript CLI (tsx); a Stellar CLI plugin when on PATH.
+import { register } from "tsx/esm/api";
+
+register();
+await import("../src/cli.ts");
