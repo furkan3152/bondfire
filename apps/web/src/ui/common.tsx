@@ -102,4 +102,8 @@ export function CopyButton(props: { text: string; label: string; done: string })
   );
 }
 
-export const usd = (units: bigint) => (Number(units) / 1e7).toFixed(2);
+/** Dollars with two decimals from 7-decimal base units, rounded down, in integers. */
+export const usd = (units: bigint): string => {
+  const s = (units < 0n ? -units : units).toString().padStart(8, "0");
+  return `${units < 0n ? "-" : ""}${s.slice(0, -7)}.${s.slice(-7, -5)}`;
+};

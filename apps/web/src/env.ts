@@ -14,7 +14,14 @@ export interface Deployment {
     swapGuard: string;
     spendingLimit: string;
   };
-  assets: { usdc: string; usdcIssuer: string; ustry: string; ustryLabel?: string };
+  assets: {
+    usdc: string;
+    usdcIssuer: string;
+    ustry: string;
+    /** Issuer of classic USTRY (mainnet), whose trustline the entry wallet adds. */
+    ustryIssuer?: string;
+    ustryLabel?: string;
+  };
   pool: { address: string; usdcIdx: number; ustryIdx: number; wasmHash: string };
   agent: { publicKey: string; keyHash: string };
   wasm: Record<string, string>;

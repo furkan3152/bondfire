@@ -1,4 +1,5 @@
 /** The sheets: Add wood, Keeper's pass, Take out, and the menu (SPEC 5.2). */
+import type { SaleOffer, TakeOutPlan } from "@bondfire/core/entry";
 import { useEffect, useState } from "react";
 
 import type { CampChain } from "../chain/camp.ts";
@@ -19,17 +20,20 @@ interface Common {
   onClose: () => void;
   onToast: (t: Toast) => void;
   onRefresh: () => Promise<void>;
+  /** Pauses the app's automatic sweep while a sheet action runs. */
+  onBusy: (busy: boolean) => void;
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
 
 /** Runs an action with the pending lines of SPEC 5.2 and a one-line error. */
-function useAction() {
+function useAction(onBusy: (busy: boolean) => void) {
   const [state, setState] = useState<"idle" | "sending" | "slow">("idle");
   const [error, setError] = useState<string | null>(null);
   const run = async (task: () => Promise<void>) => {
     setError(null);
     setState("sending");
+    onBusy(true);
     const slow = setTimeout(() => {
       setState("slow");
     }, 20_000);
@@ -40,6 +44,7 @@ function useAction() {
     } finally {
       clearTimeout(slow);
       setState("idle");
+      onBusy(false);
     }
   };
   return { state, error, run };
@@ -58,7 +63,7 @@ function Pending(props: { t: T; state: "idle" | "sending" | "slow"; error: strin
 export function AddWoodSheet(p: Common) {
   const { t, view } = p;
   const [tab, setTab] = useState<"exchange" | "wallets">("exchange");
-  const act = useAction();
+  const act = useAction(p.onBusy);
   const entry = p.chain.owner.entry;
   const xlm = view.entry.xlm;
   return (
@@ -99,6 +104,26 @@ export function AddWoodSheet(p: Common) {
                 ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
                 : `${t.inEntry}: ${usd(xlm)} XLM`}
           </p>
+          {view.held && (view.entry.usdc ?? 0n) > 0n && (
+            <>
+              <p>{t.heldFor(usd(view.entry.usdc ?? 0n))}</p>
+              <button
+                type="button"
+                disabled={act.state !== "idle"}
+                onClick={() =>
+                  void act.run(async () => {
+                    // The user's explicit confirmation ends the exit hold (decision 27).
+                    const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
+                    if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
+                    else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
+                    await p.onRefresh();
+                  })
+                }
+              >
+                {t.moveIntoCamp(usd(view.entry.usdc ?? 0n))}
+              </button>
+            </>
+          )}
           {IS_TESTNET && (
             <button
               type="button"
@@ -135,7 +160,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
   const [weekly, setWeekly] = useState(10n);
   const [ceiling, setCeiling] = useState<bigint | null>(null);
   const [results, setResults] = useState<string[]>([]);
-  const act = useAction();
+  const act = useAction(p.onBusy);
   const pass = view.keeper;
   const published = pass?.agentKeyHash === DEPLOYMENT.agent.keyHash;
 
@@ -313,54 +338,127 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
   const [memo, setMemo] = useState("");
   const [noMemo, setNoMemo] = useState(false);
   const [asXlm, setAsXlm] = useState(true);
+  const [asUsdc, setAsUsdc] = useState(true);
+  // The plan the sheet shows is the plan that is signed (decision 28).
+  const [plan, setPlan] = useState<TakeOutPlan | null>(null);
+  const [offer, setOffer] = useState<SaleOffer | null>(null);
   const [lines, setLines] = useState<{ text: string; link?: string }[]>([]);
-  const act = useAction();
-  const bonds = view.bonds;
-  const estimate = view.poolPrice === null ? null : (bonds * view.poolPrice) / UNIT;
+  const act = useAction(p.onBusy);
+  const inCamp = view.campExists && (view.bonds > 0n || view.fuel > 0n);
+  const { chain, camp } = p;
+
+  useEffect(() => {
+    setPlan(null);
+    if (!inCamp) return;
+    let live = true;
+    chain.quoteTakeOut(camp, asUsdc).then(
+      (next) => {
+        if (live) setPlan(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [chain, camp, inCamp, asUsdc, view.bonds, view.fuel]);
+
+  const send = async (done: { text: string; link?: string }[]) => {
+    try {
+      const r = await chain.sendToExchange(dest, memo, noMemo, asXlm);
+      done.push({
+        text: `${t.sendToExchange} · ${dest.slice(0, 4)}…${dest.slice(-3)}${noMemo ? "" : `, memo ${memo}`}`,
+        link: tx(r.hash),
+      });
+    } catch (error) {
+      // Whatever moved before stays in the entry wallet. Say where the money is.
+      done.push({ text: t.inEntry });
+      setLines(done);
+      await p.onRefresh();
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)} ${t.sendFailedKept}`,
+        { cause: error },
+      );
+    }
+  };
 
   const go = () =>
     act.run(async () => {
-      if (toExchange && !noMemo && memo.trim() === "") throw new Error(t.memoMissing);
+      if (plan === null) return;
+      // The address and memo are checked before anything leaves the camp.
+      if (toExchange) await chain.checkExchangeSend(dest, memo, noMemo);
       p.scene?.play("sign");
-      const out = await p.chain.takeOut(p.camp);
-      const done: { text: string; link?: string }[] = [
-        { text: t.leavesCamp(usd(out.bonds)), link: tx(out.out) },
-        { text: t.soldAtLeast(usd(out.atLeast)), link: tx(out.sale) },
-      ];
-      if (toExchange) {
-        setLines(done);
-        try {
-          const hash = await p.chain.sendToExchange(
-            dest.trim(),
-            noMemo ? null : memo.trim(),
-            out.usdc,
-            asXlm,
-          );
-          done.push({
-            text: `${t.sendToExchange} · ${dest.slice(0, 4)}…${dest.slice(-3)}${noMemo ? "" : `, memo ${memo}`}`,
-            link: tx(hash),
-          });
-        } catch (error) {
-          // The take-out landed; only the send did not. Say where the money is.
-          done.push({ text: t.inEntry });
-          setLines(done);
-          await p.onRefresh();
-          throw new Error(
-            `${error instanceof Error ? error.message : String(error)} ${t.sendFailedKept}`,
-            { cause: error },
-          );
-        }
-      } else {
-        done.push({ text: t.inEntry });
+      const out = await chain.takeOut(camp, plan);
+      const done: { text: string; link?: string }[] = [];
+      if (out.bondsOut) done.push({ text: t.leavesCamp(usd(plan.bonds)), link: tx(out.bondsOut) });
+      if (out.sale?.sold) {
+        done.push({ text: t.soldAtLeast(usd(out.sale.minimum)), link: tx(out.sale.hash) });
+      } else if (out.sale) {
+        setOffer(out.sale.offer);
+        done.push({ text: t.belowMinimum });
       }
+      if (out.fuelOut) done.push({ text: t.fuelLeaves(usd(plan.fuel)), link: tx(out.fuelOut) });
       setLines(done);
+      if (toExchange) await send(done);
+      else done.push({ text: t.inEntry });
+      setLines(done);
+      await p.onRefresh();
+    });
+
+  const sendOnly = () =>
+    act.run(async () => {
+      await chain.checkExchangeSend(dest, memo, noMemo);
+      const done: { text: string; link?: string }[] = [];
+      await send(done);
+      setLines(done);
+      await p.onRefresh();
+    });
+
+  const sellNow = (at: SaleOffer) =>
+    act.run(async () => {
+      const r = await chain.sellNow(at);
+      if (r.sold) {
+        setOffer(null);
+        setLines([{ text: t.soldAtLeast(usd(r.minimum)), link: tx(r.hash) }]);
+      } else {
+        setOffer(r.offer);
+        setLines([{ text: t.belowMinimum }]);
+      }
       await p.onRefresh();
     });
 
   return (
     <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close}>
-      <p>{t.leavesCamp(usd(bonds))}</p>
-      {estimate !== null && <p>{t.soldAtLeast(usd((estimate * 99n) / 100n))}</p>}
+      {inCamp && (
+        <>
+          <div className="chips" role="radiogroup" aria-label={t.takeOut}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={asUsdc}
+              onClick={() => {
+                setAsUsdc(true);
+              }}
+            >
+              {t.asUsdc}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!asUsdc}
+              onClick={() => {
+                setAsUsdc(false);
+              }}
+            >
+              {t.asUstry}
+            </button>
+          </div>
+          {plan !== null && plan.bonds > 0n && <p>{t.leavesCamp(usd(plan.bonds))}</p>}
+          {plan?.sell && plan.atLeast !== null && <p>{t.soldAtLeast(usd(plan.atLeast))}</p>}
+          {plan?.sell && plan.atLeast === null && <p className="hint">{t.noSaleWithoutTap}</p>}
+          {plan !== null && plan.fuel > 0n && <p>{t.fuelLeaves(usd(plan.fuel))}</p>}
+          {plan !== null && plan.signatures > 1 && <p className="hint">{t.twoSignatures}</p>}
+        </>
+      )}
       <label className="check">
         <input
           type="checkbox"
@@ -433,11 +531,28 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
         </div>
       )}
       <p className="hint">{t.viaEntry}</p>
-      <HoldButton
-        label={t.holdToSign}
-        disabled={act.state !== "idle" || (toExchange && dest.trim() === "")}
-        onHold={() => void go()}
-      />
+      {inCamp && (
+        <HoldButton
+          label={t.holdToSign}
+          disabled={act.state !== "idle" || plan === null || (toExchange && dest.trim() === "")}
+          onHold={() => void go()}
+        />
+      )}
+      {toExchange && (
+        <button
+          type="button"
+          className="link"
+          disabled={act.state !== "idle" || dest.trim() === ""}
+          onClick={() => void sendOnly()}
+        >
+          {t.sendToExchange} · {t.inEntry}
+        </button>
+      )}
+      {offer !== null && (
+        <button type="button" disabled={act.state !== "idle"} onClick={() => void sellNow(offer)}>
+          {t.sellNowAt(usd(offer.atLeast))}
+        </button>
+      )}
       <ul className="results">
         {lines.map((l) => (
           <li key={l.text}>

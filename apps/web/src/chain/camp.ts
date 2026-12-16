@@ -3,51 +3,36 @@
  * are paid by the entry wallet (decision 14); camp actions are signed under
  * rule 0 with both post-quantum keys from the key worker.
  */
-import {
-  Asset,
-  BASE_FEE,
-  Memo,
-  NotFoundError,
-  Operation,
-  TransactionBuilder,
-  type Transaction,
-} from "@stellar/stellar-sdk";
+import { TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
 import {
   Chain,
+  EntryWallet,
   NETWORKS,
   addr,
   bytes,
   calls,
+  freshNav,
   fromHex,
-  i128,
   mlDsaKeyHash,
   popMessage,
   readMainnetNav,
-  remoteOwnerSigner,
   signatureLeaf,
-  submitCampCallWith,
-  u128,
   u32,
   type CampConfig,
+  type SaleOffer,
+  type SaleResult,
   type SorobanResult,
+  type SweepResult,
+  type TakeOutPlan,
+  type TakeOutResult,
   type TxSigner,
 } from "@bondfire/core";
 
 import { DEPLOYMENT, IS_TESTNET, NETWORK } from "../env.ts";
-import {
-  FEE_FLOAT,
-  TESTNET_CONVERT_MAX,
-  UNIT,
-  toDecimal,
-  toUnits,
-  type CampView,
-  type KeeperPass,
-} from "./constants.ts";
-import { reserveLeaf, setCampAddress } from "../store/secure.ts";
+import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
+import { entryStore, setCampAddress } from "../store/secure.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import type { OwnerPublicInfo } from "../worker/protocol.ts";
-
-const usdcAsset = new Asset("USDC", DEPLOYMENT.assets.usdcIssuer);
 
 export const campConfig: CampConfig = {
   factory: DEPLOYMENT.contracts.factory,
@@ -63,6 +48,8 @@ export const campConfig: CampConfig = {
 export class CampChain {
   readonly chain = new Chain(NETWORKS[NETWORK]);
   readonly entry: TxSigner;
+  /** The entry wallet's rules and chain I/O (packages/core/src/entry). */
+  readonly wallet: EntryWallet;
 
   constructor(
     readonly worker: KeyWorker,
@@ -77,6 +64,24 @@ export class CampChain {
           passphrase,
         ) as Transaction,
     };
+    const ustryIssuer = DEPLOYMENT.assets.ustryIssuer;
+    if (!IS_TESTNET && ustryIssuer === undefined) {
+      throw new Error("the mainnet deployment record has no USTRY issuer");
+    }
+    this.wallet = new EntryWallet(
+      this.chain,
+      {
+        network: NETWORK,
+        camp: campConfig,
+        usdc: { code: "USDC", issuer: DEPLOYMENT.assets.usdcIssuer },
+        ustry:
+          IS_TESTNET || ustryIssuer === undefined ? null : { code: "USTRY", issuer: ustryIssuer },
+      },
+      this.entry,
+      owner,
+      (digest, leaf) => worker.signDigest(digest, leaf),
+      entryStore(NETWORK),
+    );
   }
 
   /** The camp address the factory gives these keys (known before deploy). */
@@ -135,8 +140,13 @@ export class CampChain {
       ])) as { buys: number };
       buys = stats.buys;
     }
-    // Shown as "NAV unavailable" when the read fails, never as 0.
-    const nav: CampView["nav"] = await readMainnetNav().catch(() => null);
+    // The exit hold: a held sack is never swept (decision 27).
+    const held = campExists ? await this.wallet.held(camp) : false;
+    // Shown as "NAV unavailable" when the read fails or is stale, never as 0 (decision 20).
+    const nav: CampView["nav"] = await readMainnetNav().then(
+      (n) => (freshNav(n, Math.floor(Date.now() / 1000)) === null ? null : n),
+      () => null,
+    );
     const reserves = (await this.chain.read(campConfig.pool, "get_reserves")) as bigint[];
     const ru = reserves[campConfig.usdcIdx] ?? 0n;
     const rb = reserves[campConfig.ustryIdx] ?? 0n;
@@ -153,6 +163,7 @@ export class CampChain {
       buys,
       nav,
       poolPrice: rb > 0n ? (ru * UNIT) / rb : null,
+      held,
       readAt: Date.now(),
     };
   }
@@ -167,35 +178,16 @@ export class CampChain {
   }
 
   private async entryBalances(): Promise<CampView["entry"]> {
-    try {
-      const acc = await this.chain.horizon.loadAccount(this.owner.entry);
-      let xlm = 0n;
-      let usdc: bigint | null = null;
-      let ustry: bigint | null = null;
-      for (const b of acc.balances) {
-        if (b.asset_type === "native") xlm = toUnits(b.balance);
-        else if (
-          "asset_code" in b &&
-          b.asset_code === "USDC" &&
-          b.asset_issuer === DEPLOYMENT.assets.usdcIssuer
-        ) {
-          usdc = toUnits(b.balance);
-        }
-      }
-      // pUSTRY is a contract token: its balance is read from the contract.
-      ustry = (await this.chain.read(campConfig.ustry, "balance", [
-        addr(this.owner.entry),
-      ])) as bigint;
-      return { exists: true, xlm, usdc, ustry };
-    } catch (error) {
-      if (
-        error instanceof NotFoundError ||
-        (error as { response?: { status?: number } }).response?.status === 404
-      ) {
-        return { exists: false, xlm: 0n, usdc: null, ustry: null };
-      }
-      throw error;
-    }
+    const acc = await this.wallet.account();
+    if (acc === null) return { exists: false, xlm: 0n, usdc: null, ustry: null };
+    const usdc =
+      acc.trustlines.find((t) => t.code === "USDC" && t.issuer === DEPLOYMENT.assets.usdcIssuer)
+        ?.balance ?? null;
+    // pUSTRY is a contract token: its balance is read from the contract.
+    const ustry = (await this.chain.read(campConfig.ustry, "balance", [
+      addr(this.owner.entry),
+    ])) as bigint;
+    return { exists: true, xlm: acc.xlm, usdc, ustry };
   }
 
   /** Testnet: friendbot plays the exchange. */
@@ -204,32 +196,9 @@ export class CampChain {
     await this.chain.friendbot(this.owner.entry);
   }
 
-  private async classic(ops: ReturnType<typeof Operation.payment>[], memo?: Memo): Promise<string> {
-    const account = await this.chain.horizon.loadAccount(this.owner.entry);
-    const b = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.chain.network.passphrase,
-    }).setTimeout(120);
-    for (const op of ops) b.addOperation(op);
-    if (memo) b.addMemo(memo);
-    const signed = await this.entry.signTransaction(b.build());
-    // Horizon's submit runs the SEP-29 memo-required check for us.
-    try {
-      return (await this.chain.horizon.submitTransaction(signed)).hash;
-    } catch (error) {
-      const codes = (error as { response?: { data?: { extras?: { result_codes?: unknown } } } })
-        .response?.data?.extras?.result_codes;
-      if (codes) {
-        throw new Error(`Stellar refused the transaction: ${JSON.stringify(codes)}.`, {
-          cause: error,
-        });
-      }
-      throw error;
-    }
-  }
-
-  async addTrustline(): Promise<string> {
-    return this.classic([Operation.changeTrust({ asset: usdcAsset })]);
+  /** Onboarding: the USDC trustline (and USTRY on mainnet) in one classic transaction. */
+  async addTrustlines(): Promise<string | null> {
+    return this.wallet.addTrustlines();
   }
 
   /** Deploys the camp with both proofs of possession (LMS leaf 0). */
@@ -253,18 +222,6 @@ export class CampChain {
     return result;
   }
 
-  private async ownerSign(camp: string) {
-    const onChain = Number(await this.chain.read(camp, "lms_next_leaf"));
-    const leaf = await reserveLeaf(NETWORK, onChain);
-    return remoteOwnerSigner(
-      this.chain,
-      campConfig,
-      { mldsaPublicKey: this.owner.mldsaPublicKey, lmsPublicKey: this.owner.lmsPublicKey },
-      leaf,
-      (digest, l) => this.worker.signDigest(digest, l),
-    );
-  }
-
   /** The keeper's pass for the network's published agent key (decision 13). */
   async grant(
     camp: string,
@@ -282,17 +239,11 @@ export class CampChain {
           maxPrice,
           validUntil,
         );
-    return submitCampCallWith(this.chain, this.entry, call, camp, await this.ownerSign(camp));
+    return (await this.wallet.ownerCall(camp, call)).result;
   }
 
   async revoke(camp: string): Promise<SorobanResult> {
-    return submitCampCallWith(
-      this.chain,
-      this.entry,
-      calls.revokeKeeper(camp),
-      camp,
-      await this.ownerSign(camp),
-    );
+    return (await this.wallet.ownerCall(camp, calls.revokeKeeper(camp))).result;
   }
 
   /** The pass's default price ceiling: spot plus 3%, under the vault's spot x 1.05 bound. */
@@ -303,141 +254,45 @@ export class CampChain {
   }
 
   /**
-   * XLM -> USDC in the entry wallet with a bounded minimum, then the USDC
-   * into the camp. Keeps FEE_FLOAT XLM; on testnet converts at most 25 USDC.
+   * Convert and sweep under the camp cap (decision 27); `confirmed` is the
+   * $X of the user's explicit `Move $X into camp`, which ends the exit hold.
    */
-  async convertAndSweep(
-    camp: string,
-    capUsdc: bigint,
-  ): Promise<{ convert: string | null; sweep: string | null }> {
-    const view = await this.entryBalances();
-    let convert: string | null = null;
-    const spendable = view.xlm - FEE_FLOAT - 2n * UNIT; // reserves for the account and trustline
-    // Testnet: a fixed 25 USDC (judge path, step 3); mainnet: up to the camp cap.
-    const want = IS_TESTNET ? TESTNET_CONVERT_MAX : capUsdc;
-    if (spendable > UNIT && want > 0n) {
-      const paths = await this.chain.horizon
-        .strictReceivePaths([Asset.native()], usdcAsset, toDecimal(want))
-        .call();
-      const best = paths.records[0];
-      if (best) {
-        const cost = toUnits(best.source_amount);
-        const sendMax = (cost * 101n) / 100n;
-        if (sendMax <= spendable) {
-          convert = await this.classic([
-            Operation.pathPaymentStrictReceive({
-              sendAsset: Asset.native(),
-              sendMax: toDecimal(sendMax),
-              destination: this.owner.entry,
-              destAsset: usdcAsset,
-              destAmount: toDecimal(want),
-            }),
-          ]);
-        }
-      }
-    }
-    const usdc = (await this.chain.read(campConfig.usdc, "balance", [
-      addr(this.owner.entry),
-    ])) as bigint;
-    const sweep =
-      usdc > 0n
-        ? (
-            await this.chain.invokeWith(this.entry, campConfig.usdc, "transfer", [
-              addr(this.owner.entry),
-              addr(camp),
-              i128(usdc),
-            ])
-          ).hash
-        : null;
-    return { convert, sweep };
+  async convertAndSweep(camp: string, confirmed: bigint | null = null): Promise<SweepResult> {
+    return this.wallet.convertAndSweep(camp, confirmed);
   }
 
-  /** Take out: camp -> entry wallet under rule 0; then the sale in the entry wallet. */
-  async takeOut(
-    camp: string,
-  ): Promise<{ out: string; sale: string; usdc: bigint; atLeast: bigint; bonds: bigint }> {
-    // The live balance, not the last poll: a load-balanced RPC can lag a ledger.
-    const bonds = (await this.chain.read(campConfig.ustry, "balance", [addr(camp)])) as bigint;
-    if (bonds === 0n) throw new Error("The camp holds no bonds. Nothing was sent.");
-    const out = await submitCampCallWith(
-      this.chain,
-      this.entry,
-      calls.transfer(campConfig.ustry, camp, this.owner.entry, bonds),
-      camp,
-      await this.ownerSign(camp),
-    );
-    const quote = (await this.chain.read(campConfig.pool, "estimate_swap", [
-      u32(campConfig.ustryIdx),
-      u32(campConfig.usdcIdx),
-      u128(bonds),
-    ])) as bigint;
-    const atLeast = (quote * 99n) / 100n;
-    const before = (await this.chain.read(campConfig.usdc, "balance", [
-      addr(this.owner.entry),
-    ])) as bigint;
-    const sale = await this.chain.invokeWith(this.entry, campConfig.pool, "swap", [
-      addr(this.owner.entry),
-      u32(campConfig.ustryIdx),
-      u32(campConfig.usdcIdx),
-      u128(bonds),
-      u128(atLeast),
-    ]);
-    const after = (await this.chain.read(campConfig.usdc, "balance", [
-      addr(this.owner.entry),
-    ])) as bigint;
-    return { out: out.hash, sale: sale.hash, usdc: after - before, atLeast, bonds };
+  /** The `Take out` sheet's plan, with the sale minimum it shows (decision 28). */
+  async quoteTakeOut(camp: string, asUsdc: boolean): Promise<TakeOutPlan> {
+    return this.wallet.quoteTakeOut(camp, asUsdc);
   }
 
-  /** USDC from the entry wallet to an exchange, as XLM (default) or USDC, with a memo. */
-  async sendToExchange(
-    destination: string,
-    memo: string | null,
-    usdc: bigint,
-    asXlm: boolean,
-  ): Promise<string> {
-    const m =
-      memo === null
-        ? undefined
-        : /^\d{1,19}$/.test(memo)
-          ? Memo.id(memo)
-          : Memo.text(memo.slice(0, 28));
-    if (!asXlm) {
-      return this.classic(
-        [Operation.payment({ destination, asset: usdcAsset, amount: toDecimal(usdc) })],
-        m,
-      );
-    }
-    // A fresh quote for each attempt; the minimum is 2% under it. Two attempts.
-    let last: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const paths = await this.chain.horizon
-        .strictSendPaths(usdcAsset, toDecimal(usdc), [Asset.native()])
-        .call();
-      const best = paths.records[0];
-      if (!best) throw new Error("No route from USDC to XLM right now.");
-      try {
-        return await this.classic(
-          [
-            Operation.pathPaymentStrictSend({
-              sendAsset: usdcAsset,
-              sendAmount: toDecimal(usdc),
-              destination,
-              destAsset: Asset.native(),
-              destMin: toDecimal((toUnits(best.destination_amount) * 98n) / 100n),
-              path: best.path.map((p) =>
-                p.asset_type === "native"
-                  ? Asset.native()
-                  : new Asset(p.asset_code, p.asset_issuer),
-              ),
-            }),
-          ],
-          m,
-        );
-      } catch (error) {
-        last = error;
-      }
-    }
-    throw last;
+  /** Take out exactly the plan the sheet showed: camp -> entry wallet, then the bound sale. */
+  async takeOut(camp: string, plan: TakeOutPlan): Promise<TakeOutResult> {
+    return this.wallet.takeOut(camp, plan);
+  }
+
+  /** `Sell now at $X?`: the explicit tap, for the offer's bonds with $X as the minimum. */
+  async sellNow(offer: SaleOffer): Promise<SaleResult> {
+    return this.wallet.sellNow(offer);
+  }
+
+  /** On unlock, before any sweep: an interrupted take-out sale runs at its signed minimum. */
+  async resumePendingSale(camp: string): Promise<SaleResult | null> {
+    return this.wallet.resumePendingSale(camp);
+  }
+
+  /** Checks an exchange address, memo and SEP-29 before anything moves; throws the one-line error. */
+  async checkExchangeSend(destination: string, memo: string, noMemo: boolean): Promise<void> {
+    await this.wallet.checkExchangeSend(destination, memo, noMemo);
+  }
+
+  /**
+   * Everything the entry wallet may send (all USDC, XLM above its reserve
+   * and fee float) to an exchange, as XLM (default) or USDC, with a memo.
+   * Offered in every state, also before the camp exists.
+   */
+  async sendToExchange(destination: string, memo: string, noMemo: boolean, asXlm: boolean) {
+    return this.wallet.sendToExchange({ destination, memo, noMemo, asXlm });
   }
 
   /** Practice routes of the testnet service (absent from the mainnet build). */

@@ -4,6 +4,8 @@
  * 6-digit PIN. The PIN is a screen lock, not strong encryption: it stops a
  * borrowed phone, not malware or a copied browser profile.
  */
+import type { EntryStore, ExitHold, LeafChoice, PendingState } from "@bondfire/core/entry";
+
 const DB = "bondfire";
 const STORE = "kv";
 
@@ -53,10 +55,19 @@ export interface StoredCamp {
   sealed: ArrayBuffer;
   pinSalt: Uint8Array;
   pinHash: Uint8Array;
-  /** Highest LMS leaf handed to a signature, persisted before it leaves. */
-  lmsCounter: number;
+  /**
+   * Highest LMS leaf handed to a signature, persisted before it leaves;
+   * null after a restore, until the first signature (restore gap, SPEC 3.8).
+   */
+  lmsCounter: number | null;
   camp: string | null;
   createdAt: number;
+  /** The owner entry signed but not yet seen to land, and the expired-unlanded count. */
+  pending?: PendingState;
+  /** The exit hold (decision 27). */
+  hold?: ExitHold | null;
+  /** Last fresh NAV, 7 decimals, as a decimal string. */
+  lastNav?: string | null;
 }
 
 const key = (network: string) => `camp:${network}`;
@@ -90,7 +101,17 @@ async function pinHash(pin: string, salt: Uint8Array): Promise<Uint8Array> {
 
 export const isPin = (pin: string) => /^\d{6}$/.test(pin);
 
-export async function saveCamp(network: string, seed: Uint8Array, pin: string): Promise<void> {
+/**
+ * Stores the seed under the PIN. `restored` marks a camp opened from its
+ * recovery file on this device: its leaf counter is unknown, so the first
+ * owner signature uses the restore gap.
+ */
+export async function saveCamp(
+  network: string,
+  seed: Uint8Array,
+  pin: string,
+  restored = false,
+): Promise<void> {
   if (!isPin(pin)) throw new Error("PIN must be 6 digits");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = await crypto.subtle.encrypt(
@@ -106,7 +127,7 @@ export async function saveCamp(network: string, seed: Uint8Array, pin: string): 
     sealed,
     pinSalt,
     pinHash: await pinHash(pin, pinSalt),
-    lmsCounter: previous?.lmsCounter ?? 0,
+    lmsCounter: restored ? null : (previous?.lmsCounter ?? 0),
     camp: previous?.camp ?? null,
     createdAt: previous?.createdAt ?? Date.now(),
   } satisfies StoredCamp);
@@ -141,18 +162,49 @@ export async function setCampAddress(network: string, camp: string): Promise<voi
   if (stored) await put(key(network), { ...stored, camp });
 }
 
-/**
- * The LMS leaf rule (SPEC 3.8): `leaf = max(local counter, on-chain mark)`,
- * and the incremented counter is stored under a Web Lock before the
- * signature leaves the worker. A leaf is never handed out twice.
- */
-export async function reserveLeaf(network: string, onChainNext: number): Promise<number> {
+/** Reads and updates the stored camp record under a Web Lock. */
+async function update<T>(
+  network: string,
+  change: (stored: StoredCamp) => { next: StoredCamp | null; out: T },
+): Promise<T> {
   const run = async () => {
     const stored = await loadCamp(network);
     if (!stored) throw new Error("no camp on this device");
-    const leaf = Math.max(stored.lmsCounter + 1, onChainNext);
-    await put(key(network), { ...stored, lmsCounter: leaf });
-    return leaf;
+    const { next, out } = change(stored);
+    if (next) await put(key(network), next);
+    return out;
   };
   return "locks" in navigator ? navigator.locks.request(`lms:${network}`, run) : run();
+}
+
+/**
+ * The entry wallet's device state on IndexedDB. The LMS leaf rule (SPEC
+ * 3.8): the leaf is chosen from the stored counter and the counter is
+ * stored, under a Web Lock, before the signature leaves the worker. A leaf
+ * is never handed out twice.
+ */
+export function entryStore(network: string): EntryStore {
+  return {
+    reserveLeaf: (choose: (local: number | null) => LeafChoice) =>
+      update(network, (stored) => {
+        const choice = choose(stored.lmsCounter);
+        return { next: { ...stored, lmsCounter: choice.leaf }, out: choice };
+      }),
+    loadPending: async () =>
+      (await loadCamp(network))?.pending ?? { entry: null, expiredUnlanded: 0 },
+    savePending: (state: PendingState) =>
+      update(network, (stored) => ({ next: { ...stored, pending: state }, out: undefined })),
+    loadHold: async () => (await loadCamp(network))?.hold ?? null,
+    saveHold: (hold: ExitHold | null) =>
+      update(network, (stored) => ({ next: { ...stored, hold }, out: undefined })),
+    loadLastNav: async () => {
+      const nav = (await loadCamp(network))?.lastNav;
+      return nav === null || nav === undefined ? null : BigInt(nav);
+    },
+    saveLastNav: (nav: bigint) =>
+      update(network, (stored) => ({
+        next: { ...stored, lastNav: nav.toString() },
+        out: undefined,
+      })),
+  };
 }

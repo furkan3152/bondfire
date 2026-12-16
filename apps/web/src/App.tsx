@@ -4,6 +4,8 @@
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/core/entry";
+
 import type { CampChain } from "./chain/camp.ts";
 import { FUNDING_MIN, KEEPER_PERIOD, type CampView } from "./chain/constants.ts";
 import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
@@ -53,6 +55,8 @@ export function App() {
   const [sheet, setSheet] = useState<SheetName>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // A sheet action (take-out, sale, send, move) is running; the automatic sweep waits.
+  const [sheetBusy, setSheetBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const worker = useMemo(() => new KeyWorker(), []);
   const [chain, setChain] = useState<CampChain | null>(null);
@@ -70,6 +74,8 @@ export function App() {
   const scene = useRef<Scene | null>(null);
   const [camp, setCamp] = useState<string | null>(null);
   const prevBonds = useRef<bigint | null>(null);
+  /** The key came from a recovery file on this device: the first leaf uses the restore gap. */
+  const restored = useRef(false);
 
   useEffect(() => {
     void loadCamp(NETWORK).then((stored) => {
@@ -140,10 +146,14 @@ export function App() {
     });
   }, [view]);
 
-  // Automatic steps (SPEC 5.2, first run 6-7): deploy at N XLM, then sweep after the pass.
+  // Automatic steps (SPEC 5.2, first run 6-7): deploy at N XLM, then convert and
+  // sweep top-ups under the camp cap, never while money is held for a take-out.
   const auto = useRef(false);
+  const lastNoop = useRef<SweepAttempt | null>(null);
+  // An interrupted take-out sale runs once per unlock, before any sweep (decision 27).
+  const resumed = useRef(false);
   useEffect(() => {
-    if (!view || !chain || !camp || auto.current || busy) return;
+    if (!view || !chain || !camp || auto.current || busy || sheetBusy) return;
     const run = async (label: string, task: () => Promise<void>) => {
       auto.current = true;
       setBusy(label);
@@ -159,29 +169,46 @@ export function App() {
         auto.current = false;
       }
     };
-    if (!view.campExists && view.entry.xlm >= FUNDING_MIN) {
+    const entryUsdc = view.entry.usdc ?? 0n;
+    if (view.held && !resumed.current) {
+      resumed.current = true;
+      void run(t.sending, async () => {
+        const r = await chain.resumePendingSale(camp);
+        if (r?.sold) say({ text: t.soldAtLeast(usd(r.minimum)), link: `${EXPLORER}/tx/${r.hash}` });
+        else if (r) say({ text: t.belowMinimum });
+      });
+    } else if (!view.campExists && fundingProgress(view.entry.xlm, FUNDING_MIN).state === "ready") {
       void run(t.deploying, async () => {
         scene.current?.play("light");
-        if (view.entry.usdc === null) await chain.addTrustline();
+        await chain.addTrustlines();
         const r = await chain.deploy(camp);
         say({ text: t.deploying, link: `${EXPLORER}/tx/${r.hash}` });
         setSheet("pass");
       });
     } else if (
-      view.campExists &&
-      view.keeper &&
-      view.nextLeaf > 1 &&
-      view.entry.xlm > FUNDING_MIN + 10_000_000n * 2n &&
-      view.fuel === 0n &&
-      view.bonds === 0n
+      sweepWorthTrying(
+        {
+          campExists: view.campExists,
+          nextLeaf: view.nextLeaf,
+          held: view.held,
+          entryXlm: view.entry.xlm,
+          entryUsdc,
+          fundingMinimum: FUNDING_MIN,
+        },
+        lastNoop.current,
+      )
     ) {
       // Sweeps start once the first pass, signed with the re-opened file's keys, has landed.
+      const attempt = { xlm: view.entry.xlm, usdc: entryUsdc };
       void run(t.swept, async () => {
-        const r = await chain.convertAndSweep(camp, view.keeper?.weeklyLimit ?? 0n);
+        const r = await chain.convertAndSweep(camp);
+        lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
         if (r.sweep) say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
+        else if (r.skipped === "overCap") say({ text: t.overCap });
+        else if (r.skipped === "feeFloat") say({ text: t.addXlm });
       });
     }
-  }, [view, chain, camp, busy, refresh, say, t]);
+  }, [view, chain, camp, busy, sheetBusy, refresh, say, t]);
 
   async function create() {
     setBusy("…");
@@ -235,13 +262,14 @@ export function App() {
       setError(t.otherCamp);
       return;
     }
+    restored.current = restore;
     setOwner(reopened);
     setPhase("pin");
     if (restore) say({ text: t.keyRestored });
   }
 
   async function setPin(pin: string) {
-    await saveCamp(NETWORK, await worker.seed(), pin);
+    await saveCamp(NETWORK, await worker.seed(), pin, restored.current);
     setPhase("home");
     setSheet("wood");
   }
@@ -383,7 +411,7 @@ export function App() {
               onClick={() => {
                 setSheet("takeout");
               }}
-              disabled={!view?.campExists}
+              disabled={!view}
             >
               {t.takeOut}
             </button>
@@ -435,6 +463,7 @@ export function App() {
                 }}
                 onToast={say}
                 onRefresh={refresh}
+                onBusy={setSheetBusy}
               />
             )}
             {sheet === "pass" && chain && camp && view && (
@@ -449,6 +478,7 @@ export function App() {
                 }}
                 onToast={say}
                 onRefresh={refresh}
+                onBusy={setSheetBusy}
               />
             )}
             {sheet === "takeout" && chain && camp && view && (
@@ -463,6 +493,7 @@ export function App() {
                 }}
                 onToast={say}
                 onRefresh={refresh}
+                onBusy={setSheetBusy}
               />
             )}
             {sheet === "menu" && (
