@@ -34,6 +34,10 @@ jobs:
         run: npm run check:testnet
       - name: Whole flow with real ML-DSA-65 and LMS signatures
         run: npm run demo
+      - name: Exit script refuses a memo-less send to the practice exchange (live SEP-29 check)
+        run: npx vitest run packages/core/test/entry/exit.test.ts
+        env:
+          BONDFIRE_LIVE_TESTNET: "1"
 
   browser:
     name: judge path in Pixel 7 emulation (owner steps, axe)

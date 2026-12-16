@@ -21,6 +21,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "demo": "tsx scripts/demo.ts",
+    "exit": "tsx scripts/exit.ts",
     "deploy:testnet": "tsx scripts/deploy.ts testnet",
     "check:testnet": "tsx scripts/check-deployment.ts testnet",
     "keeper": "packages/keeper/bin/stellar-bondfire"

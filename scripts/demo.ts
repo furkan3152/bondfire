@@ -51,6 +51,12 @@ import {
   seedToWords,
 } from "../packages/core/src/keys.ts";
 import { addr, i128, u128, u32 } from "../packages/core/src/scval.ts";
+import {
+  destMinFromQuote,
+  saleFloor,
+  toDecimal,
+  toUnits,
+} from "../packages/core/src/entry/index.ts";
 import { rogueKeeper } from "../packages/practice/src/rogue.ts";
 
 const UNIT = 10_000_000n;
@@ -76,7 +82,8 @@ const chain = new Chain(NETWORKS.testnet);
 const link = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 const say = (step: string, detail = "") =>
   process.stdout.write(`${step}${detail ? `  ${detail}` : ""}\n`);
-const usd = (n: bigint) => (Number(n) / 1e7).toFixed(2);
+/** Two decimals of a 7-decimal amount, rounded down, in integers. */
+const usd = (n: bigint) => toDecimal(n).slice(0, -5);
 
 async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment>[], memo?: Memo) {
   const account = await chain.horizon.loadAccount(source.publicKey());
@@ -130,7 +137,8 @@ async function main(): Promise<void> {
       sendAmount: "30",
       destination: entry.publicKey(),
       destAsset: usdcAsset,
-      destMin: (Number(quote.destination_amount) * 0.99).toFixed(7),
+      // The quote less 1%, in integers (no float on a money path).
+      destMin: toDecimal(destMinFromQuote(toUnits(quote.destination_amount))),
       path: [],
     }),
   ]);
@@ -237,7 +245,7 @@ async function main(): Promise<void> {
     u32(camp.ustryIdx),
     u32(camp.usdcIdx),
     u128(ustryBought),
-    u128((sellQuote * 995n) / 1000n),
+    u128(saleFloor(sellQuote)),
   ]);
   say(
     "sold in the entry wallet",
