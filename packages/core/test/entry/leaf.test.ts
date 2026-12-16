@@ -1,0 +1,367 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  LMS_BAND_START,
+  LMS_LEAVES,
+  LeafError,
+  PendingEntryError,
+  PreflightError,
+  RESTORE_GAP_SPREAD,
+  chooseOwnerLeaf,
+  leafJumpBound,
+  pendingAction,
+  restoreLeaf,
+  runOwnerCall,
+  sameCall,
+  type EncodedCall,
+  type EntryStore,
+  type ExitHold,
+  type LeafChoice,
+  type OwnerPorts,
+  type PendingEntry,
+  type PendingState,
+} from "../../src/entry/index.ts";
+
+const fixed = (r: number) => () => r;
+
+describe("LMS leaf choice (SPEC 3.8, I11)", () => {
+  it("restore_gap_within_jump_bound", () => {
+    for (let mark = 0; mark < LMS_BAND_START; mark++) {
+      for (let r = 0; r < RESTORE_GAP_SPREAD; r++) {
+        const leaf = restoreLeaf(mark, fixed(r));
+        expect(leaf).toBeGreaterThanOrEqual(mark);
+        expect(leaf).toBeLessThanOrEqual(leafJumpBound(mark));
+      }
+    }
+    expect(restoreLeaf(100, fixed(0))).toBe(104);
+    expect(restoreLeaf(100, fixed(11))).toBe(115);
+    expect(() => restoreLeaf(100, fixed(12))).toThrow(/random/);
+    expect(() => restoreLeaf(100, fixed(0.5))).toThrow(/random/);
+  });
+
+  it("restore_gap_clamped_below_band", () => {
+    expect(restoreLeaf(985, fixed(11))).toBe(991);
+    expect(restoreLeaf(991, fixed(0))).toBe(991);
+    // Inside the band: mark + 1.
+    expect(restoreLeaf(992, fixed(11))).toBe(993);
+    expect(chooseOwnerLeaf(null, 990, fixed(11))).toEqual({ leaf: 991, reuse: false });
+  });
+
+  it("uses max(local + 1, mark)", () => {
+    expect(chooseOwnerLeaf(0, 1, fixed(0))).toEqual({ leaf: 1, reuse: false });
+    expect(chooseOwnerLeaf(5, 3, fixed(0))).toEqual({ leaf: 6, reuse: false });
+    expect(chooseOwnerLeaf(2, 10, fixed(0))).toEqual({ leaf: 10, reuse: false });
+  });
+
+  it("never exceeds the vault's jump bound", () => {
+    expect(leafJumpBound(10)).toBe(26);
+    expect(leafJumpBound(980)).toBe(991);
+    expect(leafJumpBound(992)).toBe(993);
+    expect(chooseOwnerLeaf(25, 10, fixed(0)).leaf).toBe(26);
+    expect(() => chooseOwnerLeaf(26, 10, fixed(0))).toThrow(LeafError);
+    expect(() => chooseOwnerLeaf(991, 980, fixed(0))).toThrow(/did not land/);
+    // Inside the band only one leaf ahead.
+    expect(chooseOwnerLeaf(992, 992, fixed(0)).leaf).toBe(993);
+    expect(() => chooseOwnerLeaf(993, 992, fixed(0))).toThrow(LeafError);
+    for (let mark = 0; mark < LMS_LEAVES; mark++) {
+      for (const local of [null, mark - 1, mark, mark + 5, mark + 15, mark + 30]) {
+        try {
+          const { leaf } = chooseOwnerLeaf(local, mark, fixed(11));
+          expect(leaf).toBeGreaterThanOrEqual(mark);
+          expect(leaf).toBeLessThanOrEqual(leafJumpBound(mark));
+          expect(leaf).toBeLessThan(LMS_LEAVES);
+        } catch (error) {
+          expect(error).toBeInstanceOf(LeafError);
+        }
+      }
+    }
+  });
+
+  it("refuses an exhausted key or a bad mark", () => {
+    expect(() => chooseOwnerLeaf(1023, 1023, fixed(0))).toThrow(/no signatures left/);
+    expect(() => chooseOwnerLeaf(null, 1024, fixed(0))).toThrow(/no signatures left/);
+    expect(() => chooseOwnerLeaf(0, -1, fixed(0))).toThrow(/behind the chain/);
+  });
+
+  it("reuses the newest leaf only in the band, after two expired signatures", () => {
+    expect(chooseOwnerLeaf(1000, 999, fixed(0), 2)).toEqual({ leaf: 1000, reuse: true });
+    expect(() => chooseOwnerLeaf(1000, 999, fixed(0), 1)).toThrow(LeafError);
+    // Never below the band.
+    expect(() => chooseOwnerLeaf(26, 10, fixed(0), 5)).toThrow(LeafError);
+  });
+
+  it("decides what to do with a pending entry", () => {
+    const p: PendingEntry = {
+      leaf: 7,
+      expiration: 100,
+      auth: ["a"],
+      call: { contract: "C", method: "m", args: [] },
+    };
+    expect(pendingAction(p, 90, 8)).toBe("landed");
+    expect(pendingAction(p, 100, 7)).toBe("resubmit");
+    expect(pendingAction(p, 101, 7)).toBe("expired");
+    expect(sameCall(p.call, { contract: "C", method: "m", args: [] })).toBe(true);
+    expect(sameCall(p.call, { contract: "C", method: "m", args: ["x"] })).toBe(false);
+    expect(sameCall({ ...p.call, args: ["x"] }, { ...p.call, args: ["y"] })).toBe(false);
+  });
+});
+
+/** An in-memory store with an event log (test double). */
+class TestStore implements EntryStore {
+  local: number | null = 0;
+  pending: PendingState = { entry: null, expiredUnlanded: 0 };
+  hold: ExitHold | null = null;
+  nav: bigint | null = null;
+  constructor(readonly log: string[]) {}
+  reserveLeaf(choose: (local: number | null) => LeafChoice): Promise<LeafChoice> {
+    const c = choose(this.local);
+    this.local = c.leaf;
+    this.log.push(`persist ${String(c.leaf)}`);
+    return Promise.resolve(c);
+  }
+  loadPending() {
+    return Promise.resolve(this.pending);
+  }
+  savePending(s: PendingState) {
+    this.pending = s;
+    this.log.push(`pending ${s.entry === null ? "-" : String(s.entry.leaf)}`);
+    return Promise.resolve();
+  }
+  loadHold() {
+    return Promise.resolve(this.hold);
+  }
+  saveHold(h: ExitHold | null) {
+    this.hold = h;
+    return Promise.resolve();
+  }
+  loadLastNav() {
+    return Promise.resolve(this.nav);
+  }
+  saveLastNav(n: bigint) {
+    this.nav = n;
+    return Promise.resolve();
+  }
+}
+
+const CALL: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA"] };
+const OTHER: EncodedCall = { contract: "CCAMP", method: "revoke_keeper", args: [] };
+
+/** Chain and key-worker ports driven by the test (test double). */
+function ports(
+  log: string[],
+  over: Partial<OwnerPorts<string, string>> & { markValue?: number; ledger?: number } = {},
+) {
+  const state = { mark: over.markValue ?? 1, ledger: over.ledger ?? 1000 };
+  const p: OwnerPorts<string, string> = {
+    record: (c) => {
+      log.push(`record ${c.method}`);
+      return Promise.resolve({ fee: 100n, recorded: "rec" });
+    },
+    preflight: () => {
+      log.push("preflight");
+      return Promise.resolve(null);
+    },
+    mark: () => {
+      log.push("mark");
+      return Promise.resolve(state.mark);
+    },
+    latestLedger: () => Promise.resolve(state.ledger),
+    sign: (_r, leaf) => {
+      log.push(`sign ${String(leaf)}`);
+      return Promise.resolve({ auth: [`auth@${String(leaf)}`], expiration: state.ledger + 36 });
+    },
+    submit: (c, auth) => {
+      log.push(`submit ${c.method} ${auth.join(",")}`);
+      state.mark += 1;
+      return Promise.resolve(`hash ${c.method}`);
+    },
+    random: () => 0,
+    confirmReuse: () => Promise.resolve(false),
+    ...over,
+  };
+  return { p, state };
+}
+
+describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
+  it("lms_counter_persist_before_sign and leaf_read_from_chain_before_sign", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 1 });
+    const out = await runOwnerCall(p, store, CALL);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: false, leaf: 1 });
+    expect(log).toEqual([
+      "record grant_keeper",
+      "preflight",
+      "mark",
+      "persist 1",
+      "sign 1",
+      "pending 1",
+      "submit grant_keeper auth@1",
+      "pending -",
+    ]);
+  });
+
+  it("no_lms_signature_when_preflight_fails", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, {
+      preflight: () => Promise.resolve(new PreflightError("fee")),
+    });
+    await expect(runOwnerCall(p, store, CALL)).rejects.toThrow(/Add XLM to your entry wallet/);
+    expect(log.some((l) => l.startsWith("persist") || l.startsWith("sign"))).toBe(false);
+    expect(store.local).toBe(0);
+  });
+
+  it("takeout_checks_trustline_and_fee_before_signing", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, {
+      preflight: () => Promise.resolve(new PreflightError("trustline", "USTRY")),
+    });
+    await expect(runOwnerCall(p, store, CALL)).rejects.toThrow(/cannot receive USTRY/);
+    expect(log).toEqual(["record grant_keeper"]);
+  });
+
+  it("spends no leaf when the recording simulation rejects", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { record: () => Promise.reject(new Error("rejected in simulation")) });
+    await expect(runOwnerCall(p, store, CALL)).rejects.toThrow(/simulation/);
+    expect(store.local).toBe(0);
+    expect(log).toEqual([]);
+  });
+
+  it("unlanded_entry_resubmitted_before_next_leaf", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p, state } = ports(log, { markValue: 3 });
+    // An earlier revoke was signed at leaf 3 and never landed (mark still 3).
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      expiredUnlanded: 0,
+    };
+    const out = await runOwnerCall(p, store, CALL);
+    expect(log.slice(0, 4)).toEqual([
+      "mark",
+      "submit revoke_keeper old@3",
+      "pending -",
+      "record grant_keeper",
+    ]);
+    // The new call then uses the next leaf.
+    expect(out.leaf).toBe(4);
+    expect(state.mark).toBe(5);
+  });
+
+  it("returns the resubmitted entry when it was the same call", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 3 });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: CALL },
+      expiredUnlanded: 0,
+    };
+    const out = await runOwnerCall(p, store, CALL);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: true, leaf: 3 });
+    expect(log).toEqual(["mark", "submit grant_keeper old@3", "pending -"]);
+    expect(store.local).toBe(3);
+  });
+
+  it("refuses to sign anew while an unexpired entry cannot land", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, {
+      markValue: 3,
+      submit: () => Promise.reject(new Error("send failed")),
+    });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      expiredUnlanded: 0,
+    };
+    await expect(runOwnerCall(p, store, CALL)).rejects.toBeInstanceOf(PendingEntryError);
+    expect(store.local).toBe(3);
+    expect(store.pending.entry?.leaf).toBe(3);
+  });
+
+  it("clears a landed entry and counts an expired one", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 4, ledger: 2000 });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      expiredUnlanded: 0,
+    };
+    await runOwnerCall(p, store, CALL);
+    expect(log.slice(0, 2)).toEqual(["mark", "pending -"]);
+    expect(log.some((l) => l.includes("old@3"))).toBe(false);
+
+    const log2: string[] = [];
+    const store2 = new TestStore(log2);
+    const { p: p2 } = ports(log2, {
+      markValue: 3,
+      ledger: 2000,
+      submit: () => Promise.reject(new Error("send failed")),
+    });
+    store2.local = 3;
+    store2.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      expiredUnlanded: 1,
+    };
+    await expect(runOwnerCall(p2, store2, CALL)).rejects.toThrow(/send failed/);
+    // The expired entry was dropped (count 2), a new leaf was used and is now pending.
+    expect(store2.pending).toEqual({
+      entry: { leaf: 4, expiration: 2036, auth: ["auth@4"], call: CALL },
+      expiredUnlanded: 2,
+    });
+  });
+
+  it("failed attempts never push the leaf past the jump bound", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    let ledger = 1000;
+    const { p } = ports(log, {
+      markValue: 10,
+      latestLedger: () => Promise.resolve(ledger),
+      submit: () => Promise.reject(new Error("send failed")),
+    });
+    const leaves: number[] = [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      ledger += 100; // every earlier entry has expired
+      try {
+        leaves.push((await runOwnerCall(p, store, CALL)).leaf);
+      } catch (error) {
+        if (error instanceof LeafError) break;
+      }
+      if (store.local !== null) leaves.push(store.local);
+    }
+    expect(Math.max(...leaves)).toBeLessThanOrEqual(leafJumpBound(10));
+    await expect(runOwnerCall(p, store, CALL)).rejects.toBeInstanceOf(LeafError);
+  });
+
+  it("asks before the band's last-resort reuse", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    store.local = 1000;
+    store.pending = { entry: null, expiredUnlanded: 2 };
+    const { p } = ports(log, { markValue: 999 });
+    await expect(runOwnerCall(p, store, CALL)).rejects.toBeInstanceOf(LeafError);
+    expect(log.some((l) => l.startsWith("sign"))).toBe(false);
+    const { p: yes } = ports(log, { markValue: 999, confirmReuse: () => Promise.resolve(true) });
+    expect((await runOwnerCall(yes, store, CALL)).leaf).toBe(1000);
+  });
+
+  it("runs onSigned after the signature and before the submit", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log);
+    await runOwnerCall(p, store, CALL, () => {
+      log.push("hold");
+      return Promise.resolve();
+    });
+    expect(log.indexOf("hold")).toBeGreaterThan(log.indexOf("sign 1"));
+    expect(log.indexOf("hold")).toBeLessThan(log.indexOf("submit grant_keeper auth@1"));
+  });
+});

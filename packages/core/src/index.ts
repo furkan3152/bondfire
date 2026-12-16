@@ -6,3 +6,5 @@ export * from "./keys.ts";
 export * from "./lms.ts";
 export * from "./nav.ts";
 export * from "./scval.ts";
+export * from "./entry/index.ts";
+export * from "./entry/wallet.ts";

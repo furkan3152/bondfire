@@ -5,7 +5,8 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./entry": "./src/entry/index.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.5.0",

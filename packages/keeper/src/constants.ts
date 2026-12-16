@@ -15,8 +15,8 @@ export const GRACE = 24 * 3600;
 export const DEADLINE = 72 * 3600;
 /** Model calls per camp per spending window. */
 export const MAX_MODEL_CALLS = 8;
-/** NAV older than this is flagged to the model. */
-export const NAV_MAX_AGE = 129_600;
+/** NAV older than this is flagged to the model (shared with the entry wallet). */
+export { NAV_MAX_AGE } from "@bondfire/core/entry";
 /** `out_min` is at least the quote less this (0.5%), in basis points. */
 export const QUOTE_SLIPPAGE_BPS = 50n;
 /** Model ID; one model only (SPEC 3.7). */
