@@ -9,6 +9,13 @@ export class KeyWorker {
   });
   private readonly pending = new Map<number, Pending>();
   private next = 1;
+  /**
+   * Watches owner signatures for the sign sheet: each two-key digest
+   * signature, and each transaction the entry key signs (its XDR, for the fee).
+   */
+  observer:
+    ((event: { kind: "digest" } | { kind: "tx"; xdr: string; passphrase: string }) => void) | null =
+    null;
 
   constructor() {
     this.worker.onmessage = (
@@ -56,6 +63,7 @@ export class KeyWorker {
   ): Promise<{ mldsa: Uint8Array; lms: Uint8Array }> {
     const r = await this.call({ op: "signDigest", digest, leaf });
     if (r.op !== "sigs") throw new Error("unexpected worker reply");
+    this.observer?.({ kind: "digest" });
     return { mldsa: r.mldsa, lms: r.lms };
   }
 
@@ -66,6 +74,7 @@ export class KeyWorker {
   }
 
   async signTx(xdr: string, passphrase: string): Promise<string> {
+    this.observer?.({ kind: "tx", xdr, passphrase });
     const r = await this.call({ op: "signTx", xdr, passphrase });
     if (r.op !== "signedTx") throw new Error("unexpected worker reply");
     return r.xdr;

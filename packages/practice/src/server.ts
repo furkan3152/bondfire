@@ -158,6 +158,18 @@ app.post("/api/practice/run-keeper", async (req, reply) => {
   });
 });
 
+// `Buy by rule now` (SPEC 5.4 step 4): the same keeper run on the fixed rule
+// only, for a camp whose model chose to wait. The rule buys at once.
+app.post("/api/practice/buy-by-rule", async (req, reply) => {
+  const camp = (req.body as { camp?: unknown } | null)?.camp;
+  if (!isCamp(camp)) return reply.code(400).send({ error: "camp" });
+  return serial(async () => {
+    const rebalanced = await rebalanceNow();
+    const outcomes = await runKeeper({ ...keeperOptions([camp]), anthropic: null });
+    return json({ rebalanced, outcomes, model: "fixed rule" });
+  });
+});
+
 app.get("/api/practice/decision", async (req, reply) => {
   const camp = (req.query as { vault?: unknown }).vault;
   if (!isCamp(camp)) return reply.code(400).send({ error: "vault" });

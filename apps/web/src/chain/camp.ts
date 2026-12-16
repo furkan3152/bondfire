@@ -103,6 +103,8 @@ export class CampChain {
     let remaining: bigint | null = null;
     let nextLeaf = 0;
     let buys = 0;
+    let usdcIn = 0n;
+    let lastBuyLedger = 0;
     if (campExists) {
       fuel = (await this.chain.read(campConfig.usdc, "balance", [addr(camp)])) as bigint;
       bonds = (await this.chain.read(campConfig.ustry, "balance", [addr(camp)])) as bigint;
@@ -137,8 +139,10 @@ export class CampChain {
       }
       const stats = (await this.chain.read(DEPLOYMENT.contracts.swapGuard, "stats", [
         addr(camp),
-      ])) as { buys: number };
+      ])) as { buys: number; usdc_in: bigint; last_buy_ledger: number };
       buys = stats.buys;
+      usdcIn = stats.usdc_in;
+      lastBuyLedger = stats.last_buy_ledger;
     }
     // The exit hold: a held sack is never swept (decision 27).
     const held = campExists ? await this.wallet.held(camp) : false;
@@ -161,6 +165,8 @@ export class CampChain {
       remaining,
       nextLeaf,
       buys,
+      usdcIn,
+      lastBuyLedger,
       nav,
       poolPrice: rb > 0n ? (ru * UNIT) / rb : null,
       held,

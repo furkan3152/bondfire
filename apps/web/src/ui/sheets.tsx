@@ -3,33 +3,51 @@ import type { SaleOffer, TakeOutPlan } from "@bondfire/core/entry";
 import { useEffect, useState } from "react";
 
 import type { CampChain } from "../chain/camp.ts";
-import { FUNDING_MIN, UNIT, toUnits, type CampView } from "../chain/constants.ts";
+import { FUNDING_MIN, UNIT, campValue, toUnits, type CampView } from "../chain/constants.ts";
 import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "../env.ts";
 import type { Scene } from "../scene/scene.ts";
-import type { Toast } from "../App.tsx";
-import { CopyButton, HoldButton, Sheet, groups, usd } from "./common.tsx";
+import {
+  Address,
+  CopyButton,
+  HoldButton,
+  NoticeLine,
+  Sheet,
+  dayMonthYear,
+  friendlyError,
+  groups,
+  untilDate,
+  usd,
+  utcStamp,
+  weekdayIn7,
+  wholeUp,
+  type Notice,
+  type Signer,
+} from "./common.tsx";
+import { Icon } from "./icons.tsx";
 import { Qr } from "./qr.tsx";
-import type { strings } from "./strings.ts";
+import type { Lang, Strings } from "./strings.ts";
 
-type T = ReturnType<typeof strings>;
+type T = Strings;
 interface Common {
   t: T;
+  lang: Lang;
   chain: CampChain;
   camp: string;
   view: CampView;
   onClose: () => void;
-  onToast: (t: Toast) => void;
+  onToast: (n: Notice) => void;
   onRefresh: () => Promise<void>;
   /** Pauses the app's automatic sweep while a sheet action runs. */
   onBusy: (busy: boolean) => void;
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
+const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-3)}`;
 
 /** Runs an action with the pending lines of SPEC 5.2 and a one-line error. */
 function useAction(onBusy: (busy: boolean) => void) {
   const [state, setState] = useState<"idle" | "sending" | "slow">("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Notice | null>(null);
   const run = async (task: () => Promise<void>) => {
     setError(null);
     setState("sending");
@@ -40,7 +58,7 @@ function useAction(onBusy: (busy: boolean) => void) {
     try {
       await task();
     } catch (e) {
-      setError(e instanceof Error ? (e.message.split("\n")[0] ?? "error") : String(e));
+      setError(friendlyError(e));
     } finally {
       clearTimeout(slow);
       setState("idle");
@@ -50,12 +68,12 @@ function useAction(onBusy: (busy: boolean) => void) {
   return { state, error, run };
 }
 
-function Pending(props: { t: T; state: "idle" | "sending" | "slow"; error: string | null }) {
+function Pending(props: { t: T; state: "idle" | "sending" | "slow"; error: Notice | null }) {
   return (
     <div role="status" aria-live="polite" className="pending">
-      {props.state === "sending" && props.t.sending}
-      {props.state === "slow" && props.t.stillWorking}
-      {props.error && <span role="alert">{props.error}</span>}
+      {props.state === "sending" && <p className="sending">{props.t.sending}</p>}
+      {props.state === "slow" && <p className="sending">{props.t.stillWorking}</p>}
+      {props.error && <NoticeLine notice={props.error} t={props.t} />}
     </div>
   );
 }
@@ -68,10 +86,11 @@ export function AddWoodSheet(p: Common) {
   const xlm = view.entry.xlm;
   return (
     <Sheet title={t.addWood} onClose={p.onClose} closeLabel={t.close}>
-      <div role="tablist" className="tabs">
+      <div role="tablist" className="tabs" aria-label={t.addWood}>
         <button
           type="button"
           role="tab"
+          className="tab"
           aria-selected={tab === "exchange"}
           onClick={() => {
             setTab("exchange");
@@ -82,6 +101,7 @@ export function AddWoodSheet(p: Common) {
         <button
           type="button"
           role="tab"
+          className="tab"
           aria-selected={tab === "wallets"}
           onClick={() => {
             setTab("wallets");
@@ -92,30 +112,35 @@ export function AddWoodSheet(p: Common) {
       </div>
       {tab === "exchange" ? (
         <>
-          <p className="address">{groups(entry)}</p>
-          <Qr text={entry} label={entry} />
-          <CopyButton text={entry} label={t.copy} done={t.copied} />
-          <p>{t.sendAtLeast(usd(FUNDING_MIN))}</p>
-          <p className="hint">{t.entryNotPq}</p>
-          <p role="status">
+          <div className="ticket address-card">
+            <Qr text={entry} label={entry} />
+            <div>
+              <Address value={entry} />
+              <CopyButton text={entry} label={t.copy} done={t.copied} />
+            </div>
+          </div>
+          <p className="line">{t.sendAtLeast(wholeUp(FUNDING_MIN))}</p>
+          <p className="line hint">{t.entryNotPq}</p>
+          <p className="status" role="status">
             {!view.entry.exists || xlm === 0n
               ? t.waitingXlm
               : xlm < FUNDING_MIN && !view.campExists
-                ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
+                ? t.received(usd(xlm), wholeUp(FUNDING_MIN - xlm))
                 : `${t.inEntry}: ${usd(xlm)} XLM`}
           </p>
           {view.held && (view.entry.usdc ?? 0n) > 0n && (
             <>
-              <p>{t.heldFor(usd(view.entry.usdc ?? 0n))}</p>
+              <p className="line">{t.heldFor(usd(view.entry.usdc ?? 0n))}</p>
               <button
                 type="button"
+                className="wb wide"
                 disabled={act.state !== "idle"}
                 onClick={() =>
                   void act.run(async () => {
                     // The user's explicit confirmation ends the exit hold (decision 27).
                     const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
-                    if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
-                    else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
+                    if (r.sweep) p.onToast({ say: (x) => x.swept, link: tx(r.sweep) });
+                    else if (r.skipped === "overCap") p.onToast({ say: (x) => x.overCap });
                     await p.onRefresh();
                   })
                 }
@@ -127,27 +152,34 @@ export function AddWoodSheet(p: Common) {
           {IS_TESTNET && (
             <button
               type="button"
-              className="primary"
+              className="wb ember wide"
               disabled={act.state !== "idle"}
               onClick={() =>
                 void act.run(async () => {
                   await p.chain.friendbot();
-                  p.onToast({ text: t.friendbot });
+                  p.onToast({ say: (x) => x.friendbot });
                   await p.onRefresh();
                 })
               }
             >
-              {t.testFuel} · {t.friendbot}
+              <Icon name="flame" px={2} />
+              <span>
+                {t.testFuel} · <span className="sub">{t.friendbot}</span>
+              </span>
             </button>
           )}
         </>
       ) : (
         <>
-          <p className="address">{groups(p.camp)}</p>
-          <Qr text={p.camp} label={p.camp} />
-          <CopyButton text={p.camp} label={t.copy} done={t.copied} />
-          <p>{t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))}</p>
-          <p className="hint">{t.varial}</p>
+          <div className="ticket address-card">
+            <Qr text={p.camp} label={p.camp} />
+            <div>
+              <Address value={p.camp} />
+              <CopyButton text={p.camp} label={t.copy} done={t.copied} />
+            </div>
+          </div>
+          <p className="line">{t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))}</p>
+          <p className="line hint">{t.varial}</p>
         </>
       )}
       <Pending t={t} state={act.state} error={act.error} />
@@ -155,13 +187,27 @@ export function AddWoodSheet(p: Common) {
   );
 }
 
-export function PassSheet(p: Common & { scene: Scene | null }) {
-  const { t, view } = p;
-  const [weekly, setWeekly] = useState(10n);
-  const [ceiling, setCeiling] = useState<bigint | null>(null);
-  const [results, setResults] = useState<string[]>([]);
-  const act = useAction(p.onBusy);
+/** A keeper run or the rogue keeper, as the lines the sheet and the Proof board show. */
+export interface Decision {
+  text: string;
+  link?: string;
+}
+
+export function PassSheet(
+  p: Common & {
+    scene: Scene | null;
+    sign: Signer;
+    onDecisions: (lines: Decision[]) => void;
+  },
+) {
+  const { t, view, lang } = p;
   const pass = view.keeper;
+  const current = pass ? pass.weeklyLimit / UNIT : null;
+  const [weekly, setWeekly] = useState(current ?? 10n);
+  const [ceiling, setCeiling] = useState<bigint | null>(null);
+  const [results, setResults] = useState<Decision[]>([]);
+  const [waited, setWaited] = useState(false);
+  const act = useAction(p.onBusy);
   const published = pass?.agentKeyHash === DEPLOYMENT.agent.keyHash;
 
   useEffect(() => {
@@ -173,25 +219,68 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
   const until = new Date(Date.now() + days * 864e5);
   const validUntil = view.ledger + Math.floor((days * 86_400) / 6);
 
-  const sign = (renew: boolean) =>
+  const sign = (kind: "grant" | "update", amount: bigint) =>
     act.run(async () => {
       if (ceiling === null) throw new Error("Price not read yet.");
-      p.scene?.play("sign");
-      const r = await p.chain.grant(p.camp, weekly * UNIT, ceiling, validUntil, renew);
-      p.onToast({ text: t.granted, link: tx(r.hash) });
+      let link: string | undefined;
+      const ok = await p.sign(
+        { kind, camp: p.camp, weekly: amount * UNIT, maxPrice: ceiling, validUntil },
+        1,
+        async () => {
+          const r = await p.chain.grant(
+            p.camp,
+            amount * UNIT,
+            ceiling,
+            validUntil,
+            kind === "update",
+          );
+          link = tx(r.hash);
+        },
+      );
+      if (!ok) return;
+      p.onToast({ say: (x) => x.granted, ...(link ? { link } : {}) });
+      await p.onRefresh();
+    });
+
+  const sendHome = () =>
+    act.run(async () => {
+      let link: string | undefined;
+      const ok = await p.sign({ kind: "revoke", camp: p.camp }, 1, async () => {
+        const r = await p.chain.revoke(p.camp);
+        link = tx(r.hash);
+      });
+      if (!ok) return;
+      p.onToast({ say: (x) => x.sendHome, ...(link ? { link } : {}) });
+      await p.onRefresh();
+    });
+
+  const keeperRun = (path: "run-keeper" | "buy-by-rule") =>
+    act.run(async () => {
+      const r = await p.chain.practice<{ outcomes: PracticeOutcome[] }>(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ camp: p.camp }),
+      });
+      const lines = r.outcomes.map((o) => describeOutcome(o, t));
+      setResults(lines);
+      p.onDecisions(lines);
+      setWaited(r.outcomes.some((o) => o.result === "waited"));
+      if (r.outcomes.some((o) => o.result === "bought")) p.scene?.play("buy");
       await p.onRefresh();
     });
 
   return (
     <Sheet title={t.pass} onClose={p.onClose} closeLabel={t.close}>
-      <div className="pass-card">
-        <strong>{t.keeperMayBuy}</strong>
+      <div className="ticket pass-card">
+        <p className="t-title">{t.keeperMayBuy}</p>
+        <p className="t-amt">{t.upTo(String(current ?? weekly))}</p>
         <div className="chips" role="radiogroup" aria-label={t.upTo(String(weekly))}>
           {[5n, 10n, 25n].map((w) => (
             <button
               key={String(w)}
               type="button"
               role="radio"
+              className="chip"
               aria-checked={weekly === w}
               onClick={() => {
                 setWeekly(w);
@@ -201,50 +290,62 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
             </button>
           ))}
         </div>
-        <span>{t.upTo(String(pass ? Number(pass.weeklyLimit / UNIT) : Number(weekly)))}</span>
-        <span>
-          {ceiling === null ? (
-            <span className="bar" />
-          ) : (
-            t.paysAtMost(usd(pass?.maxPrice ?? ceiling))
+        <ul className="lines">
+          <li>
+            <Icon name="tag" px={3} />
+            {ceiling === null && !pass ? (
+              <span className="bar" />
+            ) : (
+              <span>{t.paysAtMost(usd(pass?.maxPrice ?? ceiling ?? 0n))}</span>
+            )}
+          </li>
+          <li>
+            <Icon name="cal" px={3} />
+            <span>
+              {t.until(
+                pass ? untilDate(pass.validUntil, view.ledger, lang) : dayMonthYear(until, lang),
+              )}
+            </span>
+          </li>
+          <li>
+            <Icon name="lock" px={3} />
+            <span>{t.cantWithdraw}</span>
+          </li>
+          <li>
+            <Icon name="keeper" px={3} />
+            <span>{t.keeperRule}</span>
+          </li>
+          {pass && view.remaining !== null && view.remaining < UNIT && (
+            <li className="state">{t.startsAgain(weekdayIn7(lang))}</li>
           )}
-        </span>
-        <span>
-          {t.until(
-            until.toLocaleDateString(undefined, {
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-            }),
+          {pass && view.poolPrice !== null && view.poolPrice > pass.maxPrice && (
+            <li className="state">{t.priceAboveCap}</li>
           )}
-        </span>
-        <span>{t.cantWithdraw}</span>
-        <span className="hint">{t.keeperRule}</span>
+        </ul>
       </div>
       {!pass ? (
         <HoldButton
           label={t.holdToSign}
           disabled={act.state !== "idle" || ceiling === null}
-          onHold={() => void sign(false)}
+          onHold={() => void sign("grant", weekly)}
         />
       ) : (
-        <div className="row">
+        <div className="pass-row">
           <HoldButton
             label={t.renew}
-            disabled={act.state !== "idle"}
-            onHold={() => void sign(true)}
+            disabled={act.state !== "idle" || ceiling === null}
+            onHold={() => void sign("update", current ?? weekly)}
+          />
+          <HoldButton
+            label={t.change}
+            disabled={act.state !== "idle" || ceiling === null || weekly === current}
+            onHold={() => void sign("update", weekly)}
           />
           <button
             type="button"
+            className="wb wide"
             disabled={act.state !== "idle"}
-            onClick={() =>
-              void act.run(async () => {
-                p.scene?.play("sign");
-                const r = await p.chain.revoke(p.camp);
-                p.onToast({ text: t.sendHome, link: tx(r.hash) });
-                await p.onRefresh();
-              })
-            }
+            onClick={() => void sendHome()}
           >
             {t.sendHome}
           </button>
@@ -252,27 +353,28 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
       )}
       {IS_TESTNET && pass && published && (
         <section className="practice" aria-label={t.practiceLabel}>
-          <h3>{t.practiceLabel}</h3>
+          <h3 className="practice-label">{t.practiceLabel}</h3>
           <button
             type="button"
+            className="wb wide"
             disabled={act.state !== "idle"}
-            onClick={() =>
-              void act.run(async () => {
-                const r = await p.chain.practice<{ outcomes: PracticeOutcome[] }>("run-keeper", {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ camp: p.camp }),
-                });
-                setResults(r.outcomes.map((o) => describeOutcome(o, t)));
-                if (r.outcomes.some((o) => o.result === "bought")) p.scene?.play("buy");
-                await p.onRefresh();
-              })
-            }
+            onClick={() => void keeperRun("run-keeper")}
           >
             {t.runKeeper}
           </button>
+          {waited && (
+            <button
+              type="button"
+              className="wb wide"
+              disabled={act.state !== "idle"}
+              onClick={() => void keeperRun("buy-by-rule")}
+            >
+              {t.buyByRule}
+            </button>
+          )}
           <button
             type="button"
+            className="wb wide rogue"
             disabled={act.state !== "idle"}
             onClick={() =>
               void act.run(async () => {
@@ -282,15 +384,16 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
                   body: JSON.stringify({ camp: p.camp }),
                 });
                 p.scene?.play("deflect");
-                setResults(
-                  r.results.map((x) =>
+                const lines = r.results.map((x) => ({
+                  text:
                     x.outcome === "not_run"
                       ? `${x.name}: ${t.notRun}`
                       : x.outcome === "not_refused"
                         ? `${x.name}: NOT refused`
                         : `${x.name}: ${t.rejectedSim} · Error(Contract, #${String(x.code)})`,
-                  ),
-                );
+                }));
+                setResults(lines);
+                p.onDecisions(lines);
               })
             }
           >
@@ -298,7 +401,15 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           </button>
           <ul className="results">
             {results.map((r) => (
-              <li key={r}>{r}</li>
+              <li key={r.text}>
+                {r.link ? (
+                  <a href={r.link} target="_blank" rel="noreferrer">
+                    {r.text}
+                  </a>
+                ) : (
+                  r.text
+                )}
+              </li>
             ))}
           </ul>
         </section>
@@ -323,15 +434,19 @@ interface RogueLine {
   outcome: "refused" | "refused_other" | "not_refused" | "not_run";
 }
 
-function describeOutcome(o: PracticeOutcome, t: T): string {
-  if (o.result === "skipped") return `${t.waiting} (${o.reason ?? ""})`;
+function describeOutcome(o: PracticeOutcome, t: T): Decision {
+  if (o.result === "skipped") return { text: `${t.waiting} (${o.reason ?? ""})` };
   const r = o.record?.record;
   const who = r?.decider === "model" ? t.decidedModel : t.decidedRule(r?.cause ?? "");
-  if (o.result === "bought") return `${t.bought(usd(BigInt(r?.amount ?? "0")))} ${who}`;
-  return `${t.waiting} ${who}${r?.note ? ` · ${r.note}` : ""}`;
+  if (o.result === "bought")
+    return {
+      text: `${t.bought(usd(BigInt(r?.amount ?? "0")))} ${who}`,
+      ...(o.hash ? { link: tx(o.hash) } : {}),
+    };
+  return { text: `${t.waiting} ${who}${r?.note ? ` · ${r.note}` : ""}` };
 }
 
-export function TakeOutSheet(p: Common & { scene: Scene | null }) {
+export function TakeOutSheet(p: Common & { scene: Scene | null; sign: Signer }) {
   const { t, view } = p;
   const [toExchange, setToExchange] = useState(IS_TESTNET);
   const [dest, setDest] = useState(IS_TESTNET ? (DEPLOYMENT.exchange?.address ?? "") : "");
@@ -345,6 +460,7 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
   const [lines, setLines] = useState<{ text: string; link?: string }[]>([]);
   const act = useAction(p.onBusy);
   const inCamp = view.campExists && (view.bonds > 0n || view.fuel > 0n);
+  const value = campValue(view);
   const { chain, camp } = p;
 
   useEffect(() => {
@@ -374,10 +490,7 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
       done.push({ text: t.inEntry });
       setLines(done);
       await p.onRefresh();
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)} ${t.sendFailedKept}`,
-        { cause: error },
-      );
+      throw new Error(`${friendlyError(error).say(t)} ${t.sendFailedKept}`, { cause: error });
     }
   };
 
@@ -386,21 +499,34 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
       if (plan === null) return;
       // The address and memo are checked before anything leaves the camp.
       if (toExchange) await chain.checkExchangeSend(dest, memo, noMemo);
-      p.scene?.play("sign");
-      const out = await chain.takeOut(camp, plan);
       const done: { text: string; link?: string }[] = [];
-      if (out.bondsOut) done.push({ text: t.leavesCamp(usd(plan.bonds)), link: tx(out.bondsOut) });
-      if (out.sale?.sold) {
-        done.push({ text: t.soldAtLeast(usd(out.sale.minimum)), link: tx(out.sale.hash) });
-      } else if (out.sale) {
-        setOffer(out.sale.offer);
-        done.push({ text: t.belowMinimum });
-      }
-      if (out.fuelOut) done.push({ text: t.fuelLeaves(usd(plan.fuel)), link: tx(out.fuelOut) });
-      setLines(done);
+      const ok = await p.sign(
+        {
+          kind: "takeout",
+          camp,
+          entry: chain.owner.entry,
+          plan,
+          exchange: toExchange ? { destination: dest, memo: noMemo ? null : memo } : null,
+        },
+        Math.max(1, plan.signatures),
+        async () => {
+          const out = await chain.takeOut(camp, plan);
+          if (out.bondsOut)
+            done.push({ text: t.leavesCamp(usd(plan.bonds)), link: tx(out.bondsOut) });
+          if (out.sale?.sold) {
+            done.push({ text: t.soldAtLeast(usd(out.sale.minimum)), link: tx(out.sale.hash) });
+          } else if (out.sale) {
+            setOffer(out.sale.offer);
+            done.push({ text: t.belowMinimum });
+          }
+          if (out.fuelOut) done.push({ text: t.fuelLeaves(usd(plan.fuel)), link: tx(out.fuelOut) });
+          setLines([...done]);
+        },
+      );
+      if (!ok) return;
       if (toExchange) await send(done);
       else done.push({ text: t.inEntry });
-      setLines(done);
+      setLines([...done]);
       await p.onRefresh();
     });
 
@@ -430,10 +556,16 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
     <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close}>
       {inCamp && (
         <>
+          <p className="amount-line">
+            <span>{t.amountUsd}</span>
+            <strong>{value === null ? t.navUnavailable : `$${usd(value)}`}</strong>
+          </p>
+          <p className="line hint">{t.wholeCamp}</p>
           <div className="chips" role="radiogroup" aria-label={t.takeOut}>
             <button
               type="button"
               role="radio"
+              className="chip word"
               aria-checked={asUsdc}
               onClick={() => {
                 setAsUsdc(true);
@@ -444,6 +576,7 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
             <button
               type="button"
               role="radio"
+              className="chip word"
               aria-checked={!asUsdc}
               onClick={() => {
                 setAsUsdc(false);
@@ -452,11 +585,6 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
               {t.asUstry}
             </button>
           </div>
-          {plan !== null && plan.bonds > 0n && <p>{t.leavesCamp(usd(plan.bonds))}</p>}
-          {plan?.sell && plan.atLeast !== null && <p>{t.soldAtLeast(usd(plan.atLeast))}</p>}
-          {plan?.sell && plan.atLeast === null && <p className="hint">{t.noSaleWithoutTap}</p>}
-          {plan !== null && plan.fuel > 0n && <p>{t.fuelLeaves(usd(plan.fuel))}</p>}
-          {plan !== null && plan.signatures > 1 && <p className="hint">{t.twoSignatures}</p>}
         </>
       )}
       <label className="check">
@@ -466,26 +594,31 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
           onChange={(e) => {
             setToExchange(e.target.checked);
           }}
-        />{" "}
-        {t.toExchange}
+        />
+        <span>{t.toExchange}</span>
       </label>
       {toExchange && (
         <div className="form">
           <label>
             {t.exchangeAddress}
             <input
+              className="addr-input"
               value={dest}
               onChange={(e) => {
-                setDest(e.target.value);
+                setDest(e.target.value.trim());
               }}
               spellCheck={false}
               autoComplete="off"
             />
           </label>
-          {IS_TESTNET && DEPLOYMENT.exchange && <p className="hint">{DEPLOYMENT.exchange.label}</p>}
+          {dest !== "" && <Address value={dest} className="small" />}
+          {IS_TESTNET && DEPLOYMENT.exchange && (
+            <p className="line hint">{DEPLOYMENT.exchange.label}</p>
+          )}
           <label>
             {t.memo}
             <input
+              className="addr-input"
               value={memo}
               disabled={noMemo}
               onChange={(e) => {
@@ -501,14 +634,15 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
               onChange={(e) => {
                 setNoMemo(e.target.checked);
               }}
-            />{" "}
-            {t.noMemo}
+            />
+            <span>{t.noMemo}</span>
           </label>
-          <p className="hint">{t.memoWarn}</p>
+          <p className="line warn">{t.memoWarn}</p>
           <div className="chips" role="radiogroup" aria-label={t.toExchange}>
             <button
               type="button"
               role="radio"
+              className="chip word"
               aria-checked={asXlm}
               onClick={() => {
                 setAsXlm(true);
@@ -519,6 +653,7 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
             <button
               type="button"
               role="radio"
+              className="chip word"
               aria-checked={!asXlm}
               onClick={() => {
                 setAsXlm(false);
@@ -527,10 +662,32 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
               {t.asUsdc}
             </button>
           </div>
-          {!asXlm && <p className="hint">{t.usdcOnly}</p>}
+          {!asXlm && <p className="line hint">{t.usdcOnly}</p>}
         </div>
       )}
-      <p className="hint">{t.viaEntry}</p>
+      {inCamp && (
+        <div className="ticket plan">
+          {plan === null ? (
+            <div aria-busy="true">
+              <span className="bar wide" />
+              <span className="bar" />
+            </div>
+          ) : (
+            <ol className="steps">
+              {plan.bonds > 0n && <li>{t.leavesCamp(usd(plan.bonds))}</li>}
+              {plan.sell && plan.atLeast !== null && <li>{t.soldAtLeast(usd(plan.atLeast))}</li>}
+              {plan.sell && plan.atLeast === null && <li className="hint">{t.noSaleWithoutTap}</li>}
+              {plan.fuel > 0n && <li>{t.fuelLeaves(usd(plan.fuel))}</li>}
+              {toExchange && dest !== "" && (
+                <li>{t.goesTo(short(dest), noMemo ? null : memo === "" ? "…" : memo)}</li>
+              )}
+              {plan.signatures > 1 && <li className="hint">{t.twoSignatures}</li>}
+            </ol>
+          )}
+        </div>
+      )}
+      <p className="line hint">{t.viaEntry}</p>
+      <p className="line hint">{t.fee}</p>
       {inCamp && (
         <HoldButton
           label={t.holdToSign}
@@ -541,7 +698,7 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
       {toExchange && (
         <button
           type="button"
-          className="link"
+          className="wb wide"
           disabled={act.state !== "idle" || dest.trim() === ""}
           onClick={() => void sendOnly()}
         >
@@ -549,7 +706,12 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
         </button>
       )}
       {offer !== null && (
-        <button type="button" disabled={act.state !== "idle"} onClick={() => void sellNow(offer)}>
+        <button
+          type="button"
+          className="wb wide"
+          disabled={act.state !== "idle"}
+          onClick={() => void sellNow(offer)}
+        >
           {t.sellNowAt(usd(offer.atLeast))}
         </button>
       )}
@@ -574,104 +736,196 @@ export function TakeOutSheet(p: Common & { scene: Scene | null }) {
 export function MenuSheet(p: {
   t: T;
   view: CampView | null;
+  receipts: Notice[];
+  decisions: Decision[];
   onClose: () => void;
   onLang: () => void;
+  /** Opens a saved key file (the restore of SPEC 3.8). */
+  onRestore: (file: File) => void;
 }) {
-  const { t } = p;
+  const { t, view } = p;
   const [section, setSection] = useState<"proof" | "risk" | "network" | null>(null);
+  const toggle = (s: "proof" | "risk" | "network") => {
+    setSection(section === s ? null : s);
+  };
+  const list = (items: Decision[], empty: string) =>
+    items.length === 0 ? (
+      <p className="line hint">{empty}</p>
+    ) : (
+      <ul className="proof-list">
+        {items.map((r, i) => (
+          <li key={`${String(i)}-${r.text}`}>
+            {r.link ? (
+              <a href={r.link} target="_blank" rel="noreferrer">
+                {r.text}
+              </a>
+            ) : (
+              r.text
+            )}
+          </li>
+        ))}
+      </ul>
+    );
+  // The last buy's time from its ledger, at about 6 s a ledger.
+  const lastBuyTime =
+    view && view.lastBuyLedger > 0
+      ? utcStamp(Math.floor((view.readAt - (view.ledger - view.lastBuyLedger) * 6000) / 1000))
+      : null;
   return (
     <Sheet title={t.menu} onClose={p.onClose} closeLabel={t.close}>
       <nav className="menu">
         <button
           type="button"
+          className="wb menu-item"
+          aria-pressed={section === "proof"}
           onClick={() => {
-            setSection("proof");
+            toggle("proof");
           }}
         >
           {t.proof}
         </button>
         <button
           type="button"
+          className="wb menu-item"
+          aria-pressed={section === "risk"}
           onClick={() => {
-            setSection("risk");
+            toggle("risk");
           }}
         >
           {t.riskMenu}
         </button>
+        <label className="wb menu-item file">
+          {t.restore}
+          <input
+            type="file"
+            accept="application/json"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) p.onRestore(file);
+            }}
+          />
+        </label>
         <button
           type="button"
+          className="wb menu-item"
+          aria-pressed={section === "network"}
           onClick={() => {
-            setSection("network");
+            toggle("network");
           }}
         >
           {t.networkMenu}
         </button>
-        <button type="button" onClick={p.onLang}>
+        <button type="button" className="wb menu-item" onClick={p.onLang}>
           {t.language}
         </button>
       </nav>
       {section === "proof" && (
-        <dl className="proof">
-          {Object.entries(DEPLOYMENT.contracts).map(([name, id]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>
-                <a href={`${EXPLORER}/contract/${id}`} target="_blank" rel="noreferrer">
-                  {groups(id)}
-                </a>
-              </dd>
-            </div>
-          ))}
-          <div>
-            <dt>pool</dt>
-            <dd>
-              <a
-                href={`${EXPLORER}/contract/${DEPLOYMENT.pool.address}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {groups(DEPLOYMENT.pool.address)}
-              </a>
-            </dd>
-          </div>
-          <div>
-            <dt>keeper key (sha256)</dt>
-            <dd className="mono">{DEPLOYMENT.agent.keyHash}</dd>
-          </div>
-          {p.view?.nav && (
-            <div>
-              <dt>USTRY NAV on mainnet (RedStone)</dt>
-              <dd>
-                {(Number(p.view.nav.nav7) / 1e7).toFixed(5)} ·{" "}
-                {new Date(p.view.nav.timestamp * 1000).toISOString().slice(0, 16)} UTC
-              </dd>
-            </div>
-          )}
+        <div className="proof-board">
+          <section className="ticket">
+            <h3 className="t-title">{t.liveCounters}</h3>
+            {view === null ? (
+              <div aria-busy="true">
+                <span className="bar wide" />
+                <span className="bar" />
+              </div>
+            ) : (
+              <ul className="proof-list">
+                <li>
+                  {lastBuyTime === null
+                    ? t.noBuyYet
+                    : t.lastBuy(String(view.lastBuyLedger), `≈ ${lastBuyTime}`)}
+                </li>
+                <li>{t.buysCount(String(view.buys))}</li>
+                <li>{t.usdcIn(usd(view.usdcIn))}</li>
+                <li>{t.leavesUsed(String(view.nextLeaf))}</li>
+                <li>{t.ledgerNow(String(view.ledger))}</li>
+                <li>
+                  {view.nav
+                    ? `${IS_TESTNET ? t.navOnMainnet : t.navRedstone}: ${(Number(view.nav.nav7) / 1e7).toFixed(5)} · ${utcStamp(view.nav.timestamp)}`
+                    : t.navUnavailable}
+                </li>
+              </ul>
+            )}
+          </section>
+          <section className="ticket">
+            <h3 className="t-title">{t.receipts}</h3>
+            {list(
+              p.receipts.map((r) => ({ text: r.say(t), ...(r.link ? { link: r.link } : {}) })),
+              t.noReceipts,
+            )}
+          </section>
+          <section className="ticket">
+            <h3 className="t-title">{t.decisions}</h3>
+            {list(p.decisions, t.noDecisions)}
+          </section>
+          <section className="ticket">
+            <h3 className="t-title">{t.contracts}</h3>
+            <dl className="proof">
+              {Object.entries(DEPLOYMENT.contracts).map(([name, id]) => (
+                <div key={name}>
+                  <dt>{name}</dt>
+                  <dd>
+                    <a href={`${EXPLORER}/contract/${id}`} target="_blank" rel="noreferrer">
+                      {groups(id)}
+                    </a>
+                  </dd>
+                </div>
+              ))}
+              <div>
+                <dt>pool</dt>
+                <dd>
+                  <a
+                    href={`${EXPLORER}/contract/${DEPLOYMENT.pool.address}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {groups(DEPLOYMENT.pool.address)}
+                  </a>
+                </dd>
+              </div>
+              <div>
+                <dt>keeper key (sha256)</dt>
+                <dd className="mono">{DEPLOYMENT.agent.keyHash}</dd>
+              </div>
+              <div>
+                <dt>wasm (sha256)</dt>
+                <dd className="mono">
+                  {Object.entries(DEPLOYMENT.wasm)
+                    .map(([k, v]) => `${k} ${v.slice(0, 12)}…`)
+                    .join(" · ")}
+                </dd>
+              </div>
+            </dl>
+          </section>
           {IS_TESTNET && (
-            <div>
-              <dt>{t.standIns}</dt>
-              <dd>{DEPLOYMENT.assets.ustryLabel ?? "pUSTRY"}; a labelled testnet Aquarius pool</dd>
-            </div>
+            <section className="ticket">
+              <h3 className="t-title">{t.standIns}</h3>
+              <p className="line">
+                {DEPLOYMENT.assets.ustryLabel ?? "pUSTRY"}; a labelled testnet Aquarius pool
+              </p>
+            </section>
           )}
-          <div>
-            <dt>wasm (sha256)</dt>
-            <dd className="mono">
-              {Object.entries(DEPLOYMENT.wasm)
-                .map(([k, v]) => `${k} ${v.slice(0, 12)}…`)
-                .join(" · ")}
-            </dd>
-          </div>
-        </dl>
+          <section className="ticket">
+            <h3 className="t-title">{t.unfinished}</h3>
+            <ul className="proof-list">
+              {t.unfinishedRows.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          </section>
+        </div>
       )}
       {section === "risk" && (
-        <ul className="risk">
+        <ul className="risk ticket">
           <li>{t.risk1}</li>
           <li>{t.risk2}</li>
           <li>{t.risk3}</li>
           <li>{t.risk4}</li>
         </ul>
       )}
-      {section === "network" && <p>{NETWORK === "testnet" ? "TEST · play money" : "MAIN"}</p>}
+      {section === "network" && (
+        <p className="line">{NETWORK === "testnet" ? "TEST · play money" : "MAIN"}</p>
+      )}
     </Sheet>
   );
 }

@@ -34,10 +34,20 @@ export interface CampView {
   remaining: bigint | null;
   nextLeaf: number;
   buys: number;
+  /** USDC the keeper has spent on buys for this camp (swap guard stats). */
+  usdcIn: bigint;
+  /** The ledger of the keeper's last buy; 0 when none. */
+  lastBuyLedger: number;
   nav: { nav7: bigint; timestamp: number } | null;
   /** Spot price of the pool, USDC per USTRY with 7 decimals. */
   poolPrice: bigint | null;
   /** Conversion and sweep are held for a take-out (decision 27). */
   held: boolean;
   readAt: number;
+}
+
+/** Camp value: USTRY at the RedStone NAV plus USDC fuel; null when NAV is unavailable. */
+export function campValue(v: CampView): bigint | null {
+  if (!v.nav) return null;
+  return (v.bonds * v.nav.nav7) / 10_000_000n + v.fuel;
 }
