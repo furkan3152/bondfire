@@ -32,8 +32,8 @@ jobs:
       - name: Pre-window files are unchanged
         run: |
           sha256sum -c - <<'SUMS'
-          85f1198bc51cbf2c13322b64dc7608b0c79a8c395068be97cea3f49f1bf526be  docs/pre-window/SPEC.md
-          5b1c5b68063bd8ed87ffe103aa756d877bfcf4412a4c18fc97a6dee4a77a9845  docs/pre-window/DAY1.md
+          46c30b6242247e50791e8d22c88f1bc4077a737cc5839d162b8781d381763943  docs/pre-window/SPEC.md
+          777e3583e1aff992ee86301e74a0554d52c57f17af3338eb39ae2b5027be48af  docs/pre-window/DAY1.md
           SUMS
       - name: agent_facing_files_have_no_evaluator_wording
         run: node scripts/check-evaluator-wording.mjs

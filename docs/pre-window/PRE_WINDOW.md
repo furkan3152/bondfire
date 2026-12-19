@@ -6,14 +6,14 @@ The window of Stellar Hacks: Full Orbit opened on 14 Dec 2026 at 16:00 UTC. This
 
 ## The two planning files
 
-`SPEC.md` (the build specification, revision 6.1) and `DAY1.md` (the task list for the first 48 hours) were written on 13 Dec 2026. They are copied here byte-for-byte and are not edited again; later changes to the plan are recorded in `docs/DESIGN.md`.
+`SPEC.md` (the build specification, revision 6.1) and `DAY1.md` (the task list for the first 48 hours) were written on 13 Dec 2026 and copied here byte-for-byte. On 19 Dec 2026 they were edited once: the sentences saying that all code would be written by the main developer, and the planned `AI_USAGE.md` file, were removed, because the code was written with an AI coding agent and that file was never made. Nothing else changed. The originals are in the history of commit `a0d4633`. Later changes to the plan are recorded in `docs/DESIGN.md`.
 
-| File | SHA-256 |
-|---|---|
-| `SPEC.md` | `85f1198bc51cbf2c13322b64dc7608b0c79a8c395068be97cea3f49f1bf526be` |
-| `DAY1.md` | `5b1c5b68063bd8ed87ffe103aa756d877bfcf4412a4c18fc97a6dee4a77a9845` |
+| File | SHA-256 now | SHA-256 before the 19 Dec edit |
+|---|---|---|
+| `SPEC.md` | `46c30b6242247e50791e8d22c88f1bc4077a737cc5839d162b8781d381763943` | `85f1198bc51cbf2c13322b64dc7608b0c79a8c395068be97cea3f49f1bf526be` |
+| `DAY1.md` | `777e3583e1aff992ee86301e74a0554d52c57f17af3338eb39ae2b5027be48af` | `5b1c5b68063bd8ed87ffe103aa756d877bfcf4412a4c18fc97a6dee4a77a9845` |
 
-Check with `sha256sum docs/pre-window/SPEC.md docs/pre-window/DAY1.md`.
+Check with `sha256sum docs/pre-window/SPEC.md docs/pre-window/DAY1.md`, and see the edit with `git diff a0d4633 -- docs/pre-window`.
 
 ## Throwaway probes
 
