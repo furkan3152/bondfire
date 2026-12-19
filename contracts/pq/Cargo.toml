@@ -14,7 +14,7 @@ publish = false
 
 [workspace.dependencies]
 soroban-sdk = "=30.0.0"
-fips204 = "=0.4.6"
+fips204 = "=0.5.1"
 
 [profile.release]
 opt-level = "z"
