@@ -4,9 +4,9 @@
 
 Treasury savings are held for years, so the camp's owner key is two post-quantum signatures; the keeper that buys the bonds, an AI model or a fixed rule, can only buy inside a limit the chain enforces, and can never withdraw.
 
-![A practice camp in the live testnet app after one keeper buy of $10](docs/img/camp.png)
+<p><img src="docs/img/camp.png" width="76%" alt="A practice camp in the live testnet app after one keeper buy of $10, on a desktop"> <img src="docs/img/camp-phone.png" width="22%" alt="The same camp on a phone"></p>
 
-_Live testnet app, 20 Dec 2026: a practice camp after one $10 buy ([`CBJLLBEU…`](https://stellar.expert/explorer/testnet/contract/CBJLLBEUCIZ3WHI6FSDJ4YGSTMIDFWN74JA4Z2LF5AKN7ZMOLMDY6NTS)). Testnet bonds are pUSTRY, a stand-in._
+_Live testnet app, 20 Dec 2026, desktop and phone: a practice camp after one $10 buy ([`CAC5ESZG…`](https://stellar.expert/explorer/testnet/contract/CAC5ESZGAA52LHFGICKWFBXFHMFX3YR5KEGQ24QAZBBUTMEH6M6IF5R3)). Testnet bonds are pUSTRY, a stand-in._
 
 **Status: testnet only.** Built for Stellar Hacks: Full Orbit (14–29 Dec 2026). Nothing is on mainnet yet, nothing has been audited, and the hosted keeper runs the fixed rule ([what is real](#real-testnet-stand-in-unfinished)).
 
