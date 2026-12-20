@@ -1,28 +1,36 @@
 /**
  * The owner app (SPEC 5): one scene, three numbers, three actions. First
- * run is the only sequence of screens; everything else is a sheet.
+ * run is the only sequence of screens, each a parchment over the fire;
+ * everything else is a sheet.
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/core/entry";
 
 import type { CampChain } from "./chain/camp.ts";
-import { FUNDING_MIN, KEEPER_PERIOD, type CampView } from "./chain/constants.ts";
+import { FUNDING_MIN, type CampView } from "./chain/constants.ts";
 import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
-import { Scene } from "./scene/scene.ts";
+import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
+import type { Scene, SceneState } from "./scene/scene.ts";
 import { loadCamp, saveCamp, unlock, isPin } from "./store/secure.ts";
-import { usd } from "./ui/common.tsx";
+import {
+  NetworkBadge,
+  PixelIcon,
+  Sheet,
+  ToastContext,
+  ToastLine,
+  oneLine,
+  usd,
+  type Toast,
+} from "./ui/common.tsx";
+import { Stage } from "./ui/Stage.tsx";
 import { strings, type Lang } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
 import type { OwnerPublicInfo } from "./worker/protocol.ts";
 
 type Phase = "loading" | "welcome" | "risk" | "save" | "open" | "pin" | "locked" | "home";
-type SheetName = "wood" | "pass" | "takeout" | "menu" | null;
-
-export interface Toast {
-  text: string;
-  link?: string;
-}
+type SheetName = "wood" | "pass" | "takeout" | "send" | "menu" | null;
+type T = ReturnType<typeof strings>;
 
 /** The recovery file (SPEC 3.8): the words, the network and the factory. */
 interface RecoveryFile {
@@ -34,16 +42,43 @@ interface RecoveryFile {
 }
 
 // The sheets and the Stellar SDK load after the first paint (SPEC 5.3 budget).
-const AddWoodSheet = lazy(() =>
-  import("./ui/sheets.tsx").then((m) => ({ default: m.AddWoodSheet })),
-);
-const PassSheet = lazy(() => import("./ui/sheets.tsx").then((m) => ({ default: m.PassSheet })));
-const TakeOutSheet = lazy(() =>
-  import("./ui/sheets.tsx").then((m) => ({ default: m.TakeOutSheet })),
-);
-const MenuSheet = lazy(() => import("./ui/sheets.tsx").then((m) => ({ default: m.MenuSheet })));
+const sheets = () => import("./ui/sheets.tsx");
+const AddWoodSheet = lazy(() => sheets().then((m) => ({ default: m.AddWoodSheet })));
+const PassSheet = lazy(() => sheets().then((m) => ({ default: m.PassSheet })));
+const TakeOutSheet = lazy(() => sheets().then((m) => ({ default: m.TakeOutSheet })));
+const MenuSheet = lazy(() => sheets().then((m) => ({ default: m.MenuSheet })));
+const RiskList = lazy(() => sheets().then((m) => ({ default: m.RiskList })));
 
 const IN_APP = /FBAN|FBAV|Instagram|Line\/|Twitter|TelegramBot|; wv\)/i;
+const CAMP_ICONS: IconName[] = ["wood", "pass", "sled"];
+const LANDING_ICONS: IconName[] = ["fire", "key"];
+const NO_ICONS: IconName[] = [];
+const IDLE: SceneState = {
+  tier: 2,
+  logs: 3,
+  wood: 0,
+  sack: false,
+  keeper: true,
+  presents: 0,
+  cracked: false,
+};
+const UNLIT: SceneState = { ...IDLE, tier: 0, logs: 2, keeper: false };
+
+/** Per-viewer conveniences only; storage may be unavailable. */
+function stored(key: string): number {
+  try {
+    return Number(localStorage.getItem(key) ?? "0") || 0;
+  } catch {
+    return 0;
+  }
+}
+function store(key: string, value: number): void {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Private window or blocked storage: the scene simply forgets.
+  }
+}
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => (navigator.language.startsWith("tr") ? "tr" : "en"));
@@ -54,12 +89,27 @@ export function App() {
   const [stale, setStale] = useState<number | null>(null);
   const [sheet, setSheet] = useState<SheetName>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [receipts, setReceipts] = useState<Toast[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   // A sheet action (take-out, sale, send, move) is running; the automatic sweep waits.
   const [sheetBusy, setSheetBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sackOpen, setSackOpen] = useState(false);
+  const [rejected, setRejected] = useState(false);
+  const [presents, setPresents] = useState(0);
   const worker = useMemo(() => new KeyWorker(), []);
   const [chain, setChain] = useState<CampChain | null>(null);
+  const scene = useRef<Scene | null>(null);
+  const [camp, setCamp] = useState<string | null>(null);
+  const prev = useRef<{ bonds: bigint; fuel: bigint } | null>(null);
+  const lastOwnMove = useRef(0);
+  /** The key came from a recovery file on this device: the first leaf uses the restore gap. */
+  const restored = useRef(false);
+  /** Testnet: when the practice service's keeper loop runs next (Unix ms), if it says. */
+  const [nextRun, setNextRun] = useState<number | null>(null);
+  /** A take-out or exchange send ran in this session: nothing is swept back. */
+  const tookOut = useRef(false);
+
   useEffect(() => {
     if (!owner) return;
     let live = true;
@@ -70,30 +120,22 @@ export function App() {
       live = false;
     };
   }, [worker, owner]);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const scene = useRef<Scene | null>(null);
-  const [camp, setCamp] = useState<string | null>(null);
-  const prevBonds = useRef<bigint | null>(null);
-  /** The key came from a recovery file on this device: the first leaf uses the restore gap. */
-  const restored = useRef(false);
 
   useEffect(() => {
-    void loadCamp(NETWORK).then((stored) => {
-      setPhase(stored ? "locked" : "welcome");
+    void loadCamp(NETWORK).then((s) => {
+      setPhase(s ? "locked" : "welcome");
     });
   }, []);
 
-  useEffect(() => {
-    if (phase !== "home" || !canvas.current || scene.current) return;
-    scene.current = new Scene(canvas.current);
-    return () => {
-      scene.current?.destroy();
-      scene.current = null;
-    };
-  }, [phase]);
-
+  // A toast stays a few seconds; receipts stay in the menu's proof board.
+  const toastTimer = useRef(0);
   const say = useCallback((next: Toast) => {
     setToast(next);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+    }, 9000);
+    if (next.link) setReceipts((r) => [next, ...r].slice(0, 12));
   }, []);
 
   // One poll every 10 s while visible (SPEC 5.3 budget).
@@ -101,18 +143,58 @@ export function App() {
     if (!chain) return;
     try {
       const address = camp ?? (await chain.campAddress());
-      if (!camp) setCamp(address);
+      if (!camp) {
+        setCamp(address);
+        setPresents(stored(`bondfire:gifts:${address}`));
+      }
       const v = await chain.read(address);
       setView(v);
       setStale(null);
-      if (prevBonds.current !== null && v.bonds > prevBonds.current && v.keeper) {
-        scene.current?.play("buy");
+      const before = prev.current;
+      if (before !== null) {
+        if (v.bonds > before.bonds && v.keeper) scene.current?.play("buy");
+        // USDC that arrived while this device moved nothing is a gift.
+        if (v.fuel > before.fuel && Date.now() - lastOwnMove.current > 60_000) {
+          scene.current?.play("gift");
+          setPresents((n) => {
+            const next = Math.min(5, n + 1);
+            store(`bondfire:gifts:${address}`, next);
+            return next;
+          });
+          say({ text: t.giftToast(usd(v.fuel - before.fuel)) });
+        }
+      } else {
+        const seen = stored(`bondfire:buys:${address}`);
+        if (v.campExists && v.buys > seen && seen > 0) say({ text: t.away(v.buys - seen) });
       }
-      prevBonds.current = v.bonds;
+      if (v.campExists) store(`bondfire:buys:${address}`, v.buys);
+      prev.current = { bonds: v.bonds, fuel: v.fuel };
     } catch {
       setStale((s) => s ?? Date.now());
     }
-  }, [chain, camp]);
+  }, [chain, camp, say, t]);
+
+  useEffect(() => {
+    if (phase !== "home" || !IS_TESTNET) return;
+    // The keeper loop's next run, from the service's health route; without it no minutes are shown.
+    const read = () => {
+      fetch("/healthz")
+        .then((r) => r.json() as Promise<{ nextRunAt?: unknown }>)
+        .then(
+          (h) => {
+            setNextRun(typeof h.nextRunAt === "number" ? h.nextRunAt : null);
+          },
+          () => {
+            setNextRun(null);
+          },
+        );
+    };
+    read();
+    const id = setInterval(read, 60_000);
+    return () => {
+      clearInterval(id);
+    };
+  }, [phase]);
 
   useEffect(() => {
     if (phase !== "home") return;
@@ -124,27 +206,6 @@ export function App() {
       clearInterval(id);
     };
   }, [phase, refresh]);
-
-  // The scene follows the chain.
-  useEffect(() => {
-    if (!view || !scene.current) return;
-    const value = campValue(view);
-    const tier = !view.campExists
-      ? 0
-      : value === null || value < 10n * 10_000_000n
-        ? 1
-        : value < 1000n * 10_000_000n
-          ? 2
-          : 3;
-    scene.current.set({
-      tier: tier,
-      logs: Number(view.bonds / 10_000_000n),
-      wood: Math.min(6, Math.ceil(Number(view.fuel) / 5e7)),
-      sack: view.entry.xlm > 0n || (view.entry.usdc ?? 0n) > 0n,
-      keeper: view.keeper !== null,
-      cracked: view.nextLeaf >= 900,
-    });
-  }, [view]);
 
   // Automatic steps (SPEC 5.2, first run 6-7): deploy at N XLM, then convert and
   // sweep top-ups under the camp cap, never while money is held for a take-out.
@@ -163,7 +224,7 @@ export function App() {
         // The RPC can lag a ledger behind the transaction; read again shortly.
         setTimeout(() => void refresh(), 6000);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        setError(oneLine(e, t.cantReach));
       } finally {
         setBusy(null);
         auto.current = false;
@@ -186,6 +247,14 @@ export function App() {
         setSheet("pass");
       });
     } else if (
+      !tookOut.current &&
+      // Testnet converts once per friendbot funding (SPEC 5.4 step 3: at most 25 USDC; the
+      // rest of friendbot's XLM stays in the entry wallet): never once the camp holds anything
+      // or has been swept on this device.
+      !(
+        IS_TESTNET &&
+        (view.bonds > 0n || view.fuel > 0n || stored(`bondfire:swept:${camp}`) > 0)
+      ) &&
       sweepWorthTrying(
         {
           campExists: view.campExists,
@@ -200,12 +269,16 @@ export function App() {
     ) {
       // Sweeps start once the first pass, signed with the re-opened file's keys, has landed.
       const attempt = { xlm: view.entry.xlm, usdc: entryUsdc };
-      void run(t.swept, async () => {
+      void run(t.sweeping, async () => {
+        lastOwnMove.current = Date.now();
         const r = await chain.convertAndSweep(camp);
         lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
-        if (r.sweep) say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
-        else if (r.skipped === "overCap") say({ text: t.overCap });
+        if (r.sweep) {
+          store(`bondfire:swept:${camp}`, 1);
+          say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
+        } else if (r.skipped === "overCap") say({ text: t.overCap });
         else if (r.skipped === "feeFloat") say({ text: t.addXlm });
+        lastOwnMove.current = Date.now();
       });
     }
   }, [view, chain, camp, busy, sheetBusy, refresh, say, t]);
@@ -215,6 +288,7 @@ export function App() {
     try {
       setOwner(await worker.open({ op: "create" }));
       setPhase("save");
+      scene.current?.play("light");
     } finally {
       setBusy(null);
     }
@@ -263,7 +337,11 @@ export function App() {
       return;
     }
     restored.current = restore;
+    setSheet(null);
     setOwner(reopened);
+    setCamp(null);
+    setView(null);
+    prev.current = null;
     setPhase("pin");
     if (restore) say({ text: t.keyRestored });
   }
@@ -285,233 +363,324 @@ export function App() {
     }
   }
 
+  // The sack's tip closes on Escape and on a tap outside it (or on the sack again).
+  useEffect(() => {
+    if (!sackOpen) return;
+    const outside = (e: PointerEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el?.closest(".sack-tip, .sack-hit")) setSackOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSackOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", key);
+    };
+  }, [sackOpen]);
+
+  // The scene follows the chain.
+  const sceneState = useMemo<SceneState>(() => {
+    if (phase === "welcome") return IDLE;
+    // First run: the fire is lit while the keys are made; before that, an unlit pit.
+    if (phase !== "home") return phase === "risk" ? UNLIT : { ...UNLIT, tier: 1 };
+    if (!view) return UNLIT;
+    const value = campValue(view);
+    const dollars = (v: bigint) => Number(v / 10_000_000n);
+    return {
+      tier: !view.campExists
+        ? 0
+        : value === null || value < 10n * 10_000_000n
+          ? 1
+          : value < 1000n * 10_000_000n
+            ? 2
+            : 3,
+      logs: view.bonds === 0n ? 0 : Math.min(5, 1 + Math.floor(dollars(view.bonds) / 5)),
+      wood: view.fuel === 0n ? 0 : Math.min(5, 1 + Math.floor(dollars(view.fuel) / 5)),
+      sack: view.entry.xlm > 0n || (view.entry.usdc ?? 0n) > 0n,
+      keeper: view.keeper !== null,
+      presents,
+      cracked: view.nextLeaf >= 900,
+    };
+  }, [phase, view, presents]);
+
+  // A rejected rogue keeper: the lanterns flare and the word shows by them for a moment.
+  const onToast = useCallback(
+    (next: Toast) => {
+      say(next);
+      if (next.text.endsWith(t.rejectedShort)) {
+        setRejected(true);
+        setTimeout(() => {
+          setRejected(false);
+        }, 3500);
+      }
+    },
+    [say, t],
+  );
+
   if (IN_APP.test(navigator.userAgent)) {
     const url = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end`;
     return (
-      <main className="screen center">
-        <a className="primary" href={url}>
-          Open in Chrome
+      <main className="inapp">
+        <h1>Bondfire</h1>
+        <a className="wb" href={url}>
+          {t.openInChrome}
         </a>
-        <p>Open in your browser to keep your keys safe.</p>
+        <p>{t.openInBrowser}</p>
       </main>
     );
   }
 
+  const home = phase === "home";
+  const firstRun =
+    phase === "risk" ||
+    phase === "save" ||
+    phase === "open" ||
+    phase === "pin" ||
+    phase === "locked";
+  const sheetOpen = firstRun || (home && sheet !== null);
+  const icons = phase === "welcome" ? LANDING_ICONS : home ? CAMP_ICONS : NO_ICONS;
+  const common =
+    chain && camp && view
+      ? {
+          t,
+          chain,
+          camp,
+          view,
+          onClose: () => {
+            setSheet(null);
+          },
+          onToast,
+          onRefresh: refresh,
+          onBusy: (b: boolean) => {
+            setSheetBusy(b);
+            // Money this device moves is never read as a gift.
+            lastOwnMove.current = Date.now();
+          },
+        }
+      : null;
+
   return (
-    <div className="app">
-      <header className="badge">{IS_TESTNET ? "TEST · play money" : "MAIN"}</header>
-      {phase === "loading" && <main className="screen center" aria-busy="true" />}
-      {phase === "welcome" && (
-        <main className="screen center">
-          <h1>Bondfire</h1>
-          <p className="lead">{t.tagline}</p>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy !== null}
-            onClick={() => {
-              if (IS_TESTNET) void create();
-              else setPhase("risk");
-            }}
-          >
-            {IS_TESTNET ? t.practice : t.light}
-          </button>
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              setLang(lang === "en" ? "tr" : "en");
-            }}
-          >
-            {t.language}
-          </button>
-          <label className="link file">
-            {t.openWithKey}
-            <input
-              type="file"
-              accept="application/json"
-              onChange={(e) => e.target.files?.[0] && void openFile(e.target.files[0], true)}
+    <ToastContext.Provider value={sheetOpen ? toast : null}>
+      <main>
+        <Stage
+          mode={phase === "welcome" || phase === "loading" ? "landing" : "camp"}
+          state={sceneState}
+          icons={icons}
+          sheetOpen={sheetOpen}
+          onScene={(s) => {
+            scene.current = s;
+          }}
+        >
+          {phase !== "welcome" && <NetworkBadge className="top" />}
+          {phase === "welcome" && (
+            <Landing
+              t={t}
+              busy={busy !== null}
+              error={error}
+              onStart={() => {
+                if (IS_TESTNET) void create();
+                else setPhase("risk");
+              }}
+              onOpen={(f) => void openFile(f, true)}
+              onLang={() => {
+                setLang(lang === "en" ? "tr" : "en");
+              }}
             />
-          </label>
-          {error && <p role="alert">{error}</p>}
-        </main>
-      )}
-      {phase === "risk" && (
-        <main className="screen">
-          <h1>{t.realMoney}</h1>
-          <ul className="risk">
-            <li>{t.risk1}</li>
-            <li>{t.risk2}</li>
-            <li>{t.risk3}</li>
-            <li>{t.risk4}</li>
-          </ul>
-          <button type="button" className="primary" onClick={() => void create()}>
-            {t.understand}
-          </button>
-        </main>
-      )}
-      {phase === "save" && (
-        <main className="screen center">
-          <h1>{t.saveKey}</h1>
-          <p>{t.saveKey1}</p>
-          <p>{t.saveKey2}</p>
-          <button type="button" className="primary" onClick={() => void saveFile()}>
-            {t.saveFile}
-          </button>
-        </main>
-      )}
-      {phase === "open" && (
-        <main className="screen center">
-          <h1>{t.openKey}</h1>
-          <p>{t.openKeyHint}</p>
-          <label className="primary file">
-            {t.openKey}
-            <input
-              type="file"
-              accept="application/json"
-              onChange={(e) => e.target.files?.[0] && void openFile(e.target.files[0], false)}
-            />
-          </label>
-          {error && <p role="alert">{error}</p>}
-        </main>
-      )}
-      {(phase === "pin" || phase === "locked") && (
-        <PinScreen
-          title={phase === "pin" ? t.setPin : t.enterPin}
-          hint={t.pinHint}
-          error={error}
-          onPin={(pin) => void (phase === "pin" ? setPin(pin) : tryUnlock(pin))}
-        />
-      )}
-      {phase === "home" && (
-        <main className="home">
-          <h1 className="sr-only">Bondfire</h1>
-          <canvas ref={canvas} className="scene" aria-hidden="true" />
-          <Numbers view={view} t={t} stale={stale} onRetry={() => void refresh()} />
-          <div className="actions">
-            <button
-              type="button"
-              onClick={() => {
-                setSheet("wood");
-              }}
-            >
-              {t.addWood}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSheet("pass");
-              }}
-              disabled={!view?.campExists}
-            >
-              {t.pass}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSheet("takeout");
-              }}
-              disabled={!view}
-            >
-              {t.takeOut}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="menu-button"
-            aria-label={t.menu}
-            onClick={() => {
-              setSheet("menu");
-            }}
-          >
-            ≡
-          </button>
-          <div className="live" role="status" aria-live="polite">
-            {busy ??
-              (toast &&
-                (toast.link ? (
-                  <a href={toast.link} target="_blank" rel="noreferrer">
-                    {toast.text}
-                  </a>
-                ) : (
-                  toast.text
-                )))}
-          </div>
-          {error && (
-            <p className="error" role="alert">
-              {error}{" "}
+          )}
+          {home && (
+            <>
+              <h1 className="sr-only">Bondfire</h1>
+              <Numbers
+                view={view}
+                t={t}
+                stale={stale}
+                nextRun={nextRun}
+                onRetry={() => void refresh()}
+              />
+              <nav className="plank" aria-label={t.menu}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheet("wood");
+                  }}
+                >
+                  {t.addWood}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheet("pass");
+                  }}
+                  disabled={!view?.campExists}
+                >
+                  {t.pass}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheet("takeout");
+                  }}
+                  disabled={!view}
+                >
+                  {t.takeOut}
+                </button>
+              </nav>
               <button
                 type="button"
-                className="link"
+                className="menu-button"
+                aria-label={t.menu}
                 onClick={() => {
-                  setError(null);
+                  setSheet("menu");
                 }}
               >
-                {t.close}
+                <span />
+                <span />
+                <span />
               </button>
-            </p>
+              {sceneState.sack && view && (
+                <>
+                  <button
+                    type="button"
+                    className="sack-hit"
+                    aria-label={t.entryWallet}
+                    aria-expanded={sackOpen}
+                    onClick={() => {
+                      setSackOpen(!sackOpen);
+                    }}
+                  />
+                  {sackOpen && (
+                    <div className="tip sack-tip">
+                      <p>
+                        <strong>{t.entryWallet}</strong> · {t.notPq}
+                      </p>
+                      <p className="amount">
+                        {t.inEntryAmount(usd(view.entry.xlm), usd(view.entry.usdc ?? 0n))}
+                      </p>
+                      <button
+                        type="button"
+                        className="wb"
+                        onClick={() => {
+                          setSackOpen(false);
+                          setSheet("send");
+                        }}
+                      >
+                        {t.sendToExchange}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              {rejected && (
+                <p className="rejected" aria-hidden="true">
+                  {t.rejectedShort}
+                </p>
+              )}
+              {!sheetOpen && !sackOpen && (
+                <ToastLine
+                  toast={toast ?? (busy !== null ? { text: busy } : null)}
+                  className="over"
+                />
+              )}
+              {error && (
+                <p className="error-line" role="alert">
+                  {error}{" "}
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      setError(null);
+                    }}
+                  >
+                    {t.close}
+                  </button>
+                </p>
+              )}
+            </>
           )}
+        </Stage>
+        {phase === "welcome" && <Steps t={t} />}
+        {phase === "risk" && (
+          <Sheet title={t.realMoney}>
+            <Suspense fallback={<span className="bar" role="img" aria-label={t.loading} />}>
+              <RiskList t={t} />
+            </Suspense>
+            <button type="button" className="wb primary" onClick={() => void create()}>
+              {t.understand}
+            </button>
+          </Sheet>
+        )}
+        {phase === "save" && (
+          <Sheet title={t.saveKey}>
+            <p>{t.saveKey1}</p>
+            <p className="strong">{t.saveKey2}</p>
+            <button type="button" className="wb primary" onClick={() => void saveFile()}>
+              {t.saveFile}
+            </button>
+          </Sheet>
+        )}
+        {phase === "open" && (
+          <Sheet title={t.openKey}>
+            <p>{t.openKeyHint}</p>
+            <label className="wb primary file">
+              {t.openKey}
+              <input
+                type="file"
+                accept="application/json"
+                onChange={(e) => e.target.files?.[0] && void openFile(e.target.files[0], false)}
+              />
+            </label>
+            {error && (
+              <p className="warn" role="alert">
+                {error}
+              </p>
+            )}
+          </Sheet>
+        )}
+        {(phase === "pin" || phase === "locked") && (
+          <PinSheet
+            t={t}
+            title={phase === "pin" ? t.setPin : t.enterPin}
+            error={error}
+            onPin={(pin) => void (phase === "pin" ? setPin(pin) : tryUnlock(pin))}
+            onFile={phase === "locked" ? (f) => void openFile(f, true) : null}
+          />
+        )}
+        {home && (
           <Suspense fallback={null}>
-            {sheet === "wood" && chain && camp && view && (
-              <AddWoodSheet
-                t={t}
-                chain={chain}
-                camp={camp}
-                view={view}
-                onClose={() => {
-                  setSheet(null);
-                }}
-                onToast={say}
-                onRefresh={refresh}
-                onBusy={setSheetBusy}
-              />
-            )}
-            {sheet === "pass" && chain && camp && view && (
-              <PassSheet
-                t={t}
-                chain={chain}
-                camp={camp}
-                view={view}
-                scene={scene.current}
-                onClose={() => {
-                  setSheet(null);
-                }}
-                onToast={say}
-                onRefresh={refresh}
-                onBusy={setSheetBusy}
-              />
-            )}
-            {sheet === "takeout" && chain && camp && view && (
+            {sheet === "wood" && common && <AddWoodSheet {...common} />}
+            {sheet === "pass" && common && <PassSheet {...common} scene={scene.current} />}
+            {(sheet === "takeout" || sheet === "send") && common && (
               <TakeOutSheet
-                t={t}
-                chain={chain}
-                camp={camp}
-                view={view}
+                {...common}
                 scene={scene.current}
-                onClose={() => {
-                  setSheet(null);
+                sendOnly={sheet === "send"}
+                onTakeOut={() => {
+                  tookOut.current = true;
                 }}
-                onToast={say}
-                onRefresh={refresh}
-                onBusy={setSheetBusy}
               />
             )}
             {sheet === "menu" && (
               <MenuSheet
                 t={t}
                 view={view}
+                chain={chain}
+                receipts={receipts}
                 onClose={() => {
                   setSheet(null);
                 }}
                 onLang={() => {
                   setLang(lang === "en" ? "tr" : "en");
                 }}
+                onRestore={(f) => void openFile(f, true)}
               />
             )}
           </Suspense>
-        </main>
-      )}
-    </div>
+        )}
+      </main>
+    </ToastContext.Provider>
   );
 }
 
@@ -523,30 +692,39 @@ export function campValue(v: CampView): bigint | null {
   return (v.bonds * v.nav.nav7) / 10_000_000n + v.fuel;
 }
 
-function nextBuy(v: CampView, t: ReturnType<typeof strings>): string {
+/**
+ * The `next buy` line, from values the chain or the service report: the
+ * day the spending window reopens when the week's limit is spent, the
+ * minutes to the service's next keeper run when it says, else no number.
+ */
+function nextBuy(v: CampView, t: T, nextRun: number | null): string {
   if (!v.keeper) return t.noPass;
   if (v.fuel < 10_000_000n) return t.needWood;
   if (v.remaining !== null && v.remaining < 10_000_000n) {
-    return new Date(Date.now() + 7 * 864e5).toLocaleDateString(undefined, { weekday: "short" });
+    return v.reopensAt === null
+      ? t.onNextRun
+      : new Date(v.reopensAt).toLocaleDateString(undefined, { weekday: "short" });
   }
-  const now = Math.floor(Date.now() / 1000);
-  const mins = Math.ceil((KEEPER_PERIOD - (now % KEEPER_PERIOD)) / 60);
-  return `${String(mins)} min`;
+  if (nextRun !== null && nextRun > Date.now()) {
+    return `${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;
+  }
+  return t.onNextRun;
 }
 
 function Numbers(props: {
   view: CampView | null;
-  t: ReturnType<typeof strings>;
+  t: T;
   stale: number | null;
+  nextRun: number | null;
   onRetry: () => void;
 }) {
   const { view, t } = props;
   if (!view) {
     // Loading shows grey bars, never 0.
     return (
-      <div className="numbers" aria-busy="true">
-        <span className="bar wide" />
-        <span className="bar" />
+      <div className="numbers" aria-busy="true" role="img" aria-label={t.loading}>
+        <span className="bar big" />
+        <span className="bar mid" />
         <span className="bar" />
       </div>
     );
@@ -555,21 +733,21 @@ function Numbers(props: {
   return (
     <div className="numbers">
       <a
-        className="big"
+        className={value === null ? "big na" : "big"}
         href={`${EXPLORER}/contract/${view.camp}`}
         target="_blank"
         rel="noreferrer"
       >
         {value === null ? t.navUnavailable : `$${usd(value)}`}
       </a>
-      <span>
+      <span className="mid">
         {usd(view.bonds)} {t.bonds}
       </span>
-      <span>
-        {t.nextBuy} · {nextBuy(view, t)}
+      <span className="small">
+        {t.nextBuy} · {nextBuy(view, t, props.nextRun)}
       </span>
       {props.stale !== null && (
-        <button type="button" className="link" onClick={props.onRetry}>
+        <button type="button" className="link small" onClick={props.onRetry}>
           {t.updated(Math.max(1, Math.round((Date.now() - props.stale) / 60_000)))}
         </button>
       )}
@@ -577,17 +755,106 @@ function Numbers(props: {
   );
 }
 
-function PinScreen(props: {
+function Landing(props: {
+  t: T;
+  busy: boolean;
+  error: string | null;
+  onStart: () => void;
+  onOpen: (file: File) => void;
+  onLang: () => void;
+}) {
+  const { t } = props;
+  return (
+    <>
+      {IS_TESTNET && <NetworkBadge className="top" />}
+      <button type="button" className="lang" onClick={props.onLang}>
+        {t.language}
+      </button>
+      <div className="hero">
+        <h1>Bondfire</h1>
+        <p>{t.tagline}</p>
+      </div>
+      <nav className="plank" aria-label="Bondfire">
+        <button type="button" className="primary" disabled={props.busy} onClick={props.onStart}>
+          {IS_TESTNET ? t.practice : t.light}
+        </button>
+        <label className="file">
+          {t.openWithKey}
+          <input
+            type="file"
+            accept="application/json"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) props.onOpen(f);
+            }}
+          />
+        </label>
+      </nav>
+      {props.error && (
+        <p className="error-line" role="alert">
+          {props.error}
+        </p>
+      )}
+    </>
+  );
+}
+
+const LANTERNS = [
+  "d....d..",
+  "ddd..ddd",
+  "dad..dbd",
+  "dbd..dad",
+  "dad..dbd",
+  "ddd..ddd",
+  ".d....d.",
+  ".d....d.",
+  ".d....d.",
+] as const;
+const LANTERN_MAP = { d: P.wdD, a: P.snH, b: P.ice };
+
+/** The three steps of the landing; the words only restate SPEC 5.2 facts. */
+function Steps(props: { t: T }) {
+  const { t } = props;
+  const steps: [string, string, { rows: readonly string[]; map: Record<string, string> }][] = [
+    [t.step1Title, t.step1, { rows: SACK, map: SACK_MAP }],
+    [t.step2Title, t.step2, { rows: LANTERNS, map: LANTERN_MAP }],
+    [t.step3Title, t.step3, ICONS.sled],
+  ];
+  return (
+    <section className="steps" aria-labelledby="how-title">
+      <h2 id="how-title">{t.howTitle}</h2>
+      <ol>
+        {steps.map(([title, text, ic], i) => (
+          <li key={title}>
+            <span className="num" aria-hidden="true">
+              {String(i + 1)}
+            </span>
+            <PixelIcon rows={ic.rows} map={ic.map} />
+            <div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p className="fine">{t.fine}</p>
+    </section>
+  );
+}
+
+function PinSheet(props: {
+  t: T;
   title: string;
-  hint: string;
   error: string | null;
   onPin: (pin: string) => void;
+  onFile: ((file: File) => void) | null;
 }) {
   const [pin, setPin] = useState("");
+  const { t } = props;
   return (
-    <main className="screen center">
-      <h1>{props.title}</h1>
+    <Sheet title={props.title}>
       <form
+        className="pin-form"
         onSubmit={(e) => {
           e.preventDefault();
           if (isPin(pin)) props.onPin(pin);
@@ -605,12 +872,30 @@ function PinScreen(props: {
             setPin(e.target.value.replace(/\D/g, "").slice(0, 6));
           }}
         />
-        <button type="submit" className="primary" disabled={!isPin(pin)}>
+        <button type="submit" className="wb primary" disabled={!isPin(pin)}>
           OK
         </button>
       </form>
-      <p className="hint">{props.hint}</p>
-      {props.error && <p role="alert">{props.error}</p>}
-    </main>
+      <p className="muted">{t.pinHint}</p>
+      {props.error && (
+        <p className="warn" role="alert">
+          {props.error}
+        </p>
+      )}
+      {props.onFile && (
+        <label className="wb file">
+          {t.openWithKey}
+          <input
+            type="file"
+            accept="application/json"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f && props.onFile) props.onFile(f);
+            }}
+          />
+        </label>
+      )}
+      {props.onFile && <p className="muted">{t.restoreHint}</p>}
+    </Sheet>
   );
 }

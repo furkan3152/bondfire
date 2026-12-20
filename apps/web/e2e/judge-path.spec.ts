@@ -3,7 +3,9 @@
  * transactions: keys, recovery file, PIN, friendbot as the exchange, the
  * camp deploy, the keeper's pass (ML-DSA-65 + LMS), the sweep and, with the
  * practice service, the keeper's buy, the rogue keeper and the take-out to
- * the practice exchange. axe checks every sheet on the way.
+ * the practice exchange. Every owner signature shows the sign sheet: a pass
+ * decoded from the call that is signed, a take-out read from its plan. axe
+ * checks every sheet on the way.
  */
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,10 +71,13 @@ test("judge path on testnet", async ({ page }) => {
   await axe(page, "keeper's pass");
   await pass.getByRole("radio", { name: "$10" }).click();
   await hold(page, pass);
+  const signing = page.getByRole("dialog", { name: "You are signing" });
+  await expect(signing.getByText("Up to $10 a week")).toBeVisible();
+  await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
   await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
   await pass.getByRole("button", { name: "Close" }).click();
   await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
-  await expect(page.getByText(/next buy · \d+ min/)).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByText(/next buy · /)).toBeVisible({ timeout: 120_000 });
 
   // The gift page for this camp: its own page, no keys, wallets labelled honestly.
   const campHref = await page.locator(".numbers .big").getAttribute("href");
@@ -113,8 +118,11 @@ test("judge path on testnet", async ({ page }) => {
     await axe(page, "take out");
     await out.getByRole("textbox", { name: "Memo" }).fill("424242");
     await hold(page, out);
-    await expect(out.locator(".results li")).toHaveCount(3, { timeout: 240_000 });
-    await expect(out.locator(".results li").nth(2)).toContainText("memo 424242");
+    await expect(signing.getByText(/Goes to exchange .*, memo 424242/)).toBeVisible();
+    // Bonds, the sale, fuel (when the camp holds some): the count varies; the send is last.
+    await expect(out.locator(".results li").last()).toContainText("memo 424242", {
+      timeout: 240_000,
+    });
   }
   expect(errors).toEqual([]);
 });

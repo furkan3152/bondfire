@@ -19,6 +19,7 @@ import {
   signatureLeaf,
   u32,
   type CampConfig,
+  type ContractCall,
   type SaleOffer,
   type SaleResult,
   type SorobanResult,
@@ -33,6 +34,34 @@ import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import type { OwnerPublicInfo } from "../worker/protocol.ts";
+
+/** The smallest keeper buy the app counts as possible: 1 USDC. */
+const MIN_BUY = UNIT;
+
+/**
+ * The first ledger at which the spending window has room for `min` again:
+ * entries leave the window `period` ledgers after they were spent. Null if
+ * no entry in the window frees enough.
+ */
+export function reopenLedger(
+  data: {
+    spending_limit: bigint;
+    period_ledgers: number;
+    spending_history: { amount: bigint; ledger_sequence: number }[];
+  },
+  ledger: number,
+  min: bigint,
+): number | null {
+  const live = data.spending_history
+    .filter((e) => e.ledger_sequence > ledger - data.period_ledgers)
+    .sort((a, b) => a.ledger_sequence - b.ledger_sequence);
+  let spent = live.reduce((n, e) => n + e.amount, 0n);
+  for (const e of live) {
+    spent -= e.amount;
+    if (data.spending_limit - spent >= min) return e.ledger_sequence + data.period_ledgers;
+  }
+  return null;
+}
 
 export const campConfig: CampConfig = {
   factory: DEPLOYMENT.contracts.factory,
@@ -101,6 +130,7 @@ export class CampChain {
     let bonds = 0n;
     let keeper: KeeperPass | null = null;
     let remaining: bigint | null = null;
+    let reopensAt: number | null = null;
     let nextLeaf = 0;
     let buys = 0;
     if (campExists) {
@@ -134,6 +164,10 @@ export class CampChain {
           .filter((e) => e.ledger_sequence > ledger - data.period_ledgers)
           .reduce((n, e) => n + e.amount, 0n);
         remaining = data.spending_limit > spent ? data.spending_limit - spent : 0n;
+        if (remaining < MIN_BUY) {
+          const at = reopenLedger(data, ledger, MIN_BUY);
+          if (at !== null) reopensAt = await this.ledgerTime(at, ledger);
+        }
       }
       const stats = (await this.chain.read(DEPLOYMENT.contracts.swapGuard, "stats", [
         addr(camp),
@@ -159,6 +193,7 @@ export class CampChain {
       bonds,
       keeper,
       remaining,
+      reopensAt,
       nextLeaf,
       buys,
       nav,
@@ -166,6 +201,27 @@ export class CampChain {
       held,
       readAt: Date.now(),
     };
+  }
+
+  /**
+   * When `target` closes, in Unix ms: the latest ledger's close time plus
+   * the gap at the pace of the last 1,000 ledgers; null if Horizon fails.
+   */
+  private async ledgerTime(target: number, latest: number): Promise<number | null> {
+    try {
+      // The SDK types a single-ledger call as a page; Horizon returns one ledger record.
+      const closed = async (seq: number) => {
+        const r = (await this.chain.horizon.ledgers().ledger(seq).call()) as unknown as {
+          closed_at: string;
+        };
+        return Date.parse(r.closed_at);
+      };
+      const now = await closed(latest);
+      const pace = (now - (await closed(latest - 1000))) / 1000;
+      return now + (target - latest) * pace;
+    } catch {
+      return null;
+    }
   }
 
   private async exists(contract: string): Promise<boolean> {
@@ -222,15 +278,18 @@ export class CampChain {
     return result;
   }
 
-  /** The keeper's pass for the network's published agent key (decision 13). */
-  async grant(
+  /**
+   * The keeper's pass call for the network's published agent key (decision
+   * 13). The sign sheet decodes this object and the same object is signed.
+   */
+  passCall(
     camp: string,
     weeklyLimit: bigint,
     maxPrice: bigint,
     validUntil: number,
     renew: boolean,
-  ): Promise<SorobanResult> {
-    const call = renew
+  ): ContractCall {
+    return renew
       ? calls.updateKeeper(camp, weeklyLimit, maxPrice, validUntil)
       : calls.grantKeeper(
           camp,
@@ -239,11 +298,25 @@ export class CampChain {
           maxPrice,
           validUntil,
         );
+  }
+
+  revokeCall(camp: string): ContractCall {
+    return calls.revokeKeeper(camp);
+  }
+
+  /** Signs an owner call (both post-quantum keys) and sends it, paid by the entry wallet. */
+  async ownerCall(camp: string, call: ContractCall): Promise<SorobanResult> {
     return (await this.wallet.ownerCall(camp, call)).result;
   }
 
-  async revoke(camp: string): Promise<SorobanResult> {
-    return (await this.wallet.ownerCall(camp, calls.revokeKeeper(camp))).result;
+  /** The keeper's stats on the swap guard: buys, USDC spent and the last buy's ledger. */
+  async guardStats(camp: string): Promise<{ buys: number; usdcIn: bigint; lastBuyLedger: number }> {
+    const s = (await this.chain.read(DEPLOYMENT.contracts.swapGuard, "stats", [addr(camp)])) as {
+      buys: number;
+      usdc_in: bigint;
+      last_buy_ledger: number;
+    };
+    return { buys: s.buys, usdcIn: s.usdc_in, lastBuyLedger: s.last_buy_ledger };
   }
 
   /** The pass's default price ceiling: spot plus 3%, under the vault's spot x 1.05 bound. */

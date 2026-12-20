@@ -10,13 +10,19 @@ export default defineConfig({
   timeout: 15 * 60_000,
   expect: { timeout: 60_000 },
   retries: 0,
+  // One camp at a time: both projects share the testnet pool.
+  workers: 1,
   reporter: [["list"]],
   use: {
     baseURL: practice ?? "http://localhost:4173",
     trace: "off",
     acceptDownloads: true,
   },
-  projects: [{ name: "pixel-7", use: { ...devices["Pixel 7"] } }],
+  // The phone layout and the desktop film still (side-panel sheets).
+  projects: [
+    { name: "pixel-7", use: { ...devices["Pixel 7"] } },
+    { name: "desktop", use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },
+  ],
   ...(practice
     ? {}
     : {

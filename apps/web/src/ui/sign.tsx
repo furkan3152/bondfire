@@ -1,0 +1,205 @@
+/**
+ * The sign sheet (SPEC 5.2): an overlay on every owner signature, built
+ * from the decoded request (chain/decode.ts: a pass from the call that is
+ * signed, a take-out from its plan, and it says so). It shows the two
+ * lanterns (the ML-DSA lattice and the LMS chain) and ticks them as the
+ * post-quantum signatures are made. The fee line is an upper bound: the
+ * sum of the maximum fees of the transactions the entry wallet signs.
+ * An unreadable request is never signed.
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+
+import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/decode.ts";
+import { P } from "../scene/art.ts";
+import type { KeyWorker } from "../worker/client.ts";
+import { PixelIcon, short, usd } from "./common.tsx";
+import type { strings } from "./strings.ts";
+
+type T = ReturnType<typeof strings>;
+
+/** A fee in stroops as XLM with four decimals, in integers. */
+const xlm = (stroops: bigint) => {
+  const s = stroops.toString().padStart(8, "0");
+  return `${s.slice(0, -7)}.${s.slice(-7, -3)}`;
+};
+
+const LATTICE = [".ddd.", "dabad", "dbabd", "dabad", "dbabd", ".ddd."] as const;
+const CHAIN = [".ddd.", "dbabd", "dabad", "dbabd", "dabad", ".ddd."] as const;
+const OFF = { d: P.wdD, a: P.snS, b: P.mtn };
+const ON = { d: P.wdD, a: P.snH, b: P.ice };
+
+function lines(d: Decoded, t: T, ledger: number): string[] {
+  if (d.kind === "revoke") return [t.sendHome, t.keeperStops];
+  if (d.kind === "takeout") {
+    const out: string[] = [];
+    if (d.bonds !== null) out.push(t.leavesCamp(usd(d.bonds)));
+    if (d.sale !== null) out.push(t.soldAtLeast(usd(d.sale)));
+    if (d.fuel !== null) out.push(t.fuelLeaves(usd(d.fuel)));
+    out.push(t.toEntryWallet(short(d.to)));
+    if (d.exchange) out.push(t.goesTo(short(d.exchange.destination), d.exchange.memo));
+    return out;
+  }
+  const until = new Date(Date.now() + (d.validUntil - ledger) * 6000);
+  return [
+    t.keeperMayBuy,
+    t.upTo(String(d.weekly / 10_000_000n)),
+    t.paysAtMost(usd(d.maxPrice)),
+    t.until(
+      until.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+    ),
+    t.cantWithdraw,
+  ];
+}
+
+function SignSheet(props: {
+  t: T;
+  request: SignRequest;
+  signatures: number;
+  ledger: number;
+  worker: KeyWorker;
+  task: () => Promise<void>;
+  onDone: (error: unknown) => void;
+}) {
+  const { t } = props;
+  const ref = useRef<HTMLDialogElement>(null);
+  const [decoded] = useState(() => decodeRequest(props.request));
+  const [signed, setSigned] = useState(0);
+  const [fee, setFee] = useState<bigint | null>(null);
+  const [done, setDone] = useState(false);
+  const started = useRef(false);
+  const finish = useRef(props.onDone);
+  finish.current = props.onDone;
+
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+
+  useEffect(() => {
+    if (decoded === null || started.current) return;
+    started.current = true;
+    const worker = props.worker;
+    worker.observer = (e) => {
+      if (e.kind === "digest") setSigned((n) => n + 1);
+      else {
+        const f = feeOf(e.xdr, e.passphrase);
+        if (f !== null) setFee((prev) => (prev ?? 0n) + f);
+      }
+    };
+    let closer = 0;
+    props.task().then(
+      () => {
+        worker.observer = null;
+        setDone(true);
+        closer = window.setTimeout(() => {
+          finish.current(null);
+        }, 1200);
+      },
+      (error: unknown) => {
+        worker.observer = null;
+        finish.current(error ?? new Error("failed"));
+      },
+    );
+    return () => {
+      clearTimeout(closer);
+    };
+    // The request is signed once, when the sheet opens.
+  }, []);
+
+  const both = done || signed >= props.signatures;
+  return (
+    <dialog
+      ref={ref}
+      className="sheet parch signsheet"
+      aria-label={t.signLines}
+      onCancel={(e) => {
+        e.preventDefault();
+        // A signature in flight cannot be stopped; a refused request just closes.
+        if (decoded === null) finish.current(new Error(t.cantRead));
+      }}
+    >
+      <header className="sheet-head">
+        <h2>{t.signLines}</h2>
+      </header>
+      <div className="sheet-body">
+        {decoded === null ? (
+          <>
+            <p className="warn" role="alert">
+              {t.cantRead}
+            </p>
+            <button
+              type="button"
+              className="wb"
+              onClick={() => {
+                finish.current(new Error(t.cantRead));
+              }}
+            >
+              {t.close}
+            </button>
+          </>
+        ) : (
+          <>
+            <ul className="card lines">
+              {lines(decoded, t, props.ledger).map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+            {decoded.kind === "takeout" && <p className="muted">{t.planLines}</p>}
+            <div className="shields" aria-hidden="true">
+              <span className={both ? "on" : ""}>
+                <PixelIcon rows={LATTICE} map={both ? ON : OFF} />
+                {both && "✓"}
+              </span>
+              <span className={both ? "on" : ""}>
+                <PixelIcon rows={CHAIN} map={both ? ON : OFF} />
+                {both && "✓"}
+              </span>
+            </div>
+            <p className="muted">{fee === null ? t.fee : t.feeXlm(xlm(fee))}</p>
+            <p className="status-line" role="status" aria-live="polite">
+              {both ? t.signedBoth : t.sending}
+            </p>
+          </>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+/**
+ * Wraps an owner signature in the sign sheet: `sign()` resolves when the
+ * task has landed and rejects with its error (or when the request cannot be
+ * read, without signing anything).
+ */
+export function useSigner(t: T, worker: KeyWorker, ledger: number) {
+  const [job, setJob] = useState<{
+    request: SignRequest;
+    signatures: number;
+    task: () => Promise<void>;
+    resolve: () => void;
+    reject: (e: unknown) => void;
+  } | null>(null);
+  const sign = useCallback(
+    (request: SignRequest, signatures: number, task: () => Promise<void>) =>
+      new Promise<void>((resolve, reject) => {
+        setJob({ request, signatures, task, resolve, reject });
+      }),
+    [],
+  );
+  const element: ReactNode = job && (
+    <SignSheet
+      t={t}
+      request={job.request}
+      signatures={job.signatures}
+      ledger={ledger}
+      worker={worker}
+      task={job.task}
+      onDone={(error) => {
+        setJob(null);
+        if (error === null) job.resolve();
+        else job.reject(error);
+      }}
+    />
+  );
+  return { sign, element };
+}

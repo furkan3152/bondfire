@@ -13,8 +13,6 @@ export { UNIT, toDecimal, toUnits } from "@bondfire/core/entry";
  * costs.
  */
 export const FUNDING_MIN = fundingMinimum(NETWORK);
-/** Seconds between keeper runs (every 15 minutes). */
-export const KEEPER_PERIOD = 15 * 60;
 
 export interface KeeperPass {
   weeklyLimit: bigint;
@@ -32,6 +30,8 @@ export interface CampView {
   bonds: bigint;
   keeper: KeeperPass | null;
   remaining: bigint | null;
+  /** When the spending window has room for a 1 USDC buy again (Unix ms), if it has none now. */
+  reopensAt: number | null;
   nextLeaf: number;
   buys: number;
   nav: { nav7: bigint; timestamp: number } | null;
