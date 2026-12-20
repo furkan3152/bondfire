@@ -99,6 +99,25 @@ import {
 } from "./takeout.ts";
 import { maxBig, toDecimal, toUnits } from "./units.ts";
 
+/**
+ * The contract calls a take-out of `plan` signs, in signing order: the
+ * USTRY transfer camp -> entry, then the USDC fuel transfer camp -> entry,
+ * each under its own rule-0 signature. A zero amount has no call. The
+ * entry wallet's take-out submits exactly these calls, so a sign sheet can
+ * decode an entry's invocation against them.
+ */
+export function takeOutCalls(
+  config: Pick<CampConfig, "ustry" | "usdc">,
+  camp: string,
+  entry: string,
+  plan: Pick<TakeOutPlan, "bonds" | "fuel">,
+): { bonds: ContractCall | null; fuel: ContractCall | null } {
+  return {
+    bonds: plan.bonds > 0n ? calls.transfer(config.ustry, camp, entry, plan.bonds) : null,
+    fuel: plan.fuel > 0n ? calls.transfer(config.usdc, camp, entry, plan.fuel) : null,
+  };
+}
+
 /** The network's assets as the entry wallet sees them. */
 export interface EntryWalletConfig {
   network: EntryNetwork;
@@ -677,10 +696,11 @@ export class EntryWallet {
       await this.tokenBalance(cfg.usdc, camp),
     );
     const usdcLine = [this.config.usdc];
+    const signed = takeOutCalls(cfg, camp, entry, plan);
     let bondsOut: string | null = null;
     let fuelOut: string | null = null;
     let sale: SaleResult | null = null;
-    if (plan.bonds > 0n) {
+    if (signed.bonds !== null) {
       const needs = this.config.ustry === null ? usdcLine : this.trustlines;
       const pending: PendingSale | undefined = plan.sell
         ? {
@@ -689,22 +709,14 @@ export class EntryWallet {
             baseline: await this.tokenBalance(cfg.ustry, entry),
           }
         : undefined;
-      const r = await this.ownerCallNow(
-        camp,
-        calls.transfer(cfg.ustry, camp, entry, plan.bonds),
-        needs,
-        () => this.setHold("takeout", pending),
+      const r = await this.ownerCallNow(camp, signed.bonds, needs, () =>
+        this.setHold("takeout", pending),
       );
       bondsOut = r.result.hash;
       if (pending !== undefined) sale = await this.runSale(pending);
     }
-    if (plan.fuel > 0n) {
-      const r = await this.ownerCallNow(
-        camp,
-        calls.transfer(cfg.usdc, camp, entry, plan.fuel),
-        usdcLine,
-        () => this.setHold("takeout"),
-      );
+    if (signed.fuel !== null) {
+      const r = await this.ownerCallNow(camp, signed.fuel, usdcLine, () => this.setHold("takeout"));
       fuelOut = r.result.hash;
     }
     return { bondsOut, fuelOut, sale };

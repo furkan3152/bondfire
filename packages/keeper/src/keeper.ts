@@ -74,6 +74,12 @@ export interface KeeperOptions {
   buysPerRun: number;
   /** Only these camps (for `run-keeper` on one practice camp). */
   only?: string[];
+  /**
+   * Testnet only (`Buy by rule now`): every camp is decided by the fixed
+   * rule with cause `practice_request`, and the model is never asked. The
+   * eligibility, price, budget and contract checks are unchanged.
+   */
+  ruleNow?: boolean;
   alert?: (event: string, detail: Record<string, string | number>) => void;
   /**
    * Runs each camp's turn (a fresh read, the decision and any buy) inside
@@ -98,6 +104,9 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   const { chain, cfg } = o;
   if (hex(sha256(o.agent.publicKey)) !== cfg.agentKeyHash) {
     throw new Error("the agent key is not the published agent key of this network");
+  }
+  if (o.ruleNow === true && cfg.network !== "testnet") {
+    throw new Error("a practice rule request runs on testnet only");
   }
   const alert = o.alert ?? (() => undefined);
   const ledger = await latestLedger(chain);
@@ -231,22 +240,26 @@ async function serveCamp(
     history = null;
   }
   const lastModel = history?.filter((r) => r.record.decider === "model").at(-1)?.record;
-  const r = route({
-    modelConfigured: o.anthropic !== null,
-    cap: state.cap,
-    waiting,
-    modelCallsInWindow:
-      history === null
-        ? null
-        : history.filter((h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD)
-            .length,
-    tokenBudgetLeft: budget.modelCallsLeft > 0,
-    recheckAt:
-      lastModel?.recheck_after_hours != null
-        ? lastModel.ledger + (lastModel.recheck_after_hours * 3600) / LEDGER_SECONDS
-        : null,
-    now: ledger,
-  });
+  const r: ReturnType<typeof route> =
+    o.ruleNow === true
+      ? { path: "rule", cause: "practice_request" }
+      : route({
+          modelConfigured: o.anthropic !== null,
+          cap: state.cap,
+          waiting,
+          modelCallsInWindow:
+            history === null
+              ? null
+              : history.filter(
+                  (h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD,
+                ).length,
+          tokenBudgetLeft: budget.modelCallsLeft > 0,
+          recheckAt:
+            lastModel?.recheck_after_hours != null
+              ? lastModel.ledger + (lastModel.recheck_after_hours * 3600) / LEDGER_SECONDS
+              : null,
+          now: ledger,
+        });
   if (r.path === "skip") return { camp, result: "skipped", reason: r.reason };
 
   const reference = (budget.reference ??= await o.reference());

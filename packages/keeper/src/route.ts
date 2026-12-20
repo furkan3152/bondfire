@@ -12,7 +12,9 @@ export type RuleCause =
   | "model_timeout"
   | "model_invalid"
   | "log_unreachable"
-  | "budget";
+  | "budget"
+  /** Testnet only: the practice route `Buy by rule now` asked for the rule at once. */
+  | "practice_request";
 
 export interface RouteInput {
   modelConfigured: boolean;
@@ -47,14 +49,17 @@ export function route(r: RouteInput): Route {
 export type RuleDecision = { action: "buy"; amount: bigint } | { action: "skip"; reason: "grace" };
 
 /**
- * The fixed rule. Without a model, for small amounts and at the deadline it
- * buys the whole cap at once. When it stands in for a model that failed or
+ * The fixed rule. Without a model, for small amounts, at the deadline and
+ * on a testnet practice request it buys the whole cap at once. When it stands in for a model that failed or
  * could not be asked, it waits out `GRACE` first so the model can decide on
  * a later run.
  */
 export function ruleDecision(cause: RuleCause, cap: bigint, waiting: number): RuleDecision {
   const immediate =
-    cause === "no_model_configured" || cause === "small_amount" || cause === "deadline";
+    cause === "no_model_configured" ||
+    cause === "small_amount" ||
+    cause === "deadline" ||
+    cause === "practice_request";
   if (!immediate && waiting < GRACE) return { action: "skip", reason: "grace" };
   return { action: "buy", amount: cap };
 }

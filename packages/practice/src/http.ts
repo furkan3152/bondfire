@@ -8,6 +8,16 @@ import Fastify, { type FastifyInstance } from "fastify";
 export const API_LIMIT = 10;
 
 /**
+ * Proxy hops in front of the service whose `X-Forwarded-For` entries are
+ * trusted, counted from the right. Render's proxy appends the address it
+ * saw to any header the client sent, so the leftmost entry is the client's
+ * own claim and must not choose the bucket; one hop takes the entry Render
+ * appended. The real hop count on Render was not measured: set
+ * TRUST_PROXY_HOPS if `req.ip` turns out to be a proxy address there.
+ */
+export const PROXY_HOPS = 1;
+
+/**
  * The app loads its own scripts, styles, fonts and key worker only; the
  * wallet kit and the RPC need HTTPS connections and wallet frames.
  */
@@ -26,11 +36,14 @@ export const CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-export function createApp(opts: { logger?: boolean } = {}): FastifyInstance {
+export function createApp(opts: { logger?: boolean; proxyHops?: number } = {}): FastifyInstance {
   const app = Fastify({
     // Render's proxy forwards the client address in X-Forwarded-For; without
-    // this every visitor shares the proxy's address and one bucket.
-    trustProxy: true,
+    // this every visitor shares the proxy's address and one bucket. Only the
+    // trusted hops count (see PROXY_HOPS). A function, because this Fastify
+    // version treats a numeric `trustProxy` as trusting nothing. Hop 0 is
+    // the socket peer (Render's proxy; the service is not reachable directly).
+    trustProxy: (_addr: string, hop: number) => hop < (opts.proxyHops ?? PROXY_HOPS),
     logger:
       opts.logger === false ? false : { level: "info", redact: ["req.headers.authorization"] },
   });

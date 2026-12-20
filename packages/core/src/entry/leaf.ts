@@ -13,7 +13,10 @@
  *   expiration ledger before the next leaf is used.
  * - Last resort, inside the band only: after two consecutive signatures that
  *   never landed and whose entries expired, the newest leaf may be reused
- *   after a warning (ML-DSA is still required).
+ *   after a warning (ML-DSA is still required). A signature whose
+ *   transaction reached the ledger and failed is public, so it is not one
+ *   that "never landed" for this rule: its leaf is never reused
+ *   (`publishedLeaf`).
  */
 
 /** Leaves of the owner LMS key (H = 10). */
@@ -74,12 +77,15 @@ export interface LeafChoice {
  * @param mark the on-chain `lms_next_leaf`, read immediately before
  * @param random restore-gap source (see {@link restoreLeaf})
  * @param expiredUnlanded consecutive signatures that never landed and expired
+ * @param publishedLeaf the newest leaf whose signature is on the ledger in a
+ *   failed transaction ({@link PendingEntry.published}); never reused
  */
 export function chooseOwnerLeaf(
   local: number | null,
   mark: number,
   random: () => number,
   expiredUnlanded = 0,
+  publishedLeaf: number | null = null,
 ): LeafChoice {
   if (!Number.isInteger(mark) || mark < 0) throw new LeafError("stale", mark, mark);
   const bound = Math.min(leafJumpBound(mark), LMS_LEAVES - 1);
@@ -92,7 +98,8 @@ export function chooseOwnerLeaf(
     mark >= LMS_BAND_START &&
     expiredUnlanded >= 2 &&
     local >= mark &&
-    local <= bound
+    local <= bound &&
+    local !== publishedLeaf
   ) {
     return { leaf: local, reuse: true };
   }
@@ -108,6 +115,11 @@ export interface PendingEntry {
   auth: string[];
   /** The call they authorize. */
   call: { contract: string; method: string; args: string[] };
+  /**
+   * True once a transaction carrying these entries reached the ledger and
+   * failed: the LMS signature is then public, and the leaf is never reused.
+   */
+  published?: boolean;
 }
 
 export type PendingAction = "landed" | "resubmit" | "expired";

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -68,5 +69,44 @@ describe("LMS H10/W4", () => {
     expect(() => LmsKey.fromSeed(new Uint8Array(15), TC2_SEED)).toThrow();
     expect(verify(new Uint8Array(55), new Uint8Array(), hex(vector.signature))).toBe(false);
     expect(verify(hex(vector.public_key), new Uint8Array(), new Uint8Array(2507))).toBe(false);
+  });
+});
+
+describe("ts-signer vectors the LMS verifier contract accepts", () => {
+  // contracts/core/verifier-lms/test-vectors/ts-signer.json is what the
+  // contract test `lms_accepts_ts_signer_vectors` verifies. It must be what
+  // this signer produces today, from the generator's fixed inputs
+  // (test-vectors/generate-ts-signer-vectors.ts), byte for byte.
+  const file = JSON.parse(
+    readFileSync(
+      new URL("../../../contracts/core/verifier-lms/test-vectors/ts-signer.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Record<string, string | number>;
+  const label = (s: string) => Uint8Array.from(createHash("sha256").update(s).digest());
+
+  it("ts-signer.json equals the output of packages/core/src/lms.ts", () => {
+    const key = LmsKey.fromSeed(
+      label("bondfire/test-vector/lms/I").slice(0, 16),
+      label("bondfire/test-vector/lms/SEED"),
+    );
+    const vectors: [number, Uint8Array][] = [0, 1, 2, 511, 991, 992, 1023].map((q) => [
+      q,
+      label(`bondfire/test-vector/lms/message/${String(q)}`),
+    ]);
+    vectors.push([3, new Uint8Array(0)]);
+    const expected: Record<string, string | number> = {
+      generator: "packages/core/src/lms.ts LmsKey, LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4",
+      public_key: toHex(key.publicKey()),
+      count: vectors.length,
+    };
+    vectors.forEach(([q, message], i) => {
+      expected[`q_${String(i)}`] = q;
+      expected[`message_${String(i)}`] = toHex(message);
+      expected[`signature_${String(i)}`] = toHex(
+        key.sign(q, message, label(`bondfire/test-vector/lms/c/${String(i)}`)),
+      );
+    });
+    expect(file).toEqual(expected);
   });
 });

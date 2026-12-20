@@ -1,5 +1,8 @@
+import { xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
+import { isFootprintMiss } from "../../src/chain.ts";
+import { TransactionFailedError } from "../../src/entry/failure.ts";
 import {
   LMS_BAND_START,
   LMS_LEAVES,
@@ -124,7 +127,10 @@ class TestStore implements EntryStore {
   }
   savePending(s: PendingState) {
     this.pending = s;
-    this.log.push(`pending ${s.entry === null ? "-" : String(s.entry.leaf)}`);
+    // `*`: the entry's signature is on the ledger in a failed transaction.
+    this.log.push(
+      `pending ${s.entry === null ? "-" : `${String(s.entry.leaf)}${s.entry.published === true ? "*" : ""}`}`,
+    );
     return Promise.resolve();
   }
   loadHold() {
@@ -315,6 +321,7 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     expect(store2.pending).toEqual({
       entry: { leaf: 4, expiration: 2036, auth: ["auth@4"], call: CALL },
       expiredUnlanded: 2,
+      publishedLeaf: null,
     });
   });
 
@@ -363,5 +370,215 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     });
     expect(log.indexOf("hold")).toBeGreaterThan(log.indexOf("sign 1"));
     expect(log.indexOf("hold")).toBeLessThan(log.indexOf("submit grant_keeper auth@1"));
+  });
+});
+
+/**
+ * The `error` diagnostic event of testnet transaction
+ * a78b1b670885040e0f19d98630d33309ca26ce59a92dd748e51caca4a8ffebfb, as RPC
+ * returned it: the pool's `get_reserves` touched a contract instance outside
+ * the footprint the simulation had given (`Error(Storage, ExceededLimit)`).
+ */
+const FOOTPRINT_EVENT =
+  "AAAAAAAAAAAAAAABonfWrhzMd+GuQmJN8MzSN7nOSxa+JZbUzWti8+PI1EcAAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAMAAAAFAAAAEAAAAAEAAAACAAAADgAAADt0cnlpbmcgdG8gYWNjZXNzIGNvbnRyYWN0IGluc3RhbmNlIG91dHNpZGUgb2YgdGhlIGZvb3RwcmludAAAAAASAAAAAVBFzV7Acpp2j9WtAlBYUt9PAo3Ogw5axSIJukhIOy8B";
+
+/** The real event with `from` replaced by `to` (same length) in its bytes. */
+function alteredEvent(from: string, to: string): xdr.DiagnosticEvent {
+  const raw = Buffer.from(FOOTPRINT_EVENT, "base64");
+  const at = raw.indexOf(Buffer.from(from, "hex"));
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(raw.lastIndexOf(Buffer.from(from, "hex"))).toBe(at);
+  Buffer.from(to, "hex").copy(raw, at);
+  return xdr.DiagnosticEvent.fromXdr(raw);
+}
+const footprintEvent = () => xdr.DiagnosticEvent.fromXdr(FOOTPRINT_EVENT, "base64");
+const hexOf = (s: string) => Buffer.from(s).toString("hex");
+const HASH = "a78b1b670885040e0f19d98630d33309ca26ce59a92dd748e51caca4a8ffebfb";
+
+describe("stale footprint: one resubmission with the same signed entries", () => {
+  it("recognises the testnet footprint miss and nothing else", () => {
+    expect(isFootprintMiss([footprintEvent()])).toBe(true);
+    expect(
+      new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()])).footprintMiss,
+    ).toBe(true);
+    expect(new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()])).message).toBe(
+      `transaction ${HASH} ended FAILED`,
+    );
+    // Error(Storage, ExceededLimit) with another message (a size limit, say).
+    expect(isFootprintMiss([alteredEvent(hexOf("footprint"), hexOf("footsteps"))])).toBe(false);
+    // The same message with another error code: Error(Storage, InvalidInput).
+    expect(isFootprintMiss([alteredEvent("0000000300000005", "0000000300000002")])).toBe(false);
+    expect(isFootprintMiss([])).toBe(false);
+    expect(new TransactionFailedError(HASH).footprintMiss).toBe(false);
+  });
+
+  it("signs once, then submits the same entries again after a footprint miss", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    let submits = 0;
+    const { p } = ports(log, {
+      submit: (c, auth) => {
+        log.push(`submit ${c.method} ${auth.join(",")}`);
+        submits++;
+        if (submits === 1)
+          return Promise.reject(
+            new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()])),
+          );
+        return Promise.resolve(`hash ${c.method}`);
+      },
+    });
+    const out = await runOwnerCall(p, store, CALL);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: false, leaf: 1 });
+    expect(log).toEqual([
+      "record grant_keeper",
+      "preflight",
+      "mark",
+      "persist 1",
+      "sign 1",
+      "pending 1",
+      "submit grant_keeper auth@1",
+      "pending 1*",
+      "submit grant_keeper auth@1",
+      "pending -",
+    ]);
+  });
+
+  it("retries once only, and never after any other failure", async () => {
+    const run = async (errors: Error[]) => {
+      const log: string[] = [];
+      const store = new TestStore(log);
+      const { p } = ports(log, {
+        submit: (c, auth) => {
+          log.push(`submit ${auth.join(",")}`);
+          return Promise.reject(errors.shift() ?? new Error("unexpected"));
+        },
+      });
+      const failure = await runOwnerCall(p, store, CALL).catch((e: unknown) => e);
+      return { failure, log, store };
+    };
+    const miss = () => new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()]));
+
+    const twice = await run([miss(), miss()]);
+    expect(twice.failure).toBeInstanceOf(TransactionFailedError);
+    expect(twice.log.filter((l) => l.startsWith("submit"))).toEqual([
+      "submit auth@1",
+      "submit auth@1",
+    ]);
+    expect(twice.log.filter((l) => l.startsWith("sign"))).toEqual(["sign 1"]);
+    // The signed entry stays pending: the next call resubmits it before any new leaf.
+    expect(twice.store.pending.entry?.leaf).toBe(1);
+
+    for (const other of [
+      new TransactionFailedError(
+        HASH,
+        isFootprintMiss([alteredEvent("0000000300000005", "0000000300000002")]),
+      ),
+      new TransactionFailedError(HASH),
+      new Error(`send failed (ERROR) for ${HASH}`),
+      new Error(`transaction ${HASH} ended NOT_FOUND`),
+    ]) {
+      const once = await run([other]);
+      expect(once.failure).toBe(other);
+      expect(once.log.filter((l) => l.startsWith("submit"))).toEqual(["submit auth@1"]);
+    }
+  });
+
+  it("a pending entry resubmitted after a miss is retried once with its own entries", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    let submits = 0;
+    const { p } = ports(log, {
+      markValue: 3,
+      submit: (c, auth) => {
+        log.push(`submit ${c.method} ${auth.join(",")}`);
+        submits++;
+        if (submits === 1)
+          return Promise.reject(
+            new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()])),
+          );
+        return Promise.resolve(`hash ${c.method}`);
+      },
+    });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: CALL },
+      expiredUnlanded: 0,
+    };
+    const out = await runOwnerCall(p, store, CALL);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: true, leaf: 3 });
+    expect(log).toEqual([
+      "mark",
+      "submit grant_keeper old@3",
+      "pending 3*",
+      "submit grant_keeper old@3",
+      "pending -",
+    ]);
+  });
+});
+
+describe("a signature published by a failed transaction is never reused", () => {
+  it("chooseOwnerLeaf refuses the band's reuse of a published leaf", () => {
+    expect(chooseOwnerLeaf(1000, 999, fixed(0), 2)).toEqual({ leaf: 1000, reuse: true });
+    expect(() => chooseOwnerLeaf(1000, 999, fixed(0), 2, 1000)).toThrow(LeafError);
+    // An older published leaf does not block the reuse of a newer, unpublished one.
+    expect(chooseOwnerLeaf(1000, 999, fixed(0), 2, 999)).toEqual({ leaf: 1000, reuse: true });
+  });
+
+  it("marks the pending entry on any failed transaction, and on nothing else", async () => {
+    const run = async (error: Error) => {
+      const log: string[] = [];
+      const store = new TestStore(log);
+      const { p } = ports(log, { submit: () => Promise.reject(error) });
+      await runOwnerCall(p, store, CALL).catch(() => undefined);
+      return store.pending.entry?.published === true;
+    };
+    expect(await run(new TransactionFailedError(HASH))).toBe(true);
+    expect(await run(new TransactionFailedError(HASH, true))).toBe(true);
+    expect(await run(new Error(`send failed (ERROR) for ${HASH}`))).toBe(false);
+    expect(await run(new Error(`transaction ${HASH} ended NOT_FOUND`))).toBe(false);
+  });
+
+  it("in the band, a published entry that expires is not reused after two expiries", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    // Leaf 1000 was signed at mark 999, sent, and failed on the ledger.
+    store.local = 1000;
+    store.pending = {
+      entry: { leaf: 1000, expiration: 1030, auth: ["old@1000"], call: CALL },
+      expiredUnlanded: 1,
+    };
+    const { p } = ports(log, {
+      markValue: 999,
+      ledger: 1000,
+      confirmReuse: () => Promise.resolve(true),
+      submit: () => Promise.reject(new TransactionFailedError(HASH)),
+    });
+    await expect(runOwnerCall(p, store, CALL)).rejects.toBeInstanceOf(PendingEntryError);
+    expect(store.pending.entry?.published).toBe(true);
+
+    // It expires unlanded: the count reaches 2, but its leaf is published.
+    const { p: later } = ports(log, {
+      markValue: 999,
+      ledger: 2000,
+      confirmReuse: () => Promise.resolve(true),
+    });
+    await expect(runOwnerCall(later, store, CALL)).rejects.toBeInstanceOf(LeafError);
+    expect(store.pending).toEqual({ entry: null, expiredUnlanded: 2, publishedLeaf: 1000 });
+    expect(log.filter((l) => l.startsWith("sign"))).toEqual([]);
+
+    // The same history without the failed transaction allows the reuse (SPEC 3.8).
+    const log2: string[] = [];
+    const store2 = new TestStore(log2);
+    store2.local = 1000;
+    store2.pending = {
+      entry: { leaf: 1000, expiration: 1030, auth: ["old@1000"], call: CALL },
+      expiredUnlanded: 1,
+    };
+    const { p: unpublished } = ports(log2, {
+      markValue: 999,
+      ledger: 2000,
+      confirmReuse: () => Promise.resolve(true),
+    });
+    expect((await runOwnerCall(unpublished, store2, CALL)).leaf).toBe(1000);
   });
 });

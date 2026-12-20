@@ -10,6 +10,12 @@ export interface PendingState {
   entry: PendingEntry | null;
   /** Consecutive owner signatures that never landed and expired. */
   expiredUnlanded: number;
+  /**
+   * The leaf of the newest expired entry whose signature reached the ledger
+   * in a failed transaction; the band's last-resort reuse refuses it.
+   * Absent in states saved before this field existed.
+   */
+  publishedLeaf?: number | null;
 }
 
 export interface EntryStore {

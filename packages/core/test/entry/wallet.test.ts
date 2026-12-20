@@ -3,19 +3,42 @@
  * in-memory ledger that stands in for Soroban RPC and Horizon. Only the
  * calls these flows make are modelled; anything else throws.
  */
-import { Account, Keypair, StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Keypair,
+  SorobanDataBuilder,
+  StrKey,
+  scValToNative,
+  xdr,
+  type Operation,
+  type Transaction,
+} from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
-import { calls, type CampConfig } from "../../src/camp.ts";
-import type { Chain, SorobanResult, TxSigner } from "../../src/chain.ts";
+import { signVaultEntry } from "../../src/auth.ts";
+import {
+  calls,
+  submitCampCall,
+  submitCampCallWith,
+  type CampConfig,
+  type ContractCall,
+} from "../../src/camp.ts";
+import { isFootprintMiss, type Chain, type SorobanResult, type TxSigner } from "../../src/chain.ts";
 import {
   MemoryEntryStore,
   NAV_MAX_AGE,
   UNIT,
+  TransactionFailedError,
   type ExitHold,
   type NavReading,
 } from "../../src/entry/index.ts";
-import { EntryWallet, type EntryOwner } from "../../src/entry/wallet.ts";
+import {
+  EntryWallet,
+  takeOutCalls,
+  type DigestSigner,
+  type EntryOwner,
+} from "../../src/entry/wallet.ts";
 
 const contract = () => StrKey.encodeContract(Keypair.random().rawPublicKey());
 const CFG: CampConfig = {
@@ -110,8 +133,140 @@ class FakeChain {
     };
   }
 
+  // Owner calls (Soroban). The fee payer's sequence number, the auth nonces
+  // the host has seen used, and the version of the pool state a camp call
+  // reads: a simulation's footprint names the version it read, and a
+  // transaction whose footprint names another version fails the way the
+  // host fails it (testnet tx a78b1b67...febfb), spending its fee and
+  // sequence number and nothing else.
+  seq = 10n;
+  poolVersion = 0;
+  private nextNonce = 1n;
+  readonly usedNonces = new Set<string>();
+  simulations = 0;
+  /** Every owner transaction sent, landed or failed. */
+  readonly ownerSent: { hash: string; auth: string[]; call: ContractCall; landed: boolean }[] = [];
+  /** Runs as each owner transaction reaches the ledger, before it is applied. */
+  beforeApply: () => void = () => undefined;
+
+  private footprintKey(version: number): xdr.LedgerKey {
+    return xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: Buffer.alloc(32, version) }),
+    );
+  }
+
+  private invocation(tx: Transaction) {
+    const op = tx.operations[0] as Operation.InvokeHostFunction;
+    if (op.func.type !== "hostFunctionTypeInvokeContract") throw new Error("not a contract call");
+    return { op, fn: op.func.invokeContract };
+  }
+
+  private simulate(tx: Transaction) {
+    this.simulations++;
+    const { op, fn } = this.invocation(tx);
+    const base = { _parsed: true as const, id: "1", latestLedger: this.ledger, events: [] };
+    if (op.auth !== undefined && op.auth.length > 0) {
+      // Enforce mode: the signed entry must be signed, unexpired and unused.
+      for (const entry of op.auth) {
+        const refusal = this.authRefusal(entry);
+        if (refusal !== null) return { ...base, error: refusal };
+      }
+    }
+    const recorded =
+      op.auth !== undefined && op.auth.length > 0
+        ? op.auth
+        : [
+            new xdr.SorobanAuthorizationEntry({
+              credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+                new xdr.SorobanAddressCredentials({
+                  address: Address.fromString(CAMP).toScAddress(),
+                  nonce: xdr.Int64.fromString((this.nextNonce++).toString()),
+                  signatureExpirationLedger: 0,
+                  signature: xdr.ScVal.scvVoid(),
+                }),
+              ),
+              rootInvocation: new xdr.SorobanAuthorizedInvocation({
+                function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(fn),
+                subInvocations: [],
+              }),
+            }),
+          ];
+    return {
+      ...base,
+      minResourceFee: "1000",
+      transactionData: new SorobanDataBuilder()
+        .setReadOnly([this.footprintKey(this.poolVersion)])
+        .setResourceFee(1000),
+      result: { auth: recorded, retval: xdr.ScVal.scvVoid() },
+    };
+  }
+
+  private authRefusal(entry: xdr.SorobanAuthorizationEntry): string | null {
+    const wire = entry.toXdrObject() as {
+      credentials: {
+        address?: { nonce: bigint; signatureExpirationLedger: number; signature: { type: number } };
+      };
+    };
+    const c = wire.credentials.address;
+    if (c === undefined) return "not an address entry";
+    if (c.signature.type === 1) return "unsigned entry"; // scvVoid
+    if (c.signatureExpirationLedger < this.ledger) return "signature expired";
+    if (this.usedNonces.has(String(c.nonce))) return "nonce already used";
+    return null;
+  }
+
+  /** `Chain.send` for owner calls: applies the transaction or fails it as the host would. */
+  send(tx: Transaction): Promise<SorobanResult> {
+    const { op, fn } = this.invocation(tx);
+    const hash = Buffer.from(tx.hash()).toString("hex");
+    const call: ContractCall = {
+      contract: Address.fromScAddress(fn.contractAddress).toString(),
+      method: String(fn.functionName),
+      args: fn.args,
+    };
+    const auth = (op.auth ?? []).map((e) => e.toXdr("base64"));
+    this.seq++;
+    this.beforeApply();
+    const env = tx.toEnvelope() as unknown as {
+      v1: {
+        tx: { ext: { sorobanData: { resources: { footprint: { readOnly: xdr.LedgerKey[] } } } } };
+      };
+    };
+    const footprint = env.v1.tx.ext.sorobanData.resources.footprint.readOnly.map((k) =>
+      k.toXdr("base64"),
+    );
+    const sent = { hash, auth, call, landed: false };
+    this.ownerSent.push(sent);
+    if (!footprint.includes(this.footprintKey(this.poolVersion).toXdr("base64"))) {
+      return Promise.reject(
+        new TransactionFailedError(hash, isFootprintMiss([footprintMissEvent()])),
+      );
+    }
+    for (const entry of op.auth ?? []) {
+      if (this.authRefusal(entry) !== null) return Promise.reject(new TransactionFailedError(hash));
+    }
+    for (const entry of op.auth ?? []) {
+      const wire = entry.toXdrObject() as { credentials: { address: { nonce: bigint } } };
+      this.usedNonces.add(String(wire.credentials.address.nonce));
+    }
+    if (call.method === "transfer") {
+      const [from, to, amount] = call.args.map((x) => scValToNative(x) as unknown) as [
+        string,
+        string,
+        bigint,
+      ];
+      this.set(call.contract, from, this.balance(call.contract, from) - amount);
+      this.set(call.contract, to, this.balance(call.contract, to) + amount);
+    }
+    this.mark++; // the camp's LMS mark moves past the leaf that signed
+    sent.landed = true;
+    return Promise.resolve({ hash, ledger: this.ledger, returnValue: null });
+  }
+
   readonly rpc = {
     getLatestLedger: () => Promise.resolve({ sequence: this.ledger }),
+    getAccount: (id: string) => Promise.resolve(new Account(id, this.seq.toString())),
+    simulateTransaction: (tx: Transaction) => Promise.resolve(this.simulate(tx)),
   };
 
   private account(id: string) {
@@ -186,9 +341,32 @@ const signer: TxSigner = {
   signTransaction: (tx) => Promise.resolve(tx),
 };
 
+/** The footprint-miss `error` event of testnet tx a78b1b67...febfb (RPC bytes). */
+const footprintMissEvent = () =>
+  xdr.DiagnosticEvent.fromXdr(
+    "AAAAAAAAAAAAAAABonfWrhzMd+GuQmJN8MzSN7nOSxa+JZbUzWti8+PI1EcAAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAMAAAAFAAAAEAAAAAEAAAACAAAADgAAADt0cnlpbmcgdG8gYWNjZXNzIGNvbnRyYWN0IGluc3RhbmNlIG91dHNpZGUgb2YgdGhlIGZvb3RwcmludAAAAAASAAAAAVBFzV7Acpp2j9WtAlBYUt9PAo3Ogw5axSIJukhIOy8B",
+    "base64",
+  );
+
+/** A key-worker double: records each request; the LMS bytes carry the leaf as real ones do. */
+function recordingKeyWorker() {
+  const requests: { digest: string; leaf: number }[] = [];
+  const sign: DigestSigner = (digest, leaf) => {
+    requests.push({ digest: Buffer.from(digest).toString("hex"), leaf });
+    const lms = new Uint8Array(64);
+    new DataView(lms.buffer).setUint32(0, leaf);
+    return Promise.resolve({ mldsa: new Uint8Array(32), lms });
+  };
+  return { requests, sign };
+}
+
 function wallet(
   chain: FakeChain,
-  opts: { network?: "testnet" | "mainnet"; nav?: () => Promise<NavReading> } = {},
+  opts: {
+    network?: "testnet" | "mainnet";
+    nav?: () => Promise<NavReading>;
+    signDigest?: DigestSigner;
+  } = {},
 ) {
   const store = new MemoryEntryStore();
   const network = opts.network ?? "testnet";
@@ -203,7 +381,7 @@ function wallet(
     },
     signer,
     owner,
-    () => Promise.reject(new Error("no owner signature in these tests")),
+    opts.signDigest ?? (() => Promise.reject(new Error("no owner signature in these tests"))),
     store,
   );
   return { w, store };
@@ -483,5 +661,200 @@ describe("Send to exchange and the hold (defect: cleared the hold with USDC left
     await store.saveHold({ since: 1, reason: "exit" });
     await send(w, false);
     expect(await store.loadHold()).not.toBeNull();
+  });
+});
+
+describe("owner call after a stale footprint (testnet tx a78b1b67...febfb)", () => {
+  const sentAuth = (c: FakeChain) => c.ownerSent.map((t) => t.auth);
+
+  it("resubmits the same signed entry once; one leaf signs one digest", async () => {
+    const chain = new FakeChain();
+    const worker = recordingKeyWorker();
+    const { w, store } = wallet(chain, { signDigest: worker.sign });
+    // The pool's state changes between the enforce simulation and the ledger, once.
+    let changes = 1;
+    chain.beforeApply = () => {
+      if (changes-- > 0) chain.poolVersion++;
+    };
+    const out = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
+    expect(out.resubmitted).toBe(false);
+    expect(worker.requests).toEqual([{ digest: expect.any(String) as string, leaf: out.leaf }]);
+    expect(chain.ownerSent.map((t) => t.landed)).toEqual([false, true]);
+    const [first, second] = sentAuth(chain);
+    expect(second).toEqual(first);
+    expect(chain.ownerSent[0]?.hash).not.toBe(chain.ownerSent[1]?.hash);
+    // Recording, enforce, and the enforce simulation of the retry.
+    expect(chain.simulations).toBe(3);
+    expect(chain.mark).toBe(6);
+    expect(chain.usedNonces.size).toBe(1);
+    expect((await store.loadPending()).entry).toBeNull();
+  });
+
+  it("stops after the second miss and keeps the signed entry pending, unchanged", async () => {
+    const chain = new FakeChain();
+    const worker = recordingKeyWorker();
+    const { w, store } = wallet(chain, { signDigest: worker.sign });
+    chain.beforeApply = () => {
+      chain.poolVersion++;
+    };
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toBeInstanceOf(
+      TransactionFailedError,
+    );
+    expect(worker.requests).toHaveLength(1);
+    expect(chain.ownerSent).toHaveLength(2);
+    expect(chain.mark).toBe(5);
+    const pending = (await store.loadPending()).entry;
+    expect(pending?.auth).toEqual(sentAuth(chain)[0]);
+
+    // The next owner call resubmits that entry before any new leaf.
+    chain.beforeApply = () => undefined;
+    const again = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
+    expect(again.resubmitted).toBe(true);
+    expect(worker.requests).toHaveLength(1);
+    expect(sentAuth(chain)[2]).toEqual(sentAuth(chain)[0]);
+  });
+
+  it("a failure that is not a footprint miss is not retried", async () => {
+    const chain = new FakeChain();
+    const worker = recordingKeyWorker();
+    const { w } = wallet(chain, { signDigest: worker.sign });
+    // The nonce is used before the transaction reaches the ledger: an auth failure.
+    chain.beforeApply = () => {
+      for (const n of ["1", "2", "3"]) chain.usedNonces.add(n);
+    };
+    const failure = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(TransactionFailedError);
+    expect((failure as TransactionFailedError).footprintMiss).toBe(false);
+    expect(chain.ownerSent).toHaveLength(1);
+    expect(worker.requests).toHaveLength(1);
+  });
+});
+
+describe("script owner calls (submitCampCall) after a stale footprint", () => {
+  /** An owner entry signer that counts its signatures (test double for `ownerSigner`). */
+  const countingSigner = () => {
+    const signer = {
+      signs: 0,
+      sign: (entry: xdr.SorobanAuthorizationEntry, latest: number) => {
+        signer.signs++;
+        return signVaultEntry(entry, {
+          networkPassphrase: chain0.network.passphrase,
+          expirationLedger: latest + 36,
+          ruleIds: [0],
+          sign: (digest) => [
+            { verifier: CFG.mldsaVerifier, keyData: new Uint8Array(32), sigData: digest },
+          ],
+        });
+      },
+    };
+    return signer;
+  };
+  const feePayer = Keypair.random();
+  const chain0 = new FakeChain();
+
+  it("signs once and sends the same signed entry again after one miss", async () => {
+    const chain = new FakeChain();
+    const owner = countingSigner();
+    let changes = 1;
+    chain.beforeApply = () => {
+      if (changes-- > 0) chain.poolVersion++;
+    };
+    const call = calls.revokeKeeper(CAMP);
+    const out = await submitCampCall(chain as unknown as Chain, feePayer, call, CAMP, owner.sign);
+    expect(owner.signs).toBe(1);
+    expect(chain.ownerSent.map((t) => t.landed)).toEqual([false, true]);
+    expect(chain.ownerSent[1]?.auth).toEqual(chain.ownerSent[0]?.auth);
+    expect(out.hash).toBe(chain.ownerSent[1]?.hash);
+    // Recording, enforce, and the enforce simulation of the retry.
+    expect(chain.simulations).toBe(3);
+    expect(chain.usedNonces.size).toBe(1);
+  });
+
+  it("stops after the second miss without signing again", async () => {
+    const chain = new FakeChain();
+    const owner = countingSigner();
+    chain.beforeApply = () => {
+      chain.poolVersion++;
+    };
+    const failure = await submitCampCallWith(
+      chain as unknown as Chain,
+      signer,
+      calls.revokeKeeper(CAMP),
+      CAMP,
+      owner.sign,
+    ).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(TransactionFailedError);
+    expect((failure as TransactionFailedError).footprintMiss).toBe(true);
+    expect(chain.ownerSent).toHaveLength(2);
+    expect(owner.signs).toBe(1);
+  });
+
+  it("does not retry a failure that is not a footprint miss", async () => {
+    const chain = new FakeChain();
+    const owner = countingSigner();
+    chain.beforeApply = () => {
+      for (const n of ["1", "2", "3"]) chain.usedNonces.add(n);
+    };
+    const failure = await submitCampCallWith(
+      chain as unknown as Chain,
+      signer,
+      calls.revokeKeeper(CAMP),
+      CAMP,
+      owner.sign,
+    ).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(TransactionFailedError);
+    expect((failure as TransactionFailedError).footprintMiss).toBe(false);
+    expect(chain.ownerSent).toHaveLength(1);
+    expect(owner.signs).toBe(1);
+  });
+});
+
+describe("takeOutCalls: what a take-out signs", () => {
+  it("is the USTRY then the USDC transfer camp -> entry, and only what the plan moves", () => {
+    const plan = { bonds: 3n * UNIT, fuel: 2n * UNIT };
+    expect(takeOutCalls(CFG, CAMP, ENTRY, plan)).toEqual({
+      bonds: calls.transfer(CFG.ustry, CAMP, ENTRY, 3n * UNIT),
+      fuel: calls.transfer(CFG.usdc, CAMP, ENTRY, 2n * UNIT),
+    });
+    const t = takeOutCalls(CFG, CAMP, ENTRY, plan).bonds;
+    expect(t?.contract).toBe(CFG.ustry);
+    expect(t?.method).toBe("transfer");
+    expect(t?.args.map((a) => scValToNative(a) as unknown)).toEqual([CAMP, ENTRY, 3n * UNIT]);
+    expect(takeOutCalls(CFG, CAMP, ENTRY, { bonds: 0n, fuel: UNIT }).bonds).toBeNull();
+    expect(takeOutCalls(CFG, CAMP, ENTRY, { bonds: UNIT, fuel: 0n }).fuel).toBeNull();
+  });
+
+  it("the entry wallet's take-out submits exactly these calls, one signature each", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, CAMP, 3n * UNIT);
+    chain.set(CFG.usdc, CAMP, 2n * UNIT);
+    const worker = recordingKeyWorker();
+    const { w } = wallet(chain, { signDigest: worker.sign });
+    const plan = await w.quoteTakeOut(CAMP, false);
+    await w.takeOut(CAMP, plan);
+    const expected = takeOutCalls(CFG, CAMP, ENTRY, plan);
+    const xdrOf = (c: ContractCall | null | undefined) =>
+      c === null || c === undefined
+        ? null
+        : { contract: c.contract, method: c.method, args: c.args.map((a) => a.toXdr("base64")) };
+    expect(chain.ownerSent.map((t) => xdrOf(t.call))).toEqual([
+      xdrOf(expected.bonds),
+      xdrOf(expected.fuel),
+    ]);
+    // Each signed entry authorizes that call and nothing else.
+    for (const [i, t] of chain.ownerSent.entries()) {
+      const entry = xdr.SorobanAuthorizationEntry.fromXdr(t.auth[0] ?? "", "base64");
+      const fn = entry.rootInvocation.function;
+      if (fn.type !== "sorobanAuthorizedFunctionTypeContractFn") throw new Error("not a call");
+      expect(String(fn.contractFn.functionName)).toBe("transfer");
+      expect(fn.contractFn.args.map((a) => a.toXdr("base64"))).toEqual(
+        [expected.bonds, expected.fuel][i]?.args.map((a) => a.toXdr("base64")),
+      );
+      expect(entry.rootInvocation.subInvocations).toHaveLength(0);
+    }
+    expect(worker.requests.map((r) => r.leaf)).toHaveLength(2);
+    expect(new Set(worker.requests.map((r) => r.leaf)).size).toBe(2);
+    expect(chain.balance(CFG.ustry, ENTRY)).toBe(3n * UNIT);
+    expect(chain.balance(CFG.usdc, CAMP)).toBe(0n);
   });
 });

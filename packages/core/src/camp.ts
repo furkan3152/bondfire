@@ -20,10 +20,12 @@ import {
   rpc,
   scValToNative,
   xdr,
+  type Transaction,
 } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry, type ExternalSignature } from "./auth.ts";
 import type { Chain, SorobanResult, TxSigner } from "./chain.ts";
+import { TransactionFailedError } from "./entry/failure.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
 import { addr, bytes, i128, u128, u32 } from "./scval.ts";
@@ -61,7 +63,9 @@ export type EntrySigner = (
 /**
  * Builds, authorizes and submits `call` with `feePayer` as the transaction
  * source. Entries for `camp` are signed by `signCamp`; any other address
- * entry fails the call (the camp's actions need no other signer).
+ * entry fails the call (the camp's actions need no other signer). A
+ * footprint miss is retried once with the same signed entries
+ * ({@link sendCampCall}).
  */
 export async function submitCampCall(
   chain: Chain,
@@ -70,9 +74,12 @@ export async function submitCampCall(
   camp: string,
   signCamp: EntrySigner,
 ): Promise<SorobanResult> {
-  const prepared = await prepareCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
-  prepared.sign(feePayer);
-  return chain.send(prepared);
+  const entries = await authorizeCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
+  return sendCampCall(chain, async () => {
+    const prepared = await assembleCampCall(chain, feePayer.publicKey(), call, entries);
+    prepared.sign(feePayer);
+    return prepared;
+  });
 }
 
 /** {@link submitCampCall} with the envelope signed by a {@link TxSigner}. */
@@ -83,37 +90,93 @@ export async function submitCampCallWith(
   camp: string,
   signCamp: EntrySigner,
 ): Promise<SorobanResult> {
-  const prepared = await prepareCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
-  return chain.send(await feePayer.signTransaction(prepared));
+  const entries = await authorizeCampCall(chain, feePayer.publicKey(), call, camp, signCamp);
+  return sendCampCall(chain, async () =>
+    feePayer.signTransaction(await assembleCampCall(chain, feePayer.publicKey(), call, entries)),
+  );
 }
 
-/** Everything of {@link submitCampCall} except the envelope signature. */
+/**
+ * Sends the envelope `envelope()` builds; builds and sends it once more when
+ * the first transaction failed with a footprint miss
+ * ({@link TransactionFailedError} with `footprintMiss`), and after no other
+ * failure.
+ *
+ * `envelope` must reuse entries that are already signed and must not call
+ * the entry signer again. For an owner signer this is what keeps one LMS
+ * leaf from signing two messages: the failed transaction rolled back
+ * `lms_next_leaf`, so a fresh signature would use the same leaf (`nextLeaf`
+ * returns it again), and a fresh recording simulation would give a new
+ * nonce, so a new digest. Reusing the signed entries signs nothing: the
+ * signature covers the entry's nonce, expiration and invocation, not the
+ * footprint, and the failed transaction rolled back the nonce too. The
+ * retry spends a second fee; an RPC that returns no diagnostic events gives
+ * no retry.
+ */
+export async function sendCampCall(
+  chain: Pick<Chain, "send">,
+  envelope: () => Promise<Transaction>,
+): Promise<SorobanResult> {
+  try {
+    return await chain.send(await envelope());
+  } catch (error) {
+    if (!(error instanceof TransactionFailedError && error.footprintMiss)) throw error;
+    return chain.send(await envelope());
+  }
+}
+
+/** Everything of {@link submitCampCall} except the envelope signature and the retry. */
 export async function prepareCampCall(
   chain: Chain,
   feePayer: string,
   call: ContractCall,
   camp: string,
   signCamp: EntrySigner,
-) {
-  const account = await chain.rpc.getAccount(feePayer);
-  // `build` increments the account's sequence, so each build gets a copy.
-  const build = (auth?: xdr.SorobanAuthorizationEntry[]) =>
-    new TransactionBuilder(new Account(account.accountId(), account.sequenceNumber()), {
-      fee: BASE_FEE,
-      networkPassphrase: chain.network.passphrase,
-    })
-      .addOperation(
-        Operation.invokeContractFunction({
-          contract: call.contract,
-          function: call.method,
-          args: call.args,
-          ...(auth === undefined ? {} : { auth }),
-        }),
-      )
-      .setTimeout(120)
-      .build();
+): Promise<Transaction> {
+  const entries = await authorizeCampCall(chain, feePayer, call, camp, signCamp);
+  return assembleCampCall(chain, feePayer, call, entries);
+}
 
-  const recording = await chain.rpc.simulateTransaction(build());
+/** One unsigned transaction invoking `call` from `feePayer` at `sequence`. */
+function buildCall(
+  chain: Chain,
+  feePayer: string,
+  sequence: string,
+  call: ContractCall,
+  auth?: xdr.SorobanAuthorizationEntry[],
+): Transaction {
+  return new TransactionBuilder(new Account(feePayer, sequence), {
+    fee: BASE_FEE,
+    networkPassphrase: chain.network.passphrase,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: call.contract,
+        function: call.method,
+        args: call.args,
+        ...(auth === undefined ? {} : { auth }),
+      }),
+    )
+    .setTimeout(120)
+    .build();
+}
+
+/**
+ * Recording simulation of `call`, then the camp's entries signed by
+ * `signCamp` (source-account entries pass unsigned). Any other address entry
+ * fails the call.
+ */
+export async function authorizeCampCall(
+  chain: Chain,
+  feePayer: string,
+  call: ContractCall,
+  camp: string,
+  signCamp: EntrySigner,
+): Promise<xdr.SorobanAuthorizationEntry[]> {
+  const account = await chain.rpc.getAccount(feePayer);
+  const recording = await chain.rpc.simulateTransaction(
+    buildCall(chain, feePayer, account.sequenceNumber(), call),
+  );
   if (rpc.Api.isSimulationError(recording)) throw new SimulationError(recording.error);
   const latest = (await chain.rpc.getLatestLedger()).sequence;
   const entries: xdr.SorobanAuthorizationEntry[] = [];
@@ -123,8 +186,22 @@ export async function prepareCampCall(
     else if (info.address === camp) entries.push(await signCamp(entry, latest));
     else throw new Error(`the call needs a signature from ${info.address}`);
   }
-  // Enforce mode: the signed entries run the camp's `__check_auth`.
-  const tx = build(entries);
+  return entries;
+}
+
+/**
+ * Enforce-mode simulation of `call` with the signed `entries` (the camp's
+ * `__check_auth` runs and is metered) on the fee payer's current sequence
+ * number, then the assembled, unsigned transaction. Signs nothing.
+ */
+export async function assembleCampCall(
+  chain: Chain,
+  feePayer: string,
+  call: ContractCall,
+  entries: xdr.SorobanAuthorizationEntry[],
+): Promise<Transaction> {
+  const account = await chain.rpc.getAccount(feePayer);
+  const tx = buildCall(chain, feePayer, account.sequenceNumber(), call, entries);
   const enforced = await chain.rpc.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(enforced)) {
     throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));

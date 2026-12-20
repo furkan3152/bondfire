@@ -3,8 +3,10 @@
  * an in-process keeper loop every 15 minutes and the rebalancer every hour.
  * It holds testnet secrets only and refuses to start on mainnet.
  *
- *   GET  /healthz
+ *   GET  /healthz                              also `nextRunAt` (Unix ms) and `buyByRule: true`
  *   POST /api/practice/run-keeper   { camp }   rebalance, then the real keeper for one camp
+ *   POST /api/practice/buy-by-rule  { camp }   the same, decided by the fixed rule (no model call);
+ *                                              only after a model `wait` (see routes.ts)
  *   GET  /api/practice/decision?vault=C...     the keeper's decision without acting
  *   POST /api/practice/rogue        { camp }   the five rogue-keeper requests
  *   POST /api/practice/rebalance              move the practice pool back to NAV
@@ -13,7 +15,8 @@
  * ANTHROPIC_API_KEY (without it every decision is the fixed rule, and the
  * routes say so), optional CHANNELS_API_KEY (keeper buys through
  * OpenZeppelin Channels; the rogue requests stay on the local fee account),
- * KEEPER_MODEL, LOG_DIR, PORT, DAILY_MODEL_CALLS, STATIC_DIR.
+ * KEEPER_MODEL, LOG_DIR, PORT, DAILY_MODEL_CALLS, STATIC_DIR, TRUST_PROXY_HOPS
+ * (default 1, see `PROXY_HOPS` in http.ts).
  *
  * Decision records: when LOG_DIR is a checkout of the testnet log
  * repository, each run commits and pushes its records. Otherwise (the
@@ -40,9 +43,10 @@ import {
   type KeeperOptions,
 } from "@bondfire/keeper";
 
-import { createApp } from "./http.ts";
+import { PROXY_HOPS, createApp } from "./http.ts";
 import { rebalance } from "./rebalance.ts";
 import { rogueKeeper } from "./rogue.ts";
+import { isCamp, keeperRoutes, keeperRun, modeOptions, type KeeperMode } from "./routes.ts";
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -93,13 +97,18 @@ function modelCallsLeft(): number {
   return Math.max(0, dailyModelCalls - budget.used);
 }
 
-function keeperOptions(only?: string[], campLock?: KeeperOptions["campLock"]): KeeperOptions {
+function keeperOptions(
+  only?: string[],
+  campLock?: KeeperOptions["campLock"],
+  mode: KeeperMode = "keeper",
+): KeeperOptions {
   return {
     chain,
     cfg,
     agent,
     feePayer: keeperFeePayer,
-    anthropic,
+    // `Buy by rule now` never reaches the model: no client, and the rule decides.
+    ...modeOptions(mode, anthropic),
     model: cfg.model,
     log,
     reference: referenceFor("testnet", chain),
@@ -135,8 +144,6 @@ const json = (v: unknown) =>
     JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x)),
   ) as unknown;
 
-const isCamp = (v: unknown): v is string => typeof v === "string" && /^C[A-Z2-7]{55}$/.test(v);
-
 /** Whether `camp` was created by this network's factory; RPC error text never reaches the client. */
 async function knownCamp(camp: string): Promise<boolean> {
   return (await chain.read(cfg.factory, "is_vault", [addr(camp)])) === true;
@@ -150,7 +157,9 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const app = createApp();
+const proxyHops = Number(process.env["TRUST_PROXY_HOPS"] ?? PROXY_HOPS);
+if (!Number.isInteger(proxyHops) || proxyHops < 1) throw new Error("TRUST_PROXY_HOPS");
+const app = createApp({ proxyHops });
 
 app.setErrorHandler((error: FastifyError, req, reply) => {
   // Logged in full; the client gets a fixed code, never RPC or stack text.
@@ -159,30 +168,43 @@ app.setErrorHandler((error: FastifyError, req, reply) => {
   void reply.code(status).send({ error: status === 500 ? "internal" : "bad_request" });
 });
 
-app.get("/healthz", () => ({
-  ok: true,
-  network: "testnet",
-  keeper: anthropic !== null && modelCallsLeft() > 0 ? "AI" : "fixed rule",
-  model: anthropic !== null,
-  modelId: anthropic !== null ? cfg.model : null,
-  modelCallsLeft: modelCallsLeft(),
-  feePayer: keeperFeePayer.kind,
-  records,
-}));
+/** The keeper loop's period; `nextRunAt` is when its next run starts. */
+const KEEPER_PERIOD_MS = 15 * 60_000;
+let nextRunAt = Date.now() + KEEPER_PERIOD_MS;
 
-app.post("/api/practice/run-keeper", async (req, reply) => {
-  const camp = (req.body as { camp?: unknown } | null)?.camp;
-  if (!isCamp(camp)) return reply.code(400).send({ error: "camp" });
-  return serial(async () => {
-    const rebalanced = await rebalanceNow();
-    const before = modelCallsLeft();
-    const outcomes = await runKeeper(keeperOptions([camp]));
-    return json({
-      rebalanced,
-      outcomes,
-      model: anthropic !== null && before > 0 ? "available" : "fixed rule",
-    });
-  });
+/** Whether the camp's latest local decision record is the model choosing to wait. */
+function modelWaited(camp: string): boolean {
+  try {
+    const last = log.read(camp).at(-1)?.record;
+    return last?.decider === "model" && last.action === "wait";
+  } catch {
+    return false;
+  }
+}
+
+const runForRoute = keeperRun({
+  rebalance: rebalanceNow,
+  runKeeper,
+  options: (camp, mode) => keeperOptions([camp], undefined, mode),
+  modelAvailable: () => anthropic !== null && modelCallsLeft() > 0,
+});
+
+keeperRoutes(app, {
+  knownCamp,
+  modelWaited,
+  serial,
+  run: async (camp: string, mode: KeeperMode) => json(await runForRoute(camp, mode)),
+  health: () => ({
+    ok: true,
+    network: "testnet",
+    keeper: anthropic !== null && modelCallsLeft() > 0 ? "AI" : "fixed rule",
+    model: anthropic !== null,
+    modelId: anthropic !== null ? cfg.model : null,
+    modelCallsLeft: modelCallsLeft(),
+    feePayer: keeperFeePayer.kind,
+    records,
+  }),
+  nextRunAt: () => nextRunAt,
 });
 
 app.get("/api/practice/decision", async (req, reply) => {
@@ -255,6 +277,7 @@ const loopFailed = (error: unknown) => {
 // queued task, so an on-demand request waits for one camp, not the whole run.
 let loopRunning = false;
 setInterval(() => {
+  nextRunAt = Date.now() + KEEPER_PERIOD_MS;
   if (loopRunning) return;
   loopRunning = true;
   runKeeper(keeperOptions(undefined, serial))
@@ -262,7 +285,7 @@ setInterval(() => {
     .finally(() => {
       loopRunning = false;
     });
-}, 15 * 60_000);
+}, KEEPER_PERIOD_MS);
 setInterval(() => {
   serial(rebalanceNow).catch(loopFailed);
 }, 60 * 60_000);

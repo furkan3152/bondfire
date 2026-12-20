@@ -17,6 +17,7 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 
+import { TransactionFailedError } from "./entry/failure.ts";
 import { fromHex, toHex } from "./hex.ts";
 
 import type { Network } from "./keys.ts";
@@ -134,6 +135,11 @@ export class Chain {
       throw new Error(`send failed (${sent.status}) for ${sent.hash}${detail}`);
     }
     const final = await this.rpc.pollTransaction(sent.hash, { attempts: 60 });
+    if (final.status === rpc.Api.GetTransactionStatus.FAILED) {
+      // An RPC that omits the diagnostic events gives `footprintMiss: false`,
+      // so such a failure is never retried.
+      throw new TransactionFailedError(sent.hash, isFootprintMiss(final.diagnosticEventsXdr ?? []));
+    }
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       throw new Error(`transaction ${sent.hash} ended ${final.status}`);
     }
@@ -232,4 +238,56 @@ export interface SorobanResult {
   hash: string;
   ledger: number;
   returnValue: xdr.ScVal | null;
+}
+
+/** An `ScVal` as `toXdrObject` returns it; strings and symbols may be string-like objects. */
+interface WireVal {
+  type?: number;
+  sym?: string | { toString(): string };
+  str?: string | { toString(): string };
+  vec?: WireVal[];
+  error?: { type?: number; code?: number };
+}
+
+/** `ScVal` wire type numbers (Stellar XDR `SCValType`) and the error kind of a footprint miss. */
+const SCV_ERROR = 2;
+const SCV_STRING = 14;
+const SCV_SYMBOL = 15;
+const SCV_VEC = 16;
+const SCE_STORAGE = 3;
+const SCEC_EXCEEDED_LIMIT = 5;
+
+function wireStrings(v: WireVal | undefined): string[] {
+  if (v === undefined) return [];
+  if (v.type === SCV_STRING && v.str !== undefined) return [v.str.toString()];
+  if (v.type === SCV_VEC && Array.isArray(v.vec)) return v.vec.flatMap(wireStrings);
+  return [];
+}
+
+/**
+ * True when the host stopped the transaction because the contracts touched
+ * a ledger entry that its footprint does not list: an `error` diagnostic
+ * event with `Error(Storage, ExceededLimit)` whose message says the access
+ * was outside the footprint. The footprint comes from the simulation, so
+ * this happens when contract state changes between simulation and
+ * submission and the call then reads other entries (testnet transaction
+ * a78b1b67...febfb: the pool's `get_reserves`). The transaction's
+ * operations did nothing; only its fee and sequence number were spent.
+ */
+export function isFootprintMiss(events: readonly xdr.DiagnosticEvent[]): boolean {
+  return events.some((ev) => {
+    const wire = ev.toXdrObject() as {
+      event?: { body?: { v0?: { topics?: WireVal[]; data?: WireVal } } };
+    };
+    const body = wire.event?.body?.v0;
+    const [kind, err] = body?.topics ?? [];
+    return (
+      kind?.type === SCV_SYMBOL &&
+      kind.sym?.toString() === "error" &&
+      err?.type === SCV_ERROR &&
+      err.error?.type === SCE_STORAGE &&
+      err.error.code === SCEC_EXCEEDED_LIMIT &&
+      wireStrings(body?.data).some((m) => /outside of the (correct )?footprint/.test(m))
+    );
+  });
 }

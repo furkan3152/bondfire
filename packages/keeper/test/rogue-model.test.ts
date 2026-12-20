@@ -298,6 +298,38 @@ describe("budgets and the fixed rule", () => {
       amount: CAP,
     });
   });
+
+  it("ruleNow (Buy by rule now): the rule buys the cap at once and the model is not asked", async () => {
+    const double = chainDouble(camps);
+    const payer = recordingFeePayer();
+    const model = scriptedModel(() => answer({ ...good, action: "wait", amount: 0 }));
+    let counted = 0;
+    const outcomes = await runKeeper({
+      ...keeperOptions(double, payer, model.client, [CAMP]),
+      ruleNow: true,
+      onModelCall: () => counted++,
+    });
+    expect(model.requests).toHaveLength(0);
+    expect(counted).toBe(0);
+    expectI14(payer.calls, { [CAMP]: CAP });
+    expect(payer.calls).toHaveLength(1);
+    const o = outcomes[0];
+    expect(o?.result === "bought" && o.record.record).toMatchObject({
+      decider: "rule",
+      cause: "practice_request",
+      amount: CAP,
+      model_response: null,
+    });
+  });
+
+  it("ruleNow is refused off testnet before anything is read", async () => {
+    const double = chainDouble(camps);
+    const o = keeperOptions(double, recordingFeePayer(), null, [CAMP]);
+    await expect(
+      runKeeper({ ...o, cfg: { ...o.cfg, network: "mainnet" }, ruleNow: true }),
+    ).rejects.toThrow(/testnet only/);
+    expect(double.reads).toHaveLength(0);
+  });
 });
 
 describe("one camp's RPC error does not stop the run", () => {

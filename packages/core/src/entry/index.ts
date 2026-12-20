@@ -4,6 +4,7 @@
  * chain I/O that follows these rules is `EntryWallet` in `./wallet.ts`.
  */
 export * from "./exit.ts";
+export * from "./failure.ts";
 export * from "./funding.ts";
 export * from "./hold.ts";
 export * from "./leaf.ts";
