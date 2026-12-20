@@ -6,6 +6,7 @@
  */
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { toHex } from "@bondfire/core";
 
 import type { RuleCause } from "./route.ts";
 import type { ReasonCode } from "./validate.ts";
@@ -91,21 +92,20 @@ function message(record: DecisionRecord): Uint8Array {
   return out;
 }
 
-const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
-
 export function signRecord(
   record: DecisionRecord,
   agent: { publicKey: Uint8Array; secretKey: Uint8Array },
 ): SignedRecord {
   return {
     record,
-    agent_key_hash: hex(sha256(agent.publicKey)),
-    signature: hex(ml_dsa65.sign(message(record), agent.secretKey)),
+    agent_key_hash: toHex(sha256(agent.publicKey)),
+    signature: toHex(ml_dsa65.sign(message(record), agent.secretKey)),
   };
 }
 
 export function verifyRecord(signed: SignedRecord, agentPublicKey: Uint8Array): boolean {
-  if (hex(sha256(agentPublicKey)) !== signed.agent_key_hash) return false;
+  if (toHex(sha256(agentPublicKey)) !== signed.agent_key_hash) return false;
+  // Buffer, not fromHex: a malformed signature in a log file is invalid, not an exception.
   return ml_dsa65.verify(
     Buffer.from(signed.signature, "hex"),
     message(signed.record),
@@ -115,7 +115,7 @@ export function verifyRecord(signed: SignedRecord, agentPublicKey: Uint8Array): 
 
 /** The hash a published record is known by (check (c) of decision 21). */
 export function recordHash(signed: SignedRecord): string {
-  return hex(sha256(new TextEncoder().encode(canonical(signed))));
+  return toHex(sha256(new TextEncoder().encode(canonical(signed))));
 }
 
 /** One JSONL line; bigints become decimal strings. */

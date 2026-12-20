@@ -730,6 +730,21 @@ describe("owner call after a stale footprint (testnet tx a78b1b67...febfb)", () 
   });
 });
 
+describe("owner signature from the key worker (defect class: a leaf signs two messages)", () => {
+  it("refuses an LMS signature at another leaf than the camp's mark; nothing is sent", async () => {
+    const chain = new FakeChain();
+    const worker = recordingKeyWorker();
+    // The worker answers with the leaf after the one it was asked for.
+    const wrongLeaf: DigestSigner = (digest, leaf) => worker.sign(digest, leaf + 1);
+    const { w } = wallet(chain, { signDigest: wrongLeaf });
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toThrow(
+      "LMS signature uses another leaf",
+    );
+    expect(chain.ownerSent).toHaveLength(0);
+    expect(chain.mark).toBe(5);
+  });
+});
+
 describe("script owner calls (submitCampCall) after a stale footprint", () => {
   /** An owner entry signer that counts its signatures (test double for `ownerSigner`). */
   const countingSigner = () => {

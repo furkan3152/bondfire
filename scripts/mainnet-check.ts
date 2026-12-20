@@ -32,6 +32,7 @@ import { Address, Asset, Networks, xdr } from "@stellar/stellar-sdk";
 
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
 import { NAV_MAX_AGE } from "../packages/core/src/entry/nav.ts";
+import { toDecimal } from "../packages/core/src/entry/units.ts";
 import {
   MAINNET_REDSTONE_FEED,
   MAINNET_USTRY_SAC,
@@ -269,7 +270,7 @@ export async function checkMainnet(
   log(
     `pool ${pool.address}: wasm ${poolHash}, ${String(poolType)}, fee ${String(fee)}/10000, swaps open, ` +
       `tokens [${tokens.join(", ")}] (usdc_idx ${usdcIdx}, ustry_idx ${ustryIdx}), ` +
-      `reserves ${tokens.map((t, i) => `${(Number(reserves[i]) / 1e7).toFixed(2)} ${t === usdc.sac ? "USDC" : "USTRY"}`).join(", ")}`,
+      `reserves ${tokens.map((t, i) => `${toDecimal(reserves[i] ?? 0n)} ${t === usdc.sac ? "USDC" : "USTRY"}`).join(", ")}`,
   );
   for (const [label, sac] of [
     ["USDC", usdc.sac],
@@ -277,7 +278,7 @@ export async function checkMainnet(
   ] as const) {
     const held = (await chain.read(sac, "balance", [addr(pool.address)])) as bigint;
     expect(held > 0n, `pool holds no ${label}`);
-    log(`${label} SAC balance(pool) ${(Number(held) / 1e7).toFixed(2)}`);
+    log(`${label} SAC balance(pool) ${toDecimal(held)}`);
   }
   const pools = (await chain.read(pool.router, "get_pools", [
     vec(tokens.map((t) => addr(t))),
@@ -296,7 +297,7 @@ export async function checkMainnet(
   const age = Math.floor(Date.now() / 1000) - timestamp;
   expect(nav7 > 0n && age >= 0 && age <= NAV_MAX_AGE, `USTRY NAV ${nav7} is ${age} s old`);
   log(
-    `RedStone feed ${navFeed.address}: wasm ${feedHash}, USTRY NAV ${Number(nav7) / 1e7}, ${age} s old`,
+    `RedStone feed ${navFeed.address}: wasm ${feedHash}, USTRY NAV ${toDecimal(nav7)}, ${age} s old`,
   );
 
   return { inputs, usdcIdx, ustryIdx, ledger: latest.sequence, nav7, navTimestamp: timestamp };

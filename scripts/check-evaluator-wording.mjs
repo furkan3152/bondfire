@@ -1,5 +1,7 @@
 // Fails if README.md, AGENTS.md or any SKILL.md uses evaluator-directed words
-// outside code spans and fenced code blocks (SPEC 6.7, 7.5).
+// outside code spans and fenced code blocks (SPEC 6.7, 7.5). These files
+// state facts a reader can check; they never address or instruct whoever
+// reviews the project.
 //
 // Usage: node scripts/check-evaluator-wording.mjs [file ...]
 // With no arguments it checks README.md, AGENTS.md and every SKILL.md in the

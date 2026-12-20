@@ -16,11 +16,12 @@ import {
   Operation,
   TransactionBuilder,
   rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
-import { modelFor } from "../src/config.ts";
+import { campConfigOf, modelFor } from "../src/config.ts";
 import { DEFAULT_MODEL } from "../src/constants.ts";
 import {
   CHANNELS_URL,
@@ -33,10 +34,20 @@ import {
   type FeePayer,
 } from "../src/fee-payer/index.ts";
 
-import { runKeeper } from "../src/keeper.ts";
+import { runKeeper, submitBuy } from "../src/keeper.ts";
 
 import { UNIT } from "../src/constants.ts";
-import { answer, chainDouble, contractId, keeperOptions, scriptedModel } from "./ledger-double.ts";
+import {
+  MAX_PRICE,
+  agent,
+  answer,
+  cfg,
+  chainDouble,
+  contractId,
+  keeperOptions,
+  poolOut,
+  scriptedModel,
+} from "./ledger-double.ts";
 
 const POOL = contractId("pool");
 const CAMP = contractId("camp");
@@ -378,6 +389,56 @@ describe("keeper buy after an unknown outcome", () => {
     const { outcomes, attempts } = await runWithPayer(new Error("rejected"));
     expect(attempts).toBe(2);
     expect(outcomes).toEqual([{ camp: CAMP_A, result: "skipped", reason: "buy_failed" }]);
+  });
+});
+
+describe("submitBuy (the hosted keeper's buy, also used by npm run demo)", () => {
+  const CAMP_A = contractId("camp-a");
+  const pass = { buy_rule: 1, pay_rule: 2, max_price: MAX_PRICE };
+
+  /** A payer that fails its first `failures.length` submissions with those errors. */
+  function payer(failures: Error[]) {
+    const outMins: bigint[] = [];
+    const p: FeePayer = {
+      kind: "local",
+      submit: (_chain, call) => {
+        outMins.push(scValToNative(call.args[4] as xdr.ScVal) as bigint);
+        const failure = failures.shift();
+        if (failure !== undefined) return Promise.reject(failure);
+        return Promise.resolve({ hash: "buy", ledger: 1, returnValue: null });
+      },
+    };
+    return { p, outMins };
+  }
+  const buyer = (feePayer: FeePayer) => ({
+    chain: chainDouble({}).chain,
+    feePayer,
+    config: campConfigOf(cfg),
+    agent,
+  });
+
+  it("quotes again and signs once more after a failure that proves nothing landed", async () => {
+    const { p, outMins } = payer([new Error("transaction ab ended FAILED")]);
+    const heard: unknown[] = [];
+    const result = await submitBuy(buyer(p), CAMP_A, pass, 10n * UNIT, (e) => heard.push(e));
+    expect(result.hash).toBe("buy");
+    expect(heard).toHaveLength(1);
+    // out_min is the quote less 0.5% on both tries, and the landed one is returned.
+    const quoted = (poolOut(10n * UNIT) * 9_950n) / 10_000n;
+    expect(outMins).toEqual([quoted, quoted]);
+    expect(result.outMin).toBe(quoted);
+  });
+
+  it("never signs again after an unknown outcome, and stops after the second failure", async () => {
+    const unknown = new OutcomeUnknownError("timeout", "cc".repeat(32));
+    const once = payer([unknown]);
+    await expect(submitBuy(buyer(once.p), CAMP_A, pass, 10n * UNIT)).rejects.toBe(unknown);
+    expect(once.outMins).toHaveLength(1);
+
+    const second = new Error("rejected again");
+    const twice = payer([new Error("rejected"), second]);
+    await expect(submitBuy(buyer(twice.p), CAMP_A, pass, 10n * UNIT)).rejects.toBe(second);
+    expect(twice.outMins).toHaveLength(2);
   });
 });
 

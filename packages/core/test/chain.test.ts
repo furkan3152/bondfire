@@ -17,7 +17,9 @@ import {
   Chain,
   INSTRUCTION_MARGIN,
   MARGIN_FEE_PER_10K_INSTRUCTIONS,
+  RpcRefusedError,
   assembleWithMargin,
+  retryRpc,
 } from "../src/chain.ts";
 
 const local = {
@@ -206,5 +208,124 @@ describe("Chain.friendbot", () => {
     // A server that never sees it is an error, not a silent return.
     lookups = -1_000;
     await expect(chain.waitForAccount(account, 3, 1)).rejects.toThrow("does not see");
+  });
+});
+
+describe("refused RPC requests (the public testnet RPC refuses bursts)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const TOO_HEAVY = { code: -32001, message: "request too heavy" };
+  /** An RPC server that refuses the first `refusals` requests, then answers `result`. */
+  function rpcServer(refusals: number, result: unknown) {
+    const methods: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      methods.push((JSON.parse(init.body) as { method: string }).method);
+      const body =
+        methods.length <= refusals
+          ? { jsonrpc: "2.0", id: 1, error: TOO_HEAVY }
+          : { jsonrpc: "2.0", id: 1, result };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+    return methods;
+  }
+  const bumpTx = () =>
+    new TransactionBuilder(new Account(Keypair.random().publicKey(), "1"), {
+      fee: "100",
+      networkPassphrase: local.passphrase,
+    })
+      .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+      .setTimeout(30)
+      .build();
+  /** Runs `request` with the retry waits skipped. */
+  async function withoutWaits<T>(request: Promise<T>): Promise<T> {
+    const settled = request.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.runAllTimersAsync();
+    const out = await settled;
+    if ("error" in out) throw out.error;
+    return out.value;
+  }
+
+  it("a read the server refuses is tried again until it answers", async () => {
+    vi.useFakeTimers();
+    const methods = rpcServer(2, { status: "healthy", latestLedger: 42 });
+    const chain = new Chain(local, { allowHttp: true });
+    const health = await withoutWaits(chain.rpc.getHealth());
+    expect(health.latestLedger).toBe(42);
+    expect(methods).toEqual(["getHealth", "getHealth", "getHealth"]);
+  });
+
+  it("so are the reads that call the server directly, such as getNetwork", async () => {
+    vi.useFakeTimers();
+    const methods = rpcServer(1, { passphrase: local.passphrase, protocolVersion: 23 });
+    const chain = new Chain(local, { allowHttp: true });
+    const network = await withoutWaits(chain.rpc.getNetwork());
+    expect(network.passphrase).toBe(local.passphrase);
+    expect(methods).toEqual(["getNetwork", "getNetwork"]);
+  });
+
+  it("so is a simulation; the contract's own answer comes back as it is", async () => {
+    vi.useFakeTimers();
+    const methods = rpcServer(1, { latestLedger: 7, error: "HostError: Error(Contract, #3002)" });
+    const chain = new Chain(local, { allowHttp: true });
+    const sim = await withoutWaits(chain.rpc.simulateTransaction(bumpTx()));
+    expect(rpc.Api.isSimulationError(sim) && sim.error).toBe("HostError: Error(Contract, #3002)");
+    expect(methods).toEqual(["simulateTransaction", "simulateTransaction"]);
+  });
+
+  it("the last refusal is an Error that says what the server answered", async () => {
+    vi.useFakeTimers();
+    const methods = rpcServer(Infinity, null);
+    const chain = new Chain(local, { allowHttp: true });
+    const error = await withoutWaits(chain.rpc.getHealth()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcRefusedError);
+    expect((error as Error).message).toBe(
+      `the Stellar RPC server refused getHealth: ${JSON.stringify(TOO_HEAVY)}`,
+    );
+    expect(methods).toHaveLength(4);
+  });
+
+  it("a send is never tried again; its refusal still reads in words", async () => {
+    const methods = rpcServer(Infinity, null);
+    const chain = new Chain(local, { allowHttp: true });
+    await expect(chain.rpc.sendTransaction(bumpTx())).rejects.toThrow(
+      "the Stellar RPC server refused sendTransaction",
+    );
+    expect(methods).toEqual(["sendTransaction"]);
+  });
+
+  it("an Error that is not a refusal is thrown at once; HTTP 503 is a refusal", async () => {
+    let calls = 0;
+    const notFound = new Error("Account not found");
+    await expect(
+      retryRpc(
+        "getAccount",
+        () => {
+          calls++;
+          return Promise.reject(notFound);
+        },
+        4,
+        0,
+      ),
+    ).rejects.toBe(notFound);
+    expect(calls).toBe(1);
+
+    calls = 0;
+    const busy = Object.assign(new Error("Request failed with status code 503"), {
+      response: { status: 503 },
+    });
+    const answer = await retryRpc(
+      "getHealth",
+      () => (++calls < 3 ? Promise.reject(busy) : Promise.resolve("ok")),
+      4,
+      0,
+    );
+    expect(answer).toBe("ok");
+    expect(calls).toBe(3);
   });
 });

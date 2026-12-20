@@ -16,7 +16,13 @@
  *   after a warning (ML-DSA is still required). A signature whose
  *   transaction reached the ledger and failed is public, so it is not one
  *   that "never landed" for this rule: its leaf is never reused
- *   (`publishedLeaf`).
+ *   (`publishedLeaf`). No shipped caller confirms this reuse: `EntryWallet`
+ *   refuses it unless given a `confirmReuse`, and neither the web app nor
+ *   `scripts/exit.ts` passes one, so there the case ends in a "jump" refusal.
+ *
+ * The vault's on-chain mark records only signatures that landed; a leaf whose
+ * signature is public in a failed transaction is kept out of use here, by
+ * `publishedLeaf`, not by the chain.
  */
 
 /** Leaves of the owner LMS key (H = 10). */

@@ -11,6 +11,7 @@ import {
   SimulationError,
   agentSigner,
   calls,
+  toHex,
   type CampConfig,
   type MlDsaKeyPair,
   type SorobanResult,
@@ -24,6 +25,7 @@ import {
   type NavView,
   type PricePoint,
 } from "./decider.ts";
+import { campConfigOf } from "./config.ts";
 import type { FeePayer } from "./fee-payer/index.ts";
 import { OutcomeUnknownError } from "./fee-payer/outcome.ts";
 import type { DecisionLog } from "./log.ts";
@@ -37,6 +39,7 @@ import {
   readCamp,
   reserves,
   type CampState,
+  type KeeperInfo,
   type NetworkConfig,
   type Quote,
 } from "./reader.ts";
@@ -55,7 +58,7 @@ const RECENT_PRICES = 12;
 
 export interface KeeperOptions {
   chain: Chain;
-  cfg: NetworkConfig & { mldsaVerifier: string };
+  cfg: NetworkConfig & { mldsaVerifier: string; lmsVerifier: string };
   agent: MlDsaKeyPair;
   /** Pays keeper buys (SPEC decision 14). */
   feePayer: FeePayer;
@@ -98,11 +101,9 @@ export type CampOutcome =
   | { camp: string; result: "waited"; record: SignedRecord }
   | { camp: string; result: "bought"; record: SignedRecord; hash: string };
 
-const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
-
 export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   const { chain, cfg } = o;
-  if (hex(sha256(o.agent.publicKey)) !== cfg.agentKeyHash) {
+  if (toHex(sha256(o.agent.publicKey)) !== cfg.agentKeyHash) {
     throw new Error("the agent key is not the published agent key of this network");
   }
   if (o.ruleNow === true && cfg.network !== "testnet") {
@@ -426,42 +427,59 @@ async function decideFor(
   };
 }
 
-/**
- * Step 7: `out_min = max(guard floor, quote x 0.995)`. A second attempt
- * follows only a failure that proves nothing landed; an
- * {@link OutcomeUnknownError} is thrown at once.
- */
+/** Step 7 for one camp of this run. */
 async function buy(o: KeeperOptions, state: CampState, amount: bigint): Promise<SorobanResult> {
-  const campCfg: CampConfig = {
-    factory: o.cfg.factory,
-    mldsaVerifier: o.cfg.mldsaVerifier,
-    lmsVerifier: "",
-    pool: o.cfg.pool,
-    usdc: o.cfg.usdc,
-    ustry: o.cfg.ustry,
-    usdcIdx: o.cfg.usdcIdx,
-    ustryIdx: o.cfg.ustryIdx,
+  const buyer = {
+    chain: o.chain,
+    feePayer: o.feePayer,
+    config: campConfigOf(o.cfg),
+    agent: o.agent,
   };
-  const rules = { buy: state.keeper.buy_rule, pay: state.keeper.pay_rule };
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const q = await quote(o.chain, o.cfg, amount, state.keeper.max_price);
+  return submitBuy(buyer, state.camp, state.keeper, amount);
+}
+
+/** What a keeper buy needs besides the camp and the amount. */
+export interface Buyer {
+  chain: Chain;
+  feePayer: FeePayer;
+  config: CampConfig;
+  agent: MlDsaKeyPair;
+}
+
+/**
+ * A keeper buy of `amount` USDC base units for `camp`, signed by the agent
+ * key under the pass's buy and pay rules, with
+ * `out_min = max(guard floor, quote x 0.995)`. A second attempt, on a fresh
+ * quote and a fresh signature, follows only a failure that proves nothing
+ * landed; `onRetry` hears that first failure. An {@link OutcomeUnknownError}
+ * is thrown at once: a buy that may have landed is never signed again.
+ * Returns the landed transaction with the `out_min` it was signed with.
+ */
+export async function submitBuy(
+  b: Buyer,
+  camp: string,
+  keeper: Pick<KeeperInfo, "buy_rule" | "pay_rule" | "max_price">,
+  amount: bigint,
+  onRetry: (error: unknown) => void = () => undefined,
+): Promise<SorobanResult & { outMin: bigint }> {
+  const rules = { buy: keeper.buy_rule, pay: keeper.pay_rule };
+  for (let attempt = 1; ; attempt++) {
+    const q = await quote(b.chain, b.config, amount, keeper.max_price);
     const fromQuote = (q.out * (10_000n - QUOTE_SLIPPAGE_BPS)) / 10_000n;
     const outMin = fromQuote > q.guardFloor ? fromQuote : q.guardFloor;
     try {
-      return await o.feePayer.submit(
-        o.chain,
-        calls.swap(campCfg, state.camp, o.cfg.usdcIdx, o.cfg.ustryIdx, amount, outMin),
-        state.camp,
-        agentSigner(o.chain, campCfg, o.agent, rules),
+      const result = await b.feePayer.submit(
+        b.chain,
+        calls.swap(b.config, camp, b.config.usdcIdx, b.config.ustryIdx, amount, outMin),
+        camp,
+        agentSigner(b.chain, b.config, b.agent, rules),
       );
+      return { ...result, outMin };
     } catch (error) {
-      // A buy that may have landed is never signed a second time.
-      if (error instanceof OutcomeUnknownError) throw error;
-      lastError = error;
+      if (error instanceof OutcomeUnknownError || attempt >= 2) throw error;
+      onRetry(error);
     }
   }
-  throw lastError;
 }
 
 function deciderData(

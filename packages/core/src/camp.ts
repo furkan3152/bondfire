@@ -117,11 +117,29 @@ export async function sendCampCall(
   chain: Pick<Chain, "send">,
   envelope: () => Promise<Transaction>,
 ): Promise<SorobanResult> {
-  try {
-    return await chain.send(await envelope());
-  } catch (error) {
-    if (!(error instanceof TransactionFailedError && error.footprintMiss)) throw error;
-    return chain.send(await envelope());
+  return againOnFootprintMiss(2, async () => chain.send(await envelope()));
+}
+
+/**
+ * Runs `submit` up to `tries` times while it fails with a footprint miss
+ * ({@link TransactionFailedError} with `footprintMiss`): the transaction
+ * reached the ledger and did nothing but spend its fee. Any other failure is
+ * thrown at once, and so is the last miss. `onMiss` hears each miss that is
+ * tried again.
+ */
+async function againOnFootprintMiss(
+  tries: number,
+  submit: () => Promise<SorobanResult>,
+  onMiss: (miss: TransactionFailedError) => void = () => undefined,
+): Promise<SorobanResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await submit();
+    } catch (error) {
+      if (!(error instanceof TransactionFailedError && error.footprintMiss)) throw error;
+      if (attempt >= tries) throw error;
+      onMiss(error);
+    }
   }
 }
 
@@ -280,45 +298,6 @@ export function ownerSigner(
     });
 }
 
-/** The owner's public keys, for signing with keys held elsewhere. */
-export interface OwnerPublic {
-  mldsaPublicKey: Uint8Array;
-  lmsPublicKey: Uint8Array;
-}
-
-/**
- * Rule-0 signer whose two signatures come from `signDigest` (the browser's
- * key worker). It must return ML-DSA `sig_data` (public key || signature)
- * and an LMS signature at `leaf`; the leaf inside the LMS signature is
- * checked before anything is sent.
- */
-export function remoteOwnerSigner(
-  chain: Chain,
-  config: CampConfig,
-  owner: OwnerPublic,
-  leaf: number,
-  signDigest: (digest: Uint8Array, leaf: number) => Promise<{ mldsa: Uint8Array; lms: Uint8Array }>,
-): EntrySigner {
-  return (entry, latest) =>
-    signVaultEntry(entry, {
-      networkPassphrase: chain.network.passphrase,
-      expirationLedger: latest + OWNER_AUTH_LEDGERS,
-      ruleIds: new Array<number>(countInvocations(entry.rootInvocation)).fill(0),
-      sign: async (digest): Promise<ExternalSignature[]> => {
-        const sigs = await signDigest(digest, leaf);
-        if (signatureLeaf(sigs.lms) !== leaf) throw new Error("LMS signature uses another leaf");
-        return [
-          {
-            verifier: config.mldsaVerifier,
-            keyData: mlDsaKeyHash(owner.mldsaPublicKey),
-            sigData: sigs.mldsa,
-          },
-          { verifier: config.lmsVerifier, keyData: owner.lmsPublicKey, sigData: sigs.lms },
-        ];
-      },
-    });
-}
-
 /** An entry signer for a keeper buy: rules `[buy, pay]` and the agent key. */
 export function agentSigner(
   chain: Chain,
@@ -342,7 +321,7 @@ export function agentSigner(
 }
 
 /** The leaf the next owner signature must use, read from the chain. */
-export async function nextLeaf(chain: Chain, camp: string): Promise<number> {
+export async function nextLeaf(chain: Pick<Chain, "read">, camp: string): Promise<number> {
   return Number(await chain.read(camp, "lms_next_leaf"));
 }
 
@@ -374,7 +353,7 @@ export function popMessage(
 
 /** The camp address the factory gives these keys and salt. */
 export async function predictCamp(
-  chain: Chain,
+  chain: Pick<Chain, "read">,
   factory: string,
   keys: OwnerKeys,
   salt: Uint8Array,
@@ -387,28 +366,48 @@ export async function predictCamp(
 }
 
 /**
+ * Times a camp deploy is sent while it fails with a footprint miss. The
+ * factory numbers its camps from one shared counter, so a deploy by anyone
+ * else that lands between this deploy's simulation and its ledger moves the
+ * entry it writes out of its footprint (testnet transaction 4fd961ca...dba7).
+ */
+export const DEPLOY_TRIES = 3;
+
+/**
  * Deploys the camp through the factory with both proofs of possession (LMS
  * leaf 0). `feePayer` is the owner's entry wallet.
+ *
+ * The proofs are signed once. A deploy that failed with a footprint miss is
+ * simulated and sent again, up to {@link DEPLOY_TRIES} times, with the same
+ * signature bytes, so LMS leaf 0 never signs twice (an LMS signature is
+ * randomized: signing the same message again would be a second one-time
+ * signature of that leaf). `onMiss` hears each miss that is tried again.
  */
 export async function deployCamp(
-  chain: Chain,
+  chain: Pick<Chain, "read" | "invoke" | "network">,
   feePayer: Keypair,
   factory: string,
   keys: OwnerKeys,
   salt: Uint8Array,
+  onMiss?: (miss: TransactionFailedError) => void,
 ): Promise<{ camp: string; result: SorobanResult }> {
   const camp = await predictCamp(chain, factory, keys, salt);
   const keyHash = mlDsaKeyHash(keys.mldsa.publicKey);
   const message = popMessage(chain.network.passphrase, camp, keyHash, keys.lms.publicKey());
   const popLms = keys.lms.sign(0, message);
   if (signatureLeaf(popLms) !== 0) throw new Error("proof of possession must use leaf 0");
-  const result = await chain.invoke(feePayer, factory, "deploy", [
+  const args = [
     bytes(keyHash),
     bytes(keys.lms.publicKey()),
     bytes(mlDsaSigData(keys.mldsa, message)),
     bytes(popLms),
     bytes(salt),
-  ]);
+  ];
+  const result = await againOnFootprintMiss(
+    DEPLOY_TRIES,
+    () => chain.invoke(feePayer, factory, "deploy", args),
+    onMiss,
+  );
   const deployed =
     result.returnValue === null ? null : (scValToNative(result.returnValue) as string);
   if (deployed !== camp)

@@ -4,7 +4,16 @@
  */
 import { readFileSync } from "node:fs";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { Chain, NETWORKS, mlDsaFromSeed, readMainnetNav, type MlDsaKeyPair } from "@bondfire/core";
+import {
+  Chain,
+  NETWORKS,
+  fromHex,
+  mlDsaFromSeed,
+  readMainnetNav,
+  toHex,
+  type CampConfig,
+  type MlDsaKeyPair,
+} from "@bondfire/core";
 
 import { DEFAULT_MODEL } from "./constants.ts";
 import type { NavView } from "./decider.ts";
@@ -54,8 +63,8 @@ export function loadConfig(
   };
   const agent = file.agent;
   if (!agent) throw new Error(`config/${network}.json has no published agent key`);
-  const agentPublicKey = Uint8Array.from(Buffer.from(agent.publicKey, "hex"));
-  if (Buffer.from(sha256(agentPublicKey)).toString("hex") !== agent.keyHash) {
+  const agentPublicKey = fromHex(agent.publicKey);
+  if (toHex(sha256(agentPublicKey)) !== agent.keyHash) {
     throw new Error("the published agent key does not match its hash");
   }
   return {
@@ -78,14 +87,28 @@ export function loadConfig(
   };
 }
 
+/** The contracts and pool a camp call names, from the deployment record. */
+export function campConfigOf(
+  cfg: NetworkConfig & { mldsaVerifier: string; lmsVerifier: string },
+): CampConfig {
+  return {
+    factory: cfg.factory,
+    mldsaVerifier: cfg.mldsaVerifier,
+    lmsVerifier: cfg.lmsVerifier,
+    pool: cfg.pool,
+    usdc: cfg.usdc,
+    ustry: cfg.ustry,
+    usdcIdx: cfg.usdcIdx,
+    ustryIdx: cfg.ustryIdx,
+  };
+}
+
 /** The agent key from `AGENT_SECRET` (hex seed); refuses a key that is not the published one. */
 export function agentFromSecret(secretHex: string, cfg: KeeperConfig): MlDsaKeyPair {
   if (!/^[0-9a-f]{64}$/i.test(secretHex.trim()))
     throw new Error("AGENT_SECRET must be a 32-byte hex seed");
-  const agent = mlDsaFromSeed(Uint8Array.from(Buffer.from(secretHex.trim(), "hex")));
-  if (
-    Buffer.from(agent.publicKey).toString("hex") !== Buffer.from(cfg.agentPublicKey).toString("hex")
-  ) {
+  const agent = mlDsaFromSeed(fromHex(secretHex.trim()));
+  if (toHex(agent.publicKey) !== toHex(cfg.agentPublicKey)) {
     throw new Error("AGENT_SECRET is not the published agent key of this network");
   }
   return agent;

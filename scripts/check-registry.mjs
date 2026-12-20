@@ -65,7 +65,8 @@ async function withRetry(what, fn) {
     try {
       return await fn();
     } catch (error) {
-      if (attempt >= ATTEMPTS) throw new Error(`${what}: ${error.message ?? error}`);
+      if (attempt >= ATTEMPTS)
+        throw new Error(`${what}: ${error.message ?? error}`, { cause: error });
       await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
     }
   }

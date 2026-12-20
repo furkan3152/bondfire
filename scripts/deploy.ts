@@ -58,6 +58,7 @@ import { createHash } from "node:crypto";
 
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
 import { readMainnetNav } from "../packages/core/src/nav.ts";
+import { ceilDiv, percentOf, toDecimal, toUnits } from "../packages/core/src/entry/units.ts";
 import { addr, bytes, i128, str, struct, u128, u32, vec } from "../packages/core/src/scval.ts";
 import { type MainnetOptions, deployMainnet } from "./deploy-mainnet.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
@@ -178,9 +179,10 @@ async function deployTestnet(): Promise<void> {
   const quote = await chain.horizon.strictSendPaths(Asset.native(), "1000", [usdc]).call();
   const best = quote.records[0];
   if (best === undefined) throw new Error("no XLM -> USDC path on the testnet DEX");
-  const perThousand = Number(best.destination_amount);
-  const xlmNeeded = Math.ceil((Number(USDC_TARGET) / perThousand) * 1000 * 1.02);
-  const minUsdc = (Number(USDC_TARGET) * 0.98).toFixed(7);
+  // Integers only: XLM for USDC_TARGET at the quoted rate plus 2%, and at least 98% of it back.
+  const usdcPerThousandXlm = toUnits(best.destination_amount);
+  const xlmNeeded = ceilDiv(USDC_TARGET * UNIT * 1000n * 102n, usdcPerThousandXlm * 100n);
+  const minUsdc = toDecimal(percentOf(USDC_TARGET * UNIT, 98n));
   const dexHash = await classic(chain, deployer, [
     Operation.changeTrust({ asset: usdc }),
     Operation.changeTrust({ asset: aqua }),
@@ -202,20 +204,15 @@ async function deployTestnet(): Promise<void> {
     }),
   ]);
   log("testnet DEX", `bought USDC and AQUA in ${dexHash}`);
-  const usdcBalance = BigInt(
-    Math.floor(
-      Number(
-        (await chain.horizon.loadAccount(me)).balances.find(
-          (b) =>
-            "asset_code" in b && b.asset_code === "USDC" && b.asset_issuer === TESTNET_USDC_ISSUER,
-        )?.balance ?? "0",
-      ) * 1e7,
-    ),
+  const usdcBalance = toUnits(
+    (await chain.horizon.loadAccount(me)).balances.find(
+      (b) => "asset_code" in b && b.asset_code === "USDC" && b.asset_issuer === TESTNET_USDC_ISSUER,
+    )?.balance ?? "0",
   );
 
   // 4. pUSTRY/USDC pool through the Aquarius router, seeded at the mainnet NAV.
   const { nav7, timestamp } = await readMainnetNav();
-  log("mainnet NAV", `${Number(nav7) / 1e7} (RedStone, timestamp ${timestamp})`);
+  log("mainnet NAV", `${toDecimal(nav7)} (RedStone, timestamp ${timestamp})`);
   const tokens = [pUstry, TESTNET_USDC_SAC].sort((a, b) =>
     Buffer.compare(Buffer.from(StrKey.decodeContract(a)), Buffer.from(StrKey.decodeContract(b))),
   );
@@ -242,7 +239,7 @@ async function deployTestnet(): Promise<void> {
   const ustryIdx = poolTokens.indexOf(pUstry);
   log(
     "seeded",
-    `${Number(usdcSeed) / 1e7} USDC and ${Number(ustrySeed) / 1e7} pUSTRY; usdc_idx ${usdcIdx}, ustry_idx ${ustryIdx}`,
+    `${toDecimal(usdcSeed)} USDC and ${toDecimal(ustrySeed)} pUSTRY; usdc_idx ${usdcIdx}, ustry_idx ${ustryIdx}`,
   );
 
   // 5. Factory.
@@ -287,7 +284,8 @@ async function deployTestnet(): Promise<void> {
       usdcIdx,
       ustryIdx,
       feeFraction: POOL_FEE_FRACTION,
-      seededAtNav: Number(nav7) / 1e7,
+      // A display record, kept a JSON number as in the committed file; no amount is read from it.
+      seededAtNav: Number(toDecimal(nav7)),
     },
     maxWeeklyLimit: MAX_WEEKLY_LIMIT.toString(),
   };

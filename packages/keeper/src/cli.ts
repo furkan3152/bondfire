@@ -25,7 +25,6 @@ import {
   Chain,
   NETWORKS,
   addr,
-  agentSigner,
   calls,
   campSalt,
   deployCamp,
@@ -39,20 +38,22 @@ import {
   ownerMlDsa,
   ownerSigner,
   submitCampCall,
-  type CampConfig,
-  type MlDsaKeyPair,
+  toDecimal,
+  toHex,
+  toUnits,
+  fromHex,
 } from "@bondfire/core";
 
 import {
   agentFromSecret,
+  campConfigOf,
   loadConfig,
   referenceFor,
-  type KeeperConfig,
   type KeeperNetwork,
 } from "./config.ts";
 import { LocalAccountFeePayer, selectFeePayer } from "./fee-payer/index.ts";
-import { MIN_BUY, QUOTE_SLIPPAGE_BPS, UNIT } from "./constants.ts";
-import { runKeeper } from "./keeper.ts";
+import { MIN_BUY, PERIOD, UNIT } from "./constants.ts";
+import { runKeeper, submitBuy } from "./keeper.ts";
 import { DecisionLog } from "./log.ts";
 import { LedgerClock, campWaiting, latestLedger, quote, readCamp } from "./reader.ts";
 
@@ -70,7 +71,7 @@ const { positionals, values } = parseArgs({
 });
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
-const usdc = (n: bigint) => (Number(n) / 1e7).toFixed(7);
+const usdc = toDecimal;
 
 function network(): KeeperNetwork {
   const n = values.network;
@@ -86,23 +87,11 @@ function requireCamp(): string {
 
 /** Amount in USDC (decimal string) to base units, without floats. */
 function parseAmount(text: string | undefined): bigint {
-  if (!text || !/^\d+(\.\d{1,7})?$/.test(text))
+  try {
+    return toUnits(text ?? "");
+  } catch {
     throw new Error("--amount must be a USDC amount, e.g. 2.5");
-  const [whole = "0", frac = ""] = text.split(".");
-  return BigInt(whole) * UNIT + BigInt(frac.padEnd(7, "0"));
-}
-
-function campConfig(cfg: KeeperConfig): CampConfig {
-  return {
-    factory: cfg.factory,
-    mldsaVerifier: cfg.mldsaVerifier,
-    lmsVerifier: cfg.lmsVerifier,
-    pool: cfg.pool,
-    usdc: cfg.usdc,
-    ustry: cfg.ustry,
-    usdcIdx: cfg.usdcIdx,
-    ustryIdx: cfg.ustryIdx,
-  };
+  }
 }
 
 async function feePayer(chain: Chain): Promise<Keypair> {
@@ -177,12 +166,9 @@ async function cmdStatus(): Promise<void> {
   const ledger = await latestLedger(chain);
   // A bring-your-own agent is eligible for its own camp: compare with the camp's own key.
   const keeper = (await chain.read(camp, "keeper")) as { agent_key_hash: Uint8Array } | null;
-  const own = keeper
-    ? { ...cfg, agentKeyHash: Buffer.from(keeper.agent_key_hash).toString("hex") }
-    : cfg;
+  const own = keeper ? { ...cfg, agentKeyHash: toHex(keeper.agent_key_hash) } : cfg;
   const state = await readCamp(chain, own, camp, ledger);
-  const published =
-    keeper && Buffer.from(keeper.agent_key_hash).toString("hex") === cfg.agentKeyHash;
+  const published = keeper && toHex(keeper.agent_key_hash) === cfg.agentKeyHash;
   if ("skip" in state) {
     out(JSON.stringify({ camp, ledger, eligible: false, reason: state.skip }));
     return;
@@ -237,7 +223,7 @@ async function cmdBuy(): Promise<void> {
   const secret = process.env["AGENT_SECRET"];
   if (!secret || !/^[0-9a-f]{64}$/i.test(secret.trim()))
     throw new Error("AGENT_SECRET (hex seed) is required");
-  const agent: MlDsaKeyPair = mlDsaFromSeed(Uint8Array.from(Buffer.from(secret.trim(), "hex")));
+  const agent = mlDsaFromSeed(fromHex(secret.trim()));
   const keeper = (await chain.read(camp, "keeper")) as {
     buy_rule: number;
     pay_rule: number;
@@ -246,18 +232,19 @@ async function cmdBuy(): Promise<void> {
   if (!keeper) throw new Error("this camp has no keeper's pass");
   const amount = parseAmount(values.amount);
   if (amount < MIN_BUY) throw new Error("the smallest buy is 1 USDC");
-  const q = await quote(chain, cfg, amount, keeper.max_price);
-  const fromQuote = (q.out * (10_000n - QUOTE_SLIPPAGE_BPS)) / 10_000n;
-  const outMin = fromQuote > q.guardFloor ? fromQuote : q.guardFloor;
-  const cc = campConfig(cfg);
-  const result = await submitCampCall(
+  const buyer = {
     chain,
-    await feePayer(chain),
-    calls.swap(cc, camp, cfg.usdcIdx, cfg.ustryIdx, amount, outMin),
-    camp,
-    agentSigner(chain, cc, agent, { buy: keeper.buy_rule, pay: keeper.pay_rule }),
-  );
-  out(JSON.stringify({ bought_usdc: usdc(amount), out_min: usdc(outMin), tx: result.hash }));
+    feePayer: new LocalAccountFeePayer(await feePayer(chain)),
+    config: campConfigOf(cfg),
+    agent,
+  };
+  // The notice goes to stderr so stdout stays one JSON object.
+  const result = await submitBuy(buyer, camp, keeper, amount, (error) => {
+    process.stderr.write(
+      `first attempt failed, quoting again: ${error instanceof Error ? error.message : "refused"}\n`,
+    );
+  });
+  out(JSON.stringify({ bought_usdc: usdc(amount), out_min: usdc(result.outMin), tx: result.hash }));
 }
 
 /**
@@ -270,7 +257,7 @@ async function cmdGrantLocal(): Promise<void> {
   if (net !== "testnet") throw new Error("grant-local is testnet only");
   const cfg = loadConfig(net);
   const chain = new Chain(NETWORKS[net]);
-  const cc = campConfig(cfg);
+  const cc = campConfigOf(cfg);
   const seed = newSeed();
   const keys = { mldsa: ownerMlDsa(seed, net), lms: ownerLms(seed, net) };
   const entry = entryKeypair(seed, net);
@@ -313,13 +300,13 @@ async function cmdGrantLocal(): Promise<void> {
   const hosted = values.agent === "published";
   const agentSeed = crypto.getRandomValues(new Uint8Array(32));
   const agentKeyHash = hosted
-    ? Buffer.from(cfg.agentKeyHash, "hex")
+    ? fromHex(cfg.agentKeyHash)
     : mlDsaKeyHash(mlDsaFromSeed(agentSeed).publicKey);
   const reserves = (await chain.read(cfg.pool, "get_reserves")) as bigint[];
   const spot = ((reserves[cfg.usdcIdx] ?? 0n) * UNIT) / (reserves[cfg.ustryIdx] ?? 1n);
   const maxPrice = (spot * 103n) / 100n;
   const weekly = 20n * UNIT;
-  const validUntil = (await latestLedger(chain)) + 120_960;
+  const validUntil = (await latestLedger(chain)) + PERIOD;
   const leaf = await nextLeaf(chain, camp);
   await submitCampCall(
     chain,
@@ -339,9 +326,9 @@ async function cmdGrantLocal(): Promise<void> {
         {
           network: net,
           camp,
-          seed: Buffer.from(seed).toString("hex"),
+          seed: toHex(seed),
           agent: hosted ? "published" : "local",
-          ...(hosted ? {} : { agentSecret: Buffer.from(agentSeed).toString("hex") }),
+          ...(hosted ? {} : { agentSecret: toHex(agentSeed) }),
         },
         null,
         2,

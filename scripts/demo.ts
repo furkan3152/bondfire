@@ -17,7 +17,9 @@
  * 8. Take out: the owner moves the pUSTRY to the entry wallet, which sells
  *    it on the pool and sends XLM on with a memo.
  *
- * Every transaction hash is printed with an explorer link.
+ * Every transaction hash is printed with an explorer link. The testnet is
+ * shared: when another transaction changes the state a transaction was
+ * simulated against, the step is tried again and the output says so.
  */
 import { readFileSync } from "node:fs";
 import {
@@ -31,10 +33,9 @@ import {
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import {
-  agentSigner,
+  SimulationError,
   calls,
   deployCamp,
-  minOutFloor,
   nextLeaf,
   ownerSigner,
   submitCampCall,
@@ -52,14 +53,18 @@ import {
 } from "../packages/core/src/keys.ts";
 import { addr, i128, u128, u32 } from "../packages/core/src/scval.ts";
 import {
+  TransactionFailedError,
+  UNIT,
   destMinFromQuote,
   saleFloor,
   toDecimal,
   toUnits,
 } from "../packages/core/src/entry/index.ts";
+import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts";
+import { PERIOD } from "../packages/keeper/src/constants.ts";
+import { submitBuy } from "../packages/keeper/src/keeper.ts";
 import { rogueKeeper } from "../packages/practice/src/rogue.ts";
 
-const UNIT = 10_000_000n;
 const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
 ) as {
@@ -78,12 +83,46 @@ const camp: CampConfig = {
   ustryIdx: config.pool.ustryIdx,
 };
 
+/** Tries of the take-out sale; each failed try is quoted again. */
+const SALE_TRIES = 3;
+const STEPS = [
+  "keys",
+  "friendbot funds the entry wallet",
+  "convert XLM to USDC",
+  "deploy the camp and sweep",
+  "grant the keeper's pass",
+  "keeper buy",
+  "rogue keeper",
+  "take out, sell and send",
+] as const;
+
 const chain = new Chain(NETWORKS.testnet);
-const link = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
-const say = (step: string, detail = "") =>
-  process.stdout.write(`${step}${detail ? `  ${detail}` : ""}\n`);
+const EXPLORER = "https://stellar.expert/explorer/testnet";
+const link = (hash: string) => `${EXPLORER}/tx/${hash}`;
+const say = (what: string, detail = "") =>
+  process.stdout.write(`${what}${detail ? `  ${detail}` : ""}\n`);
 /** Two decimals of a 7-decimal amount, rounded down, in integers. */
 const usd = (n: bigint) => toDecimal(n).slice(0, -5);
+
+/** What the run has done so far: for the closing block and for a stop. */
+const run = {
+  started: Date.now(),
+  step: 0,
+  landed: [] as string[],
+  failed: [] as string[],
+  refused: 0,
+  camp: "",
+};
+/** Prints a landed transaction and counts it. */
+function landed(what: string, hash: string, detail = ""): void {
+  run.landed.push(hash);
+  say(what, `${detail ? `${detail}  ` : ""}${link(hash)}`);
+}
+/** Prints a transaction that failed and is tried again, and counts it. */
+function triedAgain(hash: string, why: string): void {
+  run.failed.push(hash);
+  say("  tried again", `${why}; the failed try spent only its fee  ${link(hash)}`);
+}
 
 async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment>[], memo?: Memo) {
   const account = await chain.horizon.loadAccount(source.publicKey());
@@ -107,13 +146,14 @@ async function main(): Promise<void> {
   // The testnet is reset from time to time; the deployment must exist.
   try {
     await chain.rpc.getContractWasmByContractId(camp.factory);
-  } catch {
+  } catch (err) {
     throw new Error(
-      `the factory in config/testnet.json is not on testnet (testnet reset?): run npm run deploy:testnet`,
+      `the factory in config/testnet.json could not be read (${causeOf(err)}); if the testnet was reset, run npm run deploy:testnet`,
+      { cause: err },
     );
   }
 
-  // 1. Keys.
+  run.step = 1;
   const seed = newSeed();
   const words = seedToWords(seed);
   say("camp words", `${words.slice(0, 3).join(" ")} … (24 words, shown once)`);
@@ -121,11 +161,11 @@ async function main(): Promise<void> {
   const entry = entryKeypair(seed, "testnet");
   say("entry wallet", entry.publicKey());
 
-  // 2. Friendbot plays the exchange.
+  run.step = 2;
   await chain.friendbot(entry.publicKey());
   say("friendbot plays the exchange", "10,000 testnet XLM to the entry wallet");
 
-  // 3. Trustline and conversion to real testnet USDC.
+  run.step = 3;
   const usdcAsset = new Asset("USDC", config.assets.usdcIssuer);
   const quote = (await chain.horizon.strictSendPaths(Asset.native(), "30", [usdcAsset]).call())
     .records[0];
@@ -142,9 +182,9 @@ async function main(): Promise<void> {
       path: [],
     }),
   ]);
-  say("converted XLM to USDC", link(convertHash));
+  landed("converted XLM to USDC", convertHash);
 
-  // 4. Deploy the camp (proofs of possession with LMS leaf 0) and sweep.
+  run.step = 4;
   const salt = campSalt(seed, "testnet");
   const { camp: vault, result: deployed } = await deployCamp(
     chain,
@@ -152,24 +192,28 @@ async function main(): Promise<void> {
     camp.factory,
     keys,
     salt,
+    (miss) => {
+      triedAgain(miss.hash, "another camp was deployed in between (the factory's shared counter)");
+    },
   );
-  say("camp deployed", `${vault}  ${link(deployed.hash)}`);
+  run.camp = vault;
+  landed("camp deployed", deployed.hash, vault);
   const usdcHeld = await balance(camp.usdc, entry.publicKey());
   const sweep = await chain.invoke(entry, camp.usdc, "transfer", [
     addr(entry.publicKey()),
     addr(vault),
     i128(usdcHeld),
   ]);
-  say("swept into the camp", `${usd(usdcHeld)} USDC  ${link(sweep.hash)}`);
+  landed("swept into the camp", sweep.hash, `${usd(usdcHeld)} USDC`);
 
-  // 5. Keeper's pass, signed under rule 0 with both owner keys.
+  run.step = 5;
   const agent = ml_dsa65.keygen(crypto.getRandomValues(new Uint8Array(32)));
   const reserves = (await chain.read(camp.pool, "get_reserves")) as bigint[];
   const spot = ((reserves[camp.usdcIdx] ?? 0n) * UNIT) / (reserves[camp.ustryIdx] ?? 1n);
   const maxPrice = (spot * 103n) / 100n;
   const weekly = 20n * UNIT;
   const latest = (await chain.rpc.getLatestLedger()).sequence;
-  const validUntil = latest + 120_960;
+  const validUntil = latest + PERIOD;
   const grantLeaf = await nextLeaf(chain, vault);
   const grant = await submitCampCall(
     chain,
@@ -178,33 +222,39 @@ async function main(): Promise<void> {
     vault,
     ownerSigner(chain, camp, keys, grantLeaf),
   );
-  say(
+  landed(
     "keeper's pass granted",
-    `${usd(weekly)} USDC a week, ceiling ${usd(maxPrice)}, LMS leaf ${grantLeaf}  ${link(grant.hash)}`,
+    grant.hash,
+    `${usd(weekly)} USDC a week, ceiling ${usd(maxPrice)}, LMS leaf ${grantLeaf}`,
   );
-  const keeper = (await chain.read(vault, "keeper")) as { buy_rule: number; pay_rule: number };
-  const rules = { buy: keeper.buy_rule, pay: keeper.pay_rule };
+  const keeper = (await chain.read(vault, "keeper")) as {
+    buy_rule: number;
+    pay_rule: number;
+    max_price: bigint;
+  };
 
-  // 6. A keeper buy, paid by a separate fee account.
+  // The same buy as the hosted keeper: a fresh quote, out_min at most 0.5%
+  // under it, and one more try only after a failure that proves nothing landed.
+  run.step = 6;
   const feePayer = Keypair.random();
   await chain.friendbot(feePayer.publicKey());
   const amount = 10n * UNIT;
-  const outMin = minOutFloor(amount, maxPrice);
-  const buy = await submitCampCall(
-    chain,
-    feePayer,
-    calls.swap(camp, vault, camp.usdcIdx, camp.ustryIdx, amount, outMin),
-    vault,
-    agentSigner(chain, camp, agent, rules),
-  );
+  const buyer = { chain, feePayer: new LocalAccountFeePayer(feePayer), config: camp, agent };
+  const buy = await submitBuy(buyer, vault, keeper, amount, (error) => {
+    if (error instanceof TransactionFailedError) triedAgain(error.hash, "quoted again");
+    else say("  tried again", `quoted again after: ${causeOf(error)}`);
+  });
   const ustryBought = await balance(camp.ustry, vault);
-  say(
+  landed(
     "keeper buy",
-    `${usd(amount)} USDC -> ${usd(ustryBought)} pUSTRY (ML-DSA agent key)  ${link(buy.hash)}`,
+    buy.hash,
+    `${usd(amount)} USDC -> ${usd(ustryBought)} pUSTRY (ML-DSA agent key)`,
   );
 
-  // 7. Rogue keeper: each request is outside the pass and must be refused
-  // by the contracts, with the error code the rule implies.
+  // Each request is outside the pass and must be refused by the contracts,
+  // with the error code the rule implies.
+  run.step = 7;
+  const rules = { buy: keeper.buy_rule, pay: keeper.pay_rule };
   const rogue = await rogueKeeper(chain, camp, agent, feePayer.publicKey(), {
     camp: vault,
     rules,
@@ -219,13 +269,14 @@ async function main(): Promise<void> {
         `rogue keeper: "${r.name}" ${r.outcome} (code ${String(r.code)}, expected ${r.expected.join(" or ")})`,
       );
     }
+    run.refused++;
     say(
       "rogue keeper rejected",
       `${r.name}: Error(Contract, #${String(r.code)}) by the ${r.control ?? "?"}`,
     );
   }
 
-  // 8. Take out: camp -> entry wallet (owner, rule 0), sell, send with a memo.
+  run.step = 8;
   const takeLeaf = await nextLeaf(chain, vault);
   const takeOut = await submitCampCall(
     chain,
@@ -234,25 +285,16 @@ async function main(): Promise<void> {
     vault,
     ownerSigner(chain, camp, keys, takeLeaf),
   );
-  say(
+  landed(
     "taken out to the entry wallet",
-    `${usd(ustryBought)} pUSTRY, LMS leaf ${takeLeaf}  ${link(takeOut.hash)}`,
+    takeOut.hash,
+    `${usd(ustryBought)} pUSTRY, LMS leaf ${takeLeaf}`,
   );
-  const sellQuote = (await chain.read(camp.pool, "estimate_swap", [
-    u32(camp.ustryIdx),
-    u32(camp.usdcIdx),
-    u128(ustryBought),
-  ])) as bigint;
-  const sale = await chain.invoke(entry, camp.pool, "swap", [
-    addr(entry.publicKey()),
-    u32(camp.ustryIdx),
-    u32(camp.usdcIdx),
-    u128(ustryBought),
-    u128(saleFloor(sellQuote)),
-  ]);
-  say(
+  const { hash: saleHash, quoted } = await sell(entry, ustryBought);
+  landed(
     "sold in the entry wallet",
-    `${usd(ustryBought)} pUSTRY -> about ${usd(sellQuote)} USDC  ${link(sale.hash)}`,
+    saleHash,
+    `${usd(ustryBought)} pUSTRY -> about ${usd(quoted)} USDC`,
   );
   const exchange = Keypair.random();
   await chain.friendbot(exchange.publicKey());
@@ -267,13 +309,90 @@ async function main(): Promise<void> {
     ],
     Memo.id("424242"),
   );
-  say("sent to an exchange-like account", `100 XLM with memo 424242  ${link(send)}`);
-  say("done", `camp ${vault}, LMS mark now ${await nextLeaf(chain, vault)}`);
+  landed("sent to an exchange-like account", send, "100 XLM with memo 424242");
+
+  const mark = await nextLeaf(chain, vault);
+  const seconds = Math.round((Date.now() - run.started) / 1000);
+  const retried =
+    run.failed.length === 0 ? "" : `, plus ${run.failed.length} failed and tried again`;
+  process.stdout.write(
+    [
+      "",
+      `done in ${seconds} s: ${run.landed.length} testnet transactions${retried}; ${run.refused} rogue-keeper requests refused`,
+      "  owner keys (ML-DSA-65 + LMS): proved possession at the deploy, then granted the pass and took the bonds out under rule 0",
+      `  keeper key (ML-DSA-65 alone): bought ${usd(amount)} USDC of pUSTRY inside the pass; its ${run.refused} requests outside the pass were refused (codes above)`,
+      `  camp ${vault}  ${EXPLORER}/contract/${vault}`,
+      `  LMS leaves used: 0 (proof of possession), ${grantLeaf} (pass), ${takeLeaf} (take-out); next leaf ${mark}`,
+      "",
+    ].join("\n"),
+  );
+}
+
+/**
+ * Sells `bonds` pUSTRY on the pool with `saleFloor` under a fresh quote.
+ * When the price moved between the quote and the ledger (another trade on
+ * the shared pool), the sale fails having moved nothing; it is quoted and
+ * sent again, up to {@link SALE_TRIES} times.
+ */
+async function sell(entry: Keypair, bonds: bigint): Promise<{ hash: string; quoted: bigint }> {
+  for (let attempt = 1; ; attempt++) {
+    const quoted = (await chain.read(camp.pool, "estimate_swap", [
+      u32(camp.ustryIdx),
+      u32(camp.usdcIdx),
+      u128(bonds),
+    ])) as bigint;
+    try {
+      const sale = await chain.invoke(entry, camp.pool, "swap", [
+        addr(entry.publicKey()),
+        u32(camp.ustryIdx),
+        u32(camp.usdcIdx),
+        u128(bonds),
+        u128(saleFloor(quoted)),
+      ]);
+      return { hash: sale.hash, quoted };
+    } catch (error) {
+      if (!(error instanceof TransactionFailedError) || attempt >= SALE_TRIES) throw error;
+      triedAgain(
+        error.hash,
+        "the sale failed, most likely because the pool price moved between the quote and the sale; quoted again",
+      );
+    }
+  }
+}
+
+/** The reason a step stopped, in words. */
+function causeOf(err: unknown): string {
+  if (err instanceof TransactionFailedError) {
+    return `transaction ${err.hash} reached the ledger and failed; only its fee was spent (${link(err.hash)})`;
+  }
+  if (err instanceof SimulationError)
+    return `the contracts refused it in simulation: ${err.message}`;
+  const codes = (err as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response
+    ?.data?.extras?.result_codes;
+  if (codes !== undefined) return `Horizon refused the transaction: ${JSON.stringify(codes)}`;
+  if (err instanceof Error) return err.message;
+  return JSON.stringify(err);
 }
 
 main().catch((err: unknown) => {
+  const name = STEPS[run.step - 1];
+  const where =
+    name === undefined
+      ? "stopped before step 1"
+      : `stopped at step ${run.step} of ${STEPS.length} (${name})`;
+  const onChain =
+    run.landed.length === 0
+      ? "nothing of this run is on testnet yet"
+      : `the ${run.landed.length} transaction(s) above are on testnet and their links work${run.camp ? `; camp ${run.camp}` : ""}`;
   process.stderr.write(
-    `demo failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`,
+    [
+      "",
+      `${where}: ${causeOf(err)}`,
+      onChain,
+      "the testnet is shared and its public servers are busy at times: run npm run demo again (new keys each run)",
+      ...(process.env["DEBUG"] && err instanceof Error && err.stack ? [err.stack] : []),
+      "",
+    ].join("\n"),
   );
   process.exit(1);
 });

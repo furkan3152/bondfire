@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { scValToNative, xdr } from "@stellar/stellar-sdk";
-import { Chain, addr, minOutFloor, u128, u32 } from "@bondfire/core";
+import { Chain, addr, minOutFloor, toHex, u128, u32 } from "@bondfire/core";
 
 import {
   allowanceSince,
@@ -65,8 +65,6 @@ export interface CampState {
   windowLedgersLeft: number;
 }
 
-const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
-
 export async function listCamps(chain: Chain, cfg: NetworkConfig): Promise<string[]> {
   const count = Number(await chain.read(cfg.factory, "vault_count"));
   const camps: string[] = [];
@@ -88,7 +86,7 @@ export async function readCamp(
 ): Promise<CampState | { camp: string; skip: Ineligible }> {
   const keeper = (await chain.read(camp, "keeper")) as KeeperInfo | null | undefined;
   if (!keeper) return { camp, skip: "no_keeper" };
-  if (hex(keeper.agent_key_hash) !== cfg.agentKeyHash) return { camp, skip: "other_agent" };
+  if (toHex(keeper.agent_key_hash) !== cfg.agentKeyHash) return { camp, skip: "other_agent" };
   if (keeper.valid_until <= ledger) return { camp, skip: "expired" };
   const rule = (await chain.read(cfg.swapGuard, "rule", [addr(camp), u32(keeper.buy_rule)])) as {
     not_before: number;
@@ -164,22 +162,6 @@ export class LedgerClock {
   }
 }
 
-/** Retries an RPC read that the server refused as too heavy (-32001), with backoff. */
-async function withRetry<T>(read: () => Promise<T>, attempts = 4): Promise<T> {
-  for (let i = 1; ; i++) {
-    try {
-      return await read();
-    } catch (error) {
-      const busy =
-        typeof error === "object" &&
-        error !== null &&
-        (error as { code?: unknown }).code === -32001;
-      if (!busy || i >= attempts) throw error;
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
-    }
-  }
-}
-
 /** USDC transfers into the camp after `afterLedger`, oldest first. */
 export async function transfersIn(
   chain: Chain,
@@ -224,13 +206,12 @@ export async function transfersIn(
   // explicit windows (endLedger is exclusive).
   for (let start = startLedger; start <= health.latestLedger; start += EVENT_WINDOW) {
     const endLedger = Math.min(start + EVENT_WINDOW, health.latestLedger + 1);
-    let page = await withRetry(() =>
-      chain.rpc.getEvents({ filters, startLedger: start, endLedger, limit: 100 }),
-    );
+    // A request the server refuses as too heavy (-32001) is retried by `Chain`.
+    let page = await chain.rpc.getEvents({ filters, startLedger: start, endLedger, limit: 100 });
     take(page.events);
     while (page.events.length === 100) {
       const cursor = page.cursor;
-      page = await withRetry(() => chain.rpc.getEvents({ filters, cursor, limit: 100 }));
+      page = await chain.rpc.getEvents({ filters, cursor, limit: 100 });
       take(page.events.filter((e) => e.ledger < endLedger));
       if (page.events.some((e) => e.ledger >= endLedger)) break;
     }
@@ -266,7 +247,7 @@ export interface Quote {
 
 export async function quote(
   chain: Chain,
-  cfg: NetworkConfig,
+  cfg: Pick<NetworkConfig, "pool" | "usdcIdx" | "ustryIdx">,
   amount: bigint,
   maxPrice: bigint,
 ): Promise<Quote> {

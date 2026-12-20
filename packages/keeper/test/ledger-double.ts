@@ -33,6 +33,7 @@ export const cfg = {
   network: "testnet" as const,
   factory: contractId("factory"),
   mldsaVerifier: contractId("mldsa"),
+  lmsVerifier: contractId("lms"),
   spendingLimit: contractId("spending"),
   swapGuard: contractId("guard"),
   pool: contractId("pool"),

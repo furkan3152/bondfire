@@ -7,13 +7,25 @@ export default defineConfig({
     include: ["packages/*/test/**/*.test.ts", "apps/web/test/**/*.test.ts", "scripts/*.test.ts"],
     coverage: {
       provider: "v8",
-      include: ["packages/core/src/**"],
-      // Network I/O only (RPC, Horizon, friendbot). It runs for real in
-      // `npm run demo` against the testnet deployment (testnet workflow).
-      // The entry wallet's chain I/O (entry/wallet.ts) is covered against an
-      // in-memory ledger in packages/core/test/entry/wallet.test.ts.
-      exclude: ["packages/core/src/chain.ts"],
-      thresholds: { lines: 80 },
+      // The shared library and the keeper, whose buys move a camp's money.
+      include: ["packages/core/src/**", "packages/keeper/src/**"],
+      exclude: [
+        // Network I/O (RPC, Horizon, friendbot). It runs for real in
+        // `npm run demo` against the testnet deployment (testnet workflow);
+        // its pure parts (instruction margin, RPC retry, footprint miss)
+        // are tested in packages/core/test/chain.test.ts. The entry
+        // wallet's chain I/O (entry/wallet.ts) is covered against an
+        // in-memory ledger in packages/core/test/entry/wallet.test.ts.
+        "packages/core/src/chain.ts",
+        // The keeper's process entry point: argument parsing and wiring of
+        // the tested modules. The hosted service runs it, and its buy is
+        // `submitBuy`, tested in packages/keeper/test/fee-payer.test.ts.
+        "packages/keeper/src/cli.ts",
+      ],
+      thresholds: {
+        lines: 80,
+        "packages/keeper/src/**": { lines: 80 },
+      },
     },
   },
 });

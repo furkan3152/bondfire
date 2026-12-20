@@ -7,14 +7,15 @@ import {
   mlDsaKeyHash,
   mlDsaSigData,
   newSeed,
+  ownerLms,
   ownerLmsSeed,
   ownerMlDsa,
   seedToWords,
   wordsToSeed,
 } from "../src/keys.ts";
+import { toHex } from "../src/hex.ts";
 
 const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
-const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 describe("camp keys", () => {
   it("round-trips 32 bytes through 24 words", () => {
@@ -61,6 +62,26 @@ describe("camp keys", () => {
     expect(data).toHaveLength(1952 + 3309);
     expect(ml_dsa65.verify(data.slice(1952), msg, data.slice(0, 1952))).toBe(true);
     expect(mlDsaKeyHash(key.publicKey)).toHaveLength(32);
+  });
+
+  // Pinned values: a change to the derivation would make saved camp words
+  // open other keys than the camp's, so the camp could no longer be used.
+  it("derives the same owner keys and entry wallet from the same words, release after release", () => {
+    expect(toHex(ownerLms(SEED, "testnet").publicKey())).toBe(
+      "0000000600000003b7fd156318b969af361a4eafc02bbb5a25351729cbecc0213650c9dfdfd70b2cd2f363905136c94571ac4677dcbce8e1",
+    );
+    expect(toHex(ownerLms(SEED, "mainnet").publicKey())).toBe(
+      "00000006000000031f03de13f1d74445686cb9a53e21d89a7b89254b5410f7cf4dc2906ced101cad34d58fabe92c49420a1904ed0de2a0e5",
+    );
+    expect(toHex(mlDsaKeyHash(ownerMlDsa(SEED, "testnet").publicKey))).toBe(
+      "329e887033040cb618db7bcb6ea5792646b554f462ac82c712bde3241076b089",
+    );
+    expect(toHex(campSalt(SEED, "testnet"))).toBe(
+      "b1473cd631139079efa34c7919ed55a62d92f62365c0227ad8fcb8c90a9d7232",
+    );
+    expect(entryKeypair(SEED, "testnet").publicKey()).toBe(
+      "GBYJWRDOW3TPRKOIS4TVNDRCHDWIPEQ7GC3WA5NQRNGOFGTU6WRZ2E7R",
+    );
   });
 
   it("draws fresh random seeds", () => {

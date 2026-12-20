@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
@@ -19,6 +20,7 @@ import {
   MODEL_MIN_CAP,
   UNIT,
 } from "../src/constants.ts";
+import { agentFromSecret, campConfigOf, loadConfig } from "../src/config.ts";
 import { DecisionLog, parseRecordLine } from "../src/log.ts";
 import {
   canonical,
@@ -287,5 +289,50 @@ describe("decision records", () => {
       true,
     );
     expect(() => log.read("../etc/passwd")).toThrow(/not a contract/);
+  });
+});
+
+describe("deployment record and agent key", () => {
+  const repoRoot = new URL("../../../", import.meta.url);
+  /** A copy of config/testnet.json with `change` applied, in a temporary root. */
+  function rootWith(change: (file: { agent: { keyHash: string } }) => void): URL {
+    const file = JSON.parse(readFileSync(new URL("config/testnet.json", repoRoot), "utf8")) as {
+      agent: { keyHash: string };
+    };
+    change(file);
+    const root = mkdtempSync(join(tmpdir(), "bondfire-config-"));
+    mkdirSync(join(root, "config"));
+    writeFileSync(join(root, "config", "testnet.json"), JSON.stringify(file));
+    return pathToFileURL(`${root}/`);
+  }
+
+  it("reads the committed testnet record; a camp call names its real verifiers", () => {
+    const cfg = loadConfig("testnet", repoRoot, {});
+    const camp = campConfigOf(cfg);
+    expect(camp.lmsVerifier).toMatch(/^C[A-Z2-7]{55}$/);
+    expect(camp.lmsVerifier).not.toBe(camp.mldsaVerifier);
+    expect(camp.pool).toBe(cfg.pool);
+  });
+
+  it("refuses a record whose published agent key does not match its hash", () => {
+    const root = rootWith((f) => {
+      f.agent.keyHash = "00".repeat(32);
+    });
+    expect(() => loadConfig("testnet", root, {})).toThrow("does not match its hash");
+  });
+
+  it("refuses an agent secret that is not the published key, or not a 32-byte seed", () => {
+    const seed = new Uint8Array(32).fill(9);
+    const published = {
+      ...loadConfig("testnet", repoRoot, {}),
+      agentPublicKey: ml_dsa65.keygen(seed).publicKey,
+    };
+    expect(agentFromSecret(Buffer.from(seed).toString("hex"), published).publicKey).toEqual(
+      published.agentPublicKey,
+    );
+    expect(() => agentFromSecret("11".repeat(32), published)).toThrow(
+      "not the published agent key",
+    );
+    expect(() => agentFromSecret("abc", published)).toThrow("32-byte hex seed");
   });
 });

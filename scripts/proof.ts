@@ -6,7 +6,9 @@
  *
  * Every line prints the claim, the on-chain reference and PASS or FAIL from
  * a live read (Stellar RPC and Horizon). Nothing is signed or submitted: the
- * refusals in section 4 are simulations. Exits 1 if any check fails.
+ * refusals in section 4 are simulations. A check the RPC server keeps
+ * refusing to answer is NOT CHECKED. Exits 1 if any check fails or is
+ * not checked.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -14,9 +16,11 @@ import { rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry } from "../packages/core/src/auth.ts";
 import { calls, prepareCampCall, SimulationError } from "../packages/core/src/camp.ts";
-import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { Chain, NETWORKS, RpcRefusedError } from "../packages/core/src/chain.ts";
 import { fromHex, toHex } from "../packages/core/src/hex.ts";
 import { addr, u32 } from "../packages/core/src/scval.ts";
+import { toDecimal } from "../packages/core/src/entry/units.ts";
+import { PERIOD } from "../packages/keeper/src/constants.ts";
 
 interface Config {
   deployedAt: string;
@@ -37,21 +41,8 @@ interface Config {
 const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
 ) as Config;
+// `Chain` tries a read again when the public RPC refuses a burst.
 const chain = new Chain(NETWORKS.testnet);
-
-// The public RPC refuses bursts now and then: each read is tried up to four
-// times. An error the contract itself returns is an Error and is not retried.
-const readOnce = chain.read.bind(chain);
-chain.read = async (...args: Parameters<typeof readOnce>) => {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await readOnce(...args);
-    } catch (err) {
-      if (err instanceof Error || attempt === 3) throw err;
-      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
-    }
-  }
-};
 const EXPLORER = "https://stellar.expert/explorer/testnet";
 const txLink = (hash: string) => `${EXPLORER}/tx/${hash}`;
 const contractLink = (id: string) => `${EXPLORER}/contract/${id}`;
@@ -60,8 +51,14 @@ const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const UNVALIDATED_CONTEXT = 3002;
 /** The ML-DSA-65 verifier's `BadSigLength`: the placeholder signature's refusal. */
 const ML_DSA_BAD_SIG_LENGTH = 5101;
-/** One week in ledgers, the vault's `PERIOD`. */
-const PERIOD = 120_960;
+
+/** Base units (7 decimals) as a plain decimal, integers only: 481259 -> "0.0481259". */
+const decimal = (n: bigint) => toDecimal(n).replace(/\.?0+$/, "");
+/** Base units with the amount they stand for: `100000000 (10 USDC)`. */
+function units(raw: unknown, code: string): string {
+  const n = typeof raw === "bigint" ? raw : /^\d+$/.test(text(raw)) ? BigInt(text(raw)) : null;
+  return n === null ? `${text(raw) || "?"} ${code} units` : `${n} (${decimal(n)} ${code})`;
+}
 
 /**
  * Transactions on record, each with the shape it must have. They were
@@ -84,12 +81,22 @@ function check(ok: boolean, claim: string, refs: string[]): void {
 function section(title: string): void {
   process.stdout.write(`\n${title}\n`);
 }
-/** Runs a check; an exception (network, missing contract) is a FAIL. */
+let unread = 0;
+/**
+ * Runs a check. An RPC server that keeps refusing says nothing about the
+ * claim, so that check is NOT CHECKED rather than FAIL; any other exception
+ * (missing contract, wrong data) is a FAIL.
+ */
 async function attempt(claim: string, run: () => Promise<void>): Promise<void> {
   try {
     await run();
   } catch (err) {
-    check(false, claim, [`error: ${err instanceof Error ? err.message : String(err)}`]);
+    if (err instanceof RpcRefusedError) {
+      unread++;
+      process.stdout.write(`[NOT CHECKED] ${claim}\n       ${err.message}\n`);
+      return;
+    }
+    check(false, claim, [`error: ${err instanceof Error ? err.message : JSON.stringify(err)}`]);
   }
 }
 
@@ -244,7 +251,20 @@ async function owner(camp: Camp): Promise<void> {
       `signer 1: ML-DSA-65 verifier ${config.contracts.mldsaVerifier}`,
       `signer 2: LMS verifier       ${config.contracts.lmsVerifier}`,
       "with no policy, OpenZeppelin stellar-accounts requires every signer of the rule",
+      "Rust tests: vault owner_needs_both_sigs and owner_sig_rejected_with_wrong_lms_signature,",
+      "integration owner_auth_rejects_another_mldsa_key (a valid ML-DSA signature of another key)",
     ]);
+  });
+  await attempt("an owner action with no owner signature is refused", async () => {
+    const call = calls.transfer(config.assets.usdc, camp.id, config.deployer, 1n);
+    const r = await simulateAs(camp, call, 0, []);
+    check(
+      r.refused && r.codes[0] === UNVALIDATED_CONTEXT,
+      "an owner action (moving 1 USDC unit out) under rule 0 with no owner signature is refused",
+      [
+        `refused with Error(Contract, #${r.codes.join(", #")}) - ${r.detail} (simulated, nothing is sent)`,
+      ],
+    );
   });
 }
 
@@ -281,7 +301,7 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
       [
         `get_context_rule(${buy}): CallContract ${text(field(rule, "context_type", 1))}`,
         `signer: ML-DSA-65 key hash ${signers[0]?.key ?? "?"} (config agent.keyHash)`,
-        `swap guard ${config.contracts.swapGuard}: per buy max ${text(field(terms, "per_buy_max"))}, price ceiling ${text(field(terms, "max_price"))} (7 decimals)`,
+        `swap guard ${config.contracts.swapGuard}: per buy max ${units(field(terms, "per_buy_max"), "USDC")}, price ceiling ${units(field(terms, "max_price"), "USDC per pUSTRY")}`,
       ],
     );
   });
@@ -305,8 +325,8 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
       "the keeper pay rule covers only USDC calls, under the spending-limit policy and the swap guard",
       [
         `get_context_rule(${pay}): CallContract ${text(field(rule, "context_type", 1))}`,
-        `spending limit ${config.contracts.spendingLimit}: ${text(field(limit, "spending_limit"))} per ${text(field(limit, "period_ledgers"))} ledgers (one week)`,
-        `spent in the current window: ${text(field(limit, "cached_total_spent"))}`,
+        `spending limit ${config.contracts.spendingLimit}: ${units(field(limit, "spending_limit"), "USDC")} per ${text(field(limit, "period_ledgers"))} ledgers (one week)`,
+        `spent in the current window: ${units(field(limit, "cached_total_spent"), "USDC")}`,
       ],
     );
   });
@@ -315,11 +335,24 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
 
 // ---------- 4. the keeper cannot withdraw ----------
 
-/** Simulates `call` authorized by the keeper's key alone under `rule`. */
-async function keeperAttempt(
+/**
+ * The keeper's real public key hash with a placeholder signature: the
+ * keeper's private key is not needed to see where the camp refuses.
+ */
+const KEEPER_PLACEHOLDER = [
+  {
+    verifier: config.contracts.mldsaVerifier,
+    keyData: fromHex(config.agent.keyHash),
+    sigData: new Uint8Array(64),
+  },
+];
+
+/** Simulates `call` authorized under `rule` by `signatures` (the keeper's key by default). */
+async function simulateAs(
   camp: Camp,
   call: ReturnType<typeof calls.transfer>,
   rule: number,
+  signatures = KEEPER_PLACEHOLDER,
 ): Promise<{ refused: boolean; codes: number[]; detail: string }> {
   try {
     await prepareCampCall(chain, config.deployer, call, camp.id, (entry, latest) =>
@@ -327,15 +360,7 @@ async function keeperAttempt(
         networkPassphrase: chain.network.passphrase,
         expirationLedger: latest + 12,
         ruleIds: new Array<number>(countInvocations(entry.rootInvocation)).fill(rule),
-        // The keeper's real public key hash with a placeholder signature: the
-        // keeper's private key is not needed to see where the camp refuses.
-        sign: () => [
-          {
-            verifier: config.contracts.mldsaVerifier,
-            keyData: fromHex(config.agent.keyHash),
-            sigData: new Uint8Array(64),
-          },
-        ],
+        sign: () => signatures,
       }),
     );
     return { refused: false, codes: [], detail: "simulation passed" };
@@ -423,9 +448,9 @@ async function noWithdraw(camp: Camp, rules: { buy: number; pay: number }): Prom
   for (const [claim, make, rule, why, unit] of structural) {
     await attempt(`keeper refused: ${claim}`, async () => {
       const { call, all } = await make();
-      const r = await keeperAttempt(camp, call, rule);
+      const r = await simulateAs(camp, call, rule);
       const amount =
-        all === null ? "" : ` (${all} ${unit} units, the camp's balance at this moment)`;
+        all === null ? "" : ` (${units(all, unit)}, the camp's balance at this moment)`;
       check(r.refused && r.codes[0] === UNVALIDATED_CONTEXT, `keeper refused: ${claim}`, [
         `refused with Error(Contract, #${r.codes.join(", #")})${amount} - ${r.detail}`,
         ...why,
@@ -434,22 +459,30 @@ async function noWithdraw(camp: Camp, rules: { buy: number; pay: number }): Prom
   }
   await attempt("keeper refused: moving USDC under the keeper pay rule", async () => {
     const { call, all } = await takeAll();
-    const r = await keeperAttempt(camp, call, rules.pay);
+    const r = await simulateAs(camp, call, rules.pay);
     check(
       r.refused && r.codes.includes(ML_DSA_BAD_SIG_LENGTH),
       `keeper refused: moving all of the camp's USDC under the keeper pay rule (${rules.pay}), here at the signature check`,
       [
-        `refused with Error(Contract, #${r.codes.join(", #")}) (${all} USDC units) - ${r.detail}`,
+        `refused with Error(Contract, #${r.codes.join(", #")}) (${units(all, "USDC")}) - ${r.detail}`,
         "this rule does cover USDC calls, so the call reaches the signature check, which the",
         "placeholder signature fails (#5101 is the ML-DSA verifier's BadSigLength). With a valid",
         "keeper signature it is still refused: #3221 from the spending limit when the amount is",
-        "more than what is left of the weekly limit, otherwise #5202 from the swap guard. The",
-        "'rogue keeper rejected' lines of `npm run demo` show this with throwaway keys, and so do",
+        "more than what is left of the weekly limit, otherwise #5202 from the swap guard; so do",
         "the Rust tests vault agent_transfer_without_swap_fails and swap-guard",
         "agent_transfer_to_stranger_fails",
       ],
     );
   });
+  process.stdout.write(
+    [
+      "       Signed with a real keeper key, not a placeholder: the Rogue keeper in the live app",
+      "       https://bondfire-practice.onrender.com (hosted keeper key, simulated) and the",
+      "       'rogue keeper rejected' lines of npm run demo (throwaway key), with codes such as",
+      "       #3221 spending limit, #5202 and #5205 swap guard.",
+      "",
+    ].join("\n"),
+  );
 }
 
 // ---------- 5. transactions on record ----------
@@ -506,13 +539,17 @@ async function recorded(hash: string) {
   };
 }
 
-async function history(camp: string): Promise<void> {
+async function history(camp: string | undefined): Promise<void> {
   section("5. Real transactions on record (read back from Horizon)");
+  const live = camp === undefined ? "" : `; sections 2-4 read the live camp ${camp}`;
+  process.stdout.write(
+    `       recorded transactions of earlier camps, each camp shown on its line${live}\n`,
+  );
   const owners = [config.contracts.mldsaVerifier, config.contracts.lmsVerifier];
   const both = (s: { verifier: string }[]) =>
     s.length === 2 && owners.every((v) => s.some((x) => x.verifier === v));
   const when = (t: HorizonTx) =>
-    `ledger ${t.ledger}, ${t.created_at}, fee ${t.fee_charged} stroops, paid by ${t.source_account}`;
+    `ledger ${t.ledger}, ${t.created_at}, fee ${t.fee_charged} stroops (${decimal(BigInt(t.fee_charged))} XLM), paid by ${t.source_account}`;
 
   await attempt("a camp was deployed through the factory", async () => {
     const r = await recorded(RECORDED.campDeploy);
@@ -532,7 +569,7 @@ async function history(camp: string): Promise<void> {
         both(r.signers),
       "the owner granted a keeper's pass, signed under rule 0 by ML-DSA-65 and LMS",
       [
-        `${r.contract}.grant_keeper(agent ${hex(r.args[0])}, weekly ${text(r.args[1])}, ceiling ${text(r.args[2])}, until ledger ${text(r.args[3])})`,
+        `${r.contract}.grant_keeper(agent ${hex(r.args[0])}, weekly ${units(r.args[1], "USDC")}, ceiling ${units(r.args[2], "USDC per pUSTRY")}, until ledger ${text(r.args[3])})`,
         `camp auth: rules [${r.ruleIds.join(", ")}], verifiers ${r.signers.map((s) => s.verifier).join(" + ")}`,
         when(r.tx),
         txLink(RECORDED.ownerGrant),
@@ -553,7 +590,7 @@ async function history(camp: string): Promise<void> {
         usdcOut?.to === config.pool.address,
       "the keeper bought pUSTRY for a camp with its ML-DSA-65 key alone (fee account shown below)",
       [
-        `${r.contract}.swap(camp ${r.account}, USDC -> pUSTRY, in ${text(r.args[3])}, out_min ${text(r.args[4])})`,
+        `${r.contract}.swap(camp ${r.account}, USDC -> pUSTRY, in ${units(r.args[3], "USDC")}, out_min ${units(r.args[4], "pUSTRY")})`,
         `camp auth: rules [${r.ruleIds.join(", ")}], one signer: keeper key hash ${r.signers[0]?.key ?? "?"}`,
         `USDC moved: ${usdcOut?.amount ?? "?"} from the camp to the pool`,
         when(r.tx),
@@ -572,7 +609,7 @@ async function history(camp: string): Promise<void> {
         both(r.signers),
       "the owner took pUSTRY out of a camp, signed under rule 0 by ML-DSA-65 and LMS",
       [
-        `${r.contract}.transfer(from camp ${r.account}, to ${text(r.args[1])}, ${text(r.args[2])})`,
+        `${r.contract}.transfer(from camp ${r.account}, to ${text(r.args[1])}, ${units(r.args[2], "pUSTRY")})`,
         `camp auth: rules [${r.ruleIds.join(", ")}], verifiers ${r.signers.map((s) => s.verifier).join(" + ")}`,
         when(r.tx),
         txLink(RECORDED.ownerTakeOut),
@@ -608,7 +645,8 @@ async function history(camp: string): Promise<void> {
       `[INFO] recent keeper buys not read: ${err instanceof Error ? err.message : String(err)}\n`,
     );
   }
-  process.stdout.write(`[INFO] camp checked above: ${contractLink(camp)}\n`);
+  if (camp !== undefined)
+    process.stdout.write(`[INFO] camp checked above: ${contractLink(camp)}\n`);
 }
 
 // ---------- main ----------
@@ -634,21 +672,27 @@ async function main(): Promise<void> {
     const rules = await keeperRules(camp);
     await noWithdraw(camp, rules);
   }
-  await history(camp?.id ?? "none");
+  await history(camp?.id);
 
   section("Not claimed (see README, 'Real, testnet stand-in, unfinished')");
   process.stdout.write(
     "       no mainnet deployment yet; pUSTRY is a testnet stand-in for USTRY; unaudited\n",
   );
-  process.stdout.write(
-    `\n${failures === 0 ? "all checks passed" : `${failures} check(s) failed`}\n`,
-  );
-  if (failures > 0) process.exit(1);
+  const lines: string[] = [];
+  if (failures > 0) lines.push(`${failures} check(s) failed`);
+  if (unread > 0)
+    lines.push(`${unread} check(s) could not be read from the testnet RPC; ${RUN_AGAIN}`);
+  process.stdout.write(`\n${lines.length === 0 ? "all checks passed" : lines.join("\n")}\n`);
+  if (failures > 0 || unread > 0) process.exit(1);
 }
 
+const RUN_AGAIN = "run npm run proof again";
+
 main().catch((err: unknown) => {
-  process.stderr.write(
-    `proof failed: ${err instanceof Error ? (err.stack ?? err.message) : JSON.stringify(err)}\n`,
-  );
+  const message = err instanceof Error ? err.message : JSON.stringify(err);
+  const hint = err instanceof RpcRefusedError ? `\n${RUN_AGAIN}` : "";
+  process.stderr.write(`proof stopped: ${message}${hint}\n`);
+  if (process.env.DEBUG && err instanceof Error && err.stack)
+    process.stderr.write(`${err.stack}\n`);
   process.exit(1);
 });

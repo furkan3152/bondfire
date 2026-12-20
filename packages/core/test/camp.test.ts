@@ -1,24 +1,36 @@
 import { readFileSync } from "node:fs";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import { Address, Networks, StrKey, inspectAuthEntry, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  Keypair,
+  Networks,
+  StrKey,
+  inspectAuthEntry,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
 import { authDigest, entrySignaturePayload } from "../src/auth.ts";
 import {
   AGENT_AUTH_LEDGERS,
+  DEPLOY_TRIES,
   OWNER_AUTH_LEDGERS,
   SimulationError,
   agentSigner,
   calls,
+  deployCamp,
   diagnosticCodes,
   minOutFloor,
   ownerSigner,
   popMessage,
   type CampConfig,
 } from "../src/camp.ts";
-import { Chain, NETWORKS } from "../src/chain.ts";
+import { Chain, NETWORKS, type SorobanResult } from "../src/chain.ts";
+import { TransactionFailedError } from "../src/entry/failure.ts";
 import { mlDsaFromSeed, mlDsaKeyHash } from "../src/keys.ts";
 import { struct, u32 } from "../src/scval.ts";
+import { toHex } from "../src/hex.ts";
 import { LmsKey, signatureLeaf, verify as lmsVerify } from "../src/lms.ts";
 
 const vectors = JSON.parse(
@@ -29,7 +41,6 @@ const v = (k: string): string => {
   if (value === undefined) throw new Error(`missing ${k}`);
   return value;
 };
-const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 const CAMP = v("account");
 const config: CampConfig = {
@@ -296,5 +307,93 @@ describe("simulation errors", () => {
         }),
       });
     expect(diagnosticCodes([event(5202), event(3002), event(5202)])).toEqual([5202, 3002]);
+  });
+});
+
+describe("deployCamp (real ML-DSA-65 and LMS, a factory double)", () => {
+  const keys = {
+    mldsa: mlDsaFromSeed(new Uint8Array(32).fill(5)),
+    lms: LmsKey.fromSeed(new Uint8Array(16).fill(6), new Uint8Array(32).fill(7)),
+  };
+  const salt = new Uint8Array(32).fill(8);
+  const FACTORY = config.mldsaVerifier;
+
+  /**
+   * The factory's `predict_address` and `deploy`: `deploy` fails with the
+   * next entry of `failures` (a footprint miss unless given) and then
+   * returns `deployed`.
+   */
+  function factory(failures: TransactionFailedError[] = [], deployed = CAMP) {
+    const sent: Uint8Array[][] = [];
+    const fake = {
+      network: NETWORKS.testnet,
+      read: (contract: string, method: string) =>
+        contract === FACTORY && method === "predict_address"
+          ? Promise.resolve(CAMP)
+          : Promise.reject(new Error(`unexpected read ${method}`)),
+      invoke: (_source: Keypair, contract: string, method: string, args: xdr.ScVal[]) => {
+        if (contract !== FACTORY || method !== "deploy") throw new Error(`unexpected ${method}`);
+        sent.push(args.map((a) => scValToNative(a) as Uint8Array));
+        const failure = failures.shift();
+        if (failure !== undefined) return Promise.reject(failure);
+        return Promise.resolve<SorobanResult>({
+          hash: "deploy",
+          ledger: 1,
+          returnValue: new Address(deployed).toScVal(),
+        });
+      },
+    };
+    return { fake, sent };
+  }
+  const miss = (n: number) => new TransactionFailedError(String(n).repeat(64), true);
+
+  it("sends both proofs of possession over the camp's pop message, LMS at leaf 0", async () => {
+    const { fake, sent } = factory();
+    const out = await deployCamp(fake, Keypair.random(), FACTORY, keys, salt);
+    expect(out.camp).toBe(CAMP);
+    const [keyHash, lmsKey, mldsaPop, lmsPop, sentSalt] = sent[0] ?? [];
+    if (!keyHash || !lmsKey || !mldsaPop || !lmsPop || !sentSalt) throw new Error("missing args");
+    const message = popMessage(Networks.TESTNET, CAMP, keyHash, lmsKey);
+    expect(toHex(keyHash)).toBe(toHex(mlDsaKeyHash(keys.mldsa.publicKey)));
+    expect(toHex(lmsKey)).toBe(toHex(keys.lms.publicKey()));
+    expect(mlDsaVerifies(mldsaPop, message)).toBe(true);
+    expect(signatureLeaf(lmsPop)).toBe(0);
+    expect(lmsVerify(lmsKey, message, lmsPop)).toBe(true);
+    expect(toHex(sentSalt)).toBe(toHex(salt));
+  });
+
+  it("sends the same signed bytes again after a footprint miss; leaf 0 signs once", async () => {
+    const { fake, sent } = factory([miss(1), miss(2)]);
+    const missed: string[] = [];
+    await deployCamp(fake, Keypair.random(), FACTORY, keys, salt, (m) => missed.push(m.hash));
+    expect(sent).toHaveLength(DEPLOY_TRIES);
+    const asHex = sent.map((args) => args.map(toHex));
+    expect(asHex[1]).toEqual(asHex[0]);
+    expect(asHex[2]).toEqual(asHex[0]);
+    expect(missed).toEqual([miss(1).hash, miss(2).hash]);
+  });
+
+  it("stops after the last try, and at once on a failure that is not a footprint miss", async () => {
+    const misses = Array.from({ length: DEPLOY_TRIES }, (_, i) => miss(i + 1));
+    const last = misses.at(-1);
+    const tooMany = factory(misses);
+    await expect(deployCamp(tooMany.fake, Keypair.random(), FACTORY, keys, salt)).rejects.toBe(
+      last,
+    );
+    expect(tooMany.sent).toHaveLength(DEPLOY_TRIES);
+
+    const other = factory([new TransactionFailedError("f".repeat(64), false)]);
+    await expect(deployCamp(other.fake, Keypair.random(), FACTORY, keys, salt)).rejects.toThrow(
+      "ended FAILED",
+    );
+    expect(other.sent).toHaveLength(1);
+  });
+
+  it("refuses a camp at another address than the predicted one", async () => {
+    const elsewhere = StrKey.encodeContract(Buffer.alloc(32, 9));
+    const { fake } = factory([], elsewhere);
+    await expect(deployCamp(fake, Keypair.random(), FACTORY, keys, salt)).rejects.toThrow(
+      `factory deployed ${elsewhere}, expected ${CAMP}`,
+    );
   });
 });

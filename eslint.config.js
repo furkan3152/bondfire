@@ -10,7 +10,6 @@ export default tseslint.config(
       "contracts/**",
       "wasm/**",
       "coverage/**",
-      "**/*.mjs",
     ],
   },
   js.configs.recommended,
@@ -25,4 +24,20 @@ export default tseslint.config(
     },
   },
   { files: ["eslint.config.js", "vitest.config.ts"], ...tseslint.configs.disableTypeChecked },
+  // The repository checks CI runs with plain Node: linted, not type-checked.
+  {
+    files: ["**/*.mjs"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      ...tseslint.configs.disableTypeChecked.languageOptions,
+      globals: {
+        process: "readonly",
+        console: "readonly",
+        URL: "readonly",
+        fetch: "readonly",
+        Buffer: "readonly",
+        setTimeout: "readonly",
+      },
+    },
+  },
 );

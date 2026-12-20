@@ -112,6 +112,116 @@ export function assembleWithMargin(
     .build();
 }
 
+/** Tries of one RPC read before its refusal is thrown. */
+const RPC_ATTEMPTS = 4;
+/** Wait before the second try; it doubles before each later one (1 s, 2 s, 4 s). */
+const RPC_FIRST_DELAY_MS = 1_000;
+
+/** An RPC request the server refused, with its answer in words. */
+export class RpcRefusedError extends Error {
+  override readonly name = "RpcRefusedError";
+
+  constructor(
+    readonly method: string,
+    readonly answer: unknown,
+  ) {
+    super(`the Stellar RPC server refused ${method}: ${describeRefusal(answer)}`);
+  }
+}
+
+function describeRefusal(answer: unknown): string {
+  if (answer instanceof Error) return answer.message;
+  try {
+    return JSON.stringify(answer);
+  } catch {
+    return String(answer);
+  }
+}
+
+/**
+ * True for a refusal that says nothing about the request itself: a JSON-RPC
+ * error object (the SDK rejects with the server's `error` member as it is,
+ * not an Error; the public testnet RPC answers bursts this way, for example
+ * -32001 "too heavy"), or an HTTP 429 or 5xx answer. A contract's own
+ * refusal is a simulation result, not a rejection, so it is never retried.
+ */
+export function isRpcRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return true;
+  const status = (error as { response?: { status?: unknown } }).response?.status;
+  return typeof status === "number" && (status === 429 || status >= 500);
+}
+
+/**
+ * Runs `request` and tries it again, with backoff, while the server refuses
+ * it ({@link isRpcRefusal}); any other failure is thrown at once. The last
+ * refusal is thrown as an {@link RpcRefusedError}, so it reads in words.
+ * Only for requests that change nothing: a read or a simulation.
+ */
+export async function retryRpc<T>(
+  method: string,
+  request: () => Promise<T>,
+  attempts = RPC_ATTEMPTS,
+  firstDelayMs = RPC_FIRST_DELAY_MS,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!isRpcRefusal(error)) throw error;
+      if (attempt >= attempts) throw new RpcRefusedError(method, error);
+      await new Promise((r) => setTimeout(r, firstDelayMs * 2 ** (attempt - 1)));
+    }
+  }
+}
+
+/**
+ * The SDK's RPC client with {@link retryRpc} on every read this repository
+ * makes: the low-level requests the SDK's public reads (such as `getAccount`
+ * and `getContractWasmByContractId`) call, plus `getNetwork`, `getFeeStats`
+ * and `getHealth`, which call the server directly. `sendTransaction` is never
+ * retried here: whether a refused send landed is decided by its caller from
+ * the transaction hash. Its refusal still becomes an {@link RpcRefusedError}.
+ */
+class RetryingRpcServer extends rpc.Server {
+  override _getLedgerEntries(...keys: xdr.LedgerKey[]) {
+    return retryRpc("getLedgerEntries", () => super._getLedgerEntries(...keys));
+  }
+  override _getTransaction(hash: string) {
+    return retryRpc("getTransaction", () => super._getTransaction(hash));
+  }
+  override _getEvents(request: rpc.Api.GetEventsRequest) {
+    return retryRpc("getEvents", () => super._getEvents(request));
+  }
+  override _getLatestLedger() {
+    return retryRpc("getLatestLedger", () => super._getLatestLedger());
+  }
+  override _getLedgers(request: rpc.Api.GetLedgersRequest) {
+    return retryRpc("getLedgers", () => super._getLedgers(request));
+  }
+  override _getTransactions(request: rpc.Api.GetTransactionsRequest) {
+    return retryRpc("getTransactions", () => super._getTransactions(request));
+  }
+  override getNetwork() {
+    return retryRpc("getNetwork", () => super.getNetwork());
+  }
+  override getFeeStats() {
+    return retryRpc("getFeeStats", () => super.getFeeStats());
+  }
+  override getHealth() {
+    return retryRpc("getHealth", () => super.getHealth());
+  }
+  override _simulateTransaction(...args: Parameters<rpc.Server["_simulateTransaction"]>) {
+    return retryRpc("simulateTransaction", () => super._simulateTransaction(...args));
+  }
+  override async _sendTransaction(...args: Parameters<rpc.Server["_sendTransaction"]>) {
+    try {
+      return await super._sendTransaction(...args);
+    } catch (error) {
+      throw error instanceof Error ? error : new RpcRefusedError("sendTransaction", error);
+    }
+  }
+}
+
 export class Chain {
   readonly rpc: rpc.Server;
   readonly horizon: Horizon.Server;
@@ -121,7 +231,7 @@ export class Chain {
     options: ChainOptions = {},
   ) {
     const allowHttp = options.allowHttp === true;
-    this.rpc = new rpc.Server(network.rpcUrl, { allowHttp });
+    this.rpc = new RetryingRpcServer(network.rpcUrl, { allowHttp });
     this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp });
   }
 

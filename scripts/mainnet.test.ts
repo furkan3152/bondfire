@@ -3,7 +3,7 @@
  * line routing, the wasm checksum gate, the contract address prediction
  * and the stellar.toml reader. No network.
  *
- *   npx vitest run --config scripts/vitest.config.ts
+ *   npx vitest run scripts
  */
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

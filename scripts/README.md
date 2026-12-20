@@ -1,0 +1,11 @@
+# Scripts
+
+Run from the repository root; the `npm run` names are in `package.json`. Results are in [AGENTS.md](../AGENTS.md).
+
+- **Try and check, no key:** [`proof.ts`](proof.ts) (`npm run proof`, read-only check of every README claim), [`check-deployment.ts`](check-deployment.ts) (`npm run check:testnet`), [`check-registry.mjs`](check-registry.mjs) (`npm run check:registry`), [`mainnet-check.ts`](mainnet-check.ts) (read-only mainnet inputs).
+- **Run with throwaway keys:** [`demo.ts`](demo.ts) (`npm run demo`, testnet), [`quickstart.ts`](quickstart.ts) (`npm run demo:local`, a local network).
+- **Your own camp:** [`exit.ts`](exit.ts) (`npm run exit`, take everything out from the 24 words; see [EXIT.md](../docs/EXIT.md)).
+- **Deploy:** [`deploy.ts`](deploy.ts), [`deploy-mainnet.ts`](deploy-mainnet.ts), [`mainnet-estimate.ts`](mainnet-estimate.ts), [`build-contracts.sh`](build-contracts.sh), [`testnet-exchange.ts`](testnet-exchange.ts).
+- **CI checks:** `check-*.mjs`, [`check-contract-wasm.sh`](check-contract-wasm.sh), [`wasm-sums.ts`](wasm-sums.ts).
+
+Tests: `npx vitest run scripts`.
