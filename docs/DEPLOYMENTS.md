@@ -1,6 +1,6 @@
 # Deployments
 
-Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The source of truth is [`config/testnet.json`](../config/testnet.json), written by `npm run deploy:testnet`; this page copies it. `npm run check:testnet` and `npm run proof` compare the chain with these values and with the wasm in [`wasm/`](../wasm/).
+Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The source of truth is [`config/testnet.json`](../config/testnet.json), written by `npm run deploy:testnet`; this page copies it. `npm run check:testnet` and `npm run proof` compare the chain with these values and with the wasm in [`wasm/`](../wasm/); `npm run check:registry` does the same for the Stellar Registry entries below.
 
 ## Mainnet
 
@@ -32,6 +32,43 @@ The factory pins the vault wasm hash (`vault_wasm_hash()`) and the configuration
 | pUSTRY/USDC pool, created through the Aquarius testnet router, fee 0.30% | [`CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4`](https://stellar.expert/explorer/testnet/contract/CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4), wasm `bc9664e66f4d73eddb2657965e64fa4e99d3cc1455c14f89beee7ba0a086586b` |
 | Aquarius testnet router                                                  | [`CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD`](https://stellar.expert/explorer/testnet/contract/CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD)                                                                          |
 
+### Stellar Registry
+
+The six Bondfire wasm are published to the [Stellar Registry](https://stellar.rgstry.xyz) on testnet, and the six shared contracts above are registered there by name. Both were done on 2026-12-20 with the official registry CLI (`stellar-registry-cli` 0.3.3, the `stellar registry` plugin) by the deployer account, in the open `unverified` channel: names without that prefix belong to the managed registry, which needs approval. The root registry [`CAAXJETKPYAATU4HVVQUTE2FFBULNFGZNEOC3MS635U5K3GZLAY2HI4M`](https://stellar.expert/explorer/testnet/contract/CAAXJETKPYAATU4HVVQUTE2FFBULNFGZNEOC3MS635U5K3GZLAY2HI4M) resolves `unverified` to the channel contract [`CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S`](https://stellar.expert/explorer/testnet/contract/CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S), which holds the entries. The record is in `config/testnet.json` under `registry`.
+
+`npm run check:registry` (read-only, no key) asks the registry for each name and fails unless the wasm hash it returns for each version equals `wasm/SHA256SUMS`, the current version is the recorded one, each registered contract ID is one the deployment record in `config/testnet.json` names (`contracts` or `assets.ustry`) and its name resolves to it, and that contract runs the recorded wasm. Each problem is reported on its own `FAIL` line. The testnet workflow runs it. Anyone can read the same entries with Stellar CLI 30.0.1 alone, without the registry plugin or a key (the source account is only used for simulation; nothing is sent):
+
+```sh
+stellar contract invoke --id CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S \
+  --source-account GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF --network testnet --send=no \
+  -- fetch_hash --wasm_name bondfire-vault --version '"0.1.0"'
+# "d797338f1466207e974fdcf5b759c1eaa1462eece78a115124d0673e77f7746c"
+```
+
+Published wasm (`stellar registry publish`):
+
+| Name                                     | Version | File in `wasm/`                    | Transaction                                                                                                                      |
+| ---------------------------------------- | ------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `unverified/bondfire-factory`            | 0.1.0   | `bondfire_factory.wasm`            | [`113186ca…b1d130`](https://stellar.expert/explorer/testnet/tx/113186ca2b1d065b4463adf3f0ffc43434bd01a670a6822bcbf04a2c82b1d130) |
+| `unverified/bondfire-vault`              | 0.1.0   | `bondfire_vault.wasm`              | [`acb7f0ba…d17602`](https://stellar.expert/explorer/testnet/tx/acb7f0ba77b8e0b5bfe76c6b1c3d96b43609c4675b72b6f819add9b0b7d17602) |
+| `unverified/bondfire-verifier-ml-dsa-65` | 0.1.0   | `bondfire_verifier_ml_dsa_65.wasm` | [`f949a139…045880`](https://stellar.expert/explorer/testnet/tx/f949a1391f4781706012c0aebc8aaab80029f674f3d318b744fb564a3c045880) |
+| `unverified/bondfire-verifier-lms`       | 0.1.0   | `bondfire_verifier_lms.wasm`       | [`d26fb2ce…a915f9`](https://stellar.expert/explorer/testnet/tx/d26fb2ce77093910d671df7d1e00fd55dfb0a58219ee11f0b4eec12b66a915f9) |
+| `unverified/bondfire-swap-guard`         | 0.1.0   | `bondfire_swap_guard.wasm`         | [`e9a35013…37dc4d`](https://stellar.expert/explorer/testnet/tx/e9a35013c40f94be45b3b243678567985bad22b51a926e7999e8af3ccd37dc4d) |
+| `unverified/bondfire-practice-token`     | 0.1.0   | `bondfire_practice_token.wasm`     | [`2a15e683…45c25e`](https://stellar.expert/explorer/testnet/tx/2a15e68301894fe9d7099d7b524496c0debdd72e4016762eec5d17b6fb45c25e) |
+
+Registered contracts (`stellar registry register-contract`):
+
+| Name                                     | Contract                                     | ID                                                         | Transaction                                                                                                                      |
+| ---------------------------------------- | -------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `unverified/bondfire-factory`            | Factory                                      | `CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH` | [`ecef4d58…bfaec7`](https://stellar.expert/explorer/testnet/tx/ecef4d58ba2e75f12fc554cfab225b872458adc07844164ff6731ee5efbfaec7) |
+| `unverified/bondfire-verifier-ml-dsa-65` | ML-DSA-65 verifier                           | `CDE4FEHHN5QWYPKRZUFMUBTR4EAHRWY3HEQJ3T36GJV3CERVXHIIJL6S` | [`c80adc6c…fc3b86`](https://stellar.expert/explorer/testnet/tx/c80adc6c50f86b06c84d45d497fea8d5d67546603ae22c210669ea99c8fc3b86) |
+| `unverified/bondfire-verifier-lms`       | LMS verifier                                 | `CAXCND3MAEZPBDKFSECIRBRBUYWMEZ2QNCNMB2M227N7PQWYA4SYSRXH` | [`b965139a…d01b37`](https://stellar.expert/explorer/testnet/tx/b965139a86375530cd130b16c42c3ff3c9962c06525cc43e43faa7c627d01b37) |
+| `unverified/bondfire-swap-guard`         | Swap guard                                   | `CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5` | [`728916a5…fa6dea`](https://stellar.expert/explorer/testnet/tx/728916a56e6466659d307080a88bee6325600436e9bcb9413d5f265a44fa6dea) |
+| `unverified/bondfire-spending-limit`     | Spending-limit policy (OpenZeppelin example) | `CBRXJ5WKFFVGQRRXYVGEZ7YLBI2ZO5UKUWKG3GMBYKCBBIZSBC2TTYYT` | [`fa3dc693…026775`](https://stellar.expert/explorer/testnet/tx/fa3dc69361c901547ec02f7ace935698e202117e867d27d2695401da13026775) |
+| `unverified/bondfire-practice-token`     | pUSTRY                                       | `CBI3YZFTCYFABZ7AF3YV2FZUK3C24F5K5NWGV4O4NSF6HCKRT6VAV44W` | [`a07442e9…3a6284`](https://stellar.expert/explorer/testnet/tx/a07442e9eb24fbd06d6748a6d90c9bbf245c3ffd046c041396288e6b213a6284) |
+
+The spending-limit policy is OpenZeppelin's example contract, unmodified; its wasm is not published under a Bondfire name, only the deployed instance is named. A camp is not registered: the factory deploys one per owner.
+
 ### Keys and accounts named in the config
 
 - Keeper agent key (ML-DSA-65): public key in `config/testnet.json` under `agent.publicKey`, key hash `520615b0eaa8f36048ae06eae9ffbf9359758bc2075b54bfe598e5c72c812d4e`. A camp's keeper's pass names this hash; `npm run proof` shows it on a live camp.
@@ -49,3 +86,19 @@ Read back by `npm run proof` (section 5) from Horizon:
 | pUSTRY taken out of a camp, signed by the owner's two keys          | [`7c881c0e…7092e2`](https://stellar.expert/explorer/testnet/tx/7c881c0e1256f2ecce81043644045a4696999218b35b26e3a5266a37bf7092e2) |
 
 `npm run demo` makes a fresh camp with throwaway keys and prints a new set of these each time it runs.
+
+## Build verification (SEP-55)
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) uses the official [`stellar-expert/soroban-build-workflow`](https://github.com/stellar-expert/soroban-build-workflow), pinned by commit: a pushed tag `v*` builds each of the six Bondfire contracts in GitHub Actions, publishes the wasm as a GitHub release with a build-provenance attestation, and reports the hash to StellarExpert's contract validation. That report goes to the mainnet explorer only (`api.stellar.expert/explorer/public/...`); testnet contracts are not validated by it. A last job lists the released hashes next to `wasm/SHA256SUMS` in the job summary. It reports only: it fails when a release is missing, never on a hash difference, because the hashes are expected to differ (below).
+
+Status: not yet run. No tag has been pushed, so there is no release, no attestation and no validated contract yet.
+
+The released wasm will not have the same hashes as `wasm/`, and so not the same as the testnet deployment. The official workflow builds with Stellar CLI 28.1.0, `--optimize` and a `source_repo` meta entry (which SEP-55 needs); `wasm/` is built by `scripts/build-contracts.sh` with Stellar CLI 30.0.1, without optimisation or extra meta. A contract can be verified only if it is deployed from the released wasm, so the deployment to verify has to be made from a release's assets. Whether Stellar CLI 28.1.0 builds the soroban-sdk 30 ML-DSA-65 verifier has not been tried; if that job fails, the report job does not run and the tag has five releases and no ML-DSA-65 verifier. A pre-release tag (for example `v0.1.0-rc.1`) is the only real test of the workflow.
+
+## Local network (Stellar Quickstart)
+
+The `contracts on a local network` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `npm run demo:local` ([`scripts/quickstart.ts`](../scripts/quickstart.ts)) against the official `stellar/quickstart` image (pinned by digest; stellar-core 30.0.0, protocol 30) in local mode, with no testnet. The ML-DSA host function is in protocol 30; the script stops with a message if the network runs an older protocol.
+
+What it covers, with throwaway keys, as real transactions except the three refusals, which are enforce-mode simulations that must fail with the expected error (`Error(Context, InvalidAction)` for the forged proof, `Error(Contract, #3002)` for the two transfers): uploading the seven committed wasm (each hash the network returns must equal `wasm/SHA256SUMS`); deploying the verifiers, the swap guard, the spending-limit policy, pUSTRY, a local USDC (a classic asset of a throwaway issuer with its Stellar Asset Contract) and the factory; a camp deployment with one byte of the ML-DSA proof of possession flipped, which must be refused; a camp deployed with real ML-DSA-65 and LMS proofs; transfers out of the camp signed by the owner's ML-DSA key alone, or by another ML-DSA key with the owner's LMS key, which must be refused; and a take-out signed by the owner's two keys.
+
+What it does not cover: the keeper's pass, the keeper buy and the rogue keeper. They need the pUSTRY/USDC pool (granting a pass reads its reserves), and a local network has no Aquarius router or pool, so the local factory's `pool` field names the deployer account and no swap can run. `npm run demo` covers those steps on testnet. The run in this repository on 2026-12-20 against the same image completed every covered step.

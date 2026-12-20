@@ -1,0 +1,128 @@
+name: release
+
+# SEP-55 contract build verification with the official
+# stellar-expert/soroban-build-workflow: a pushed tag `v*` builds each
+# Bondfire contract in GitHub Actions, publishes the wasm as a GitHub
+# release, attests its build provenance and reports the hash to
+# StellarExpert's contract validation (the upstream workflow posts to the
+# mainnet explorer API only; testnet contracts are not validated by it). The
+# last job lists the released hashes next to wasm/SHA256SUMS in the job
+# summary. It reports only and never fails on a difference, because the
+# released wasm is expected to differ (next paragraph).
+#
+# The released wasm is not byte-identical to wasm/: the official workflow
+# builds with Stellar CLI 28.1.0, `--optimize` and a `source_repo` meta entry,
+# while wasm/ is built by scripts/build-contracts.sh with Stellar CLI 30.0.1
+# and no extra meta. A contract is verifiable only when it is deployed from the
+# released wasm (docs/DEPLOYMENTS.md, "Build verification").
+#
+# The OpenZeppelin spending-limit policy is not released here: it is
+# OpenZeppelin's example, checked against upstream in ci.yml.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  id-token: write
+  contents: write
+  attestations: write
+
+jobs:
+  verifier-ml-dsa-65:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire ML-DSA-65 verifier (soroban-sdk 30), built by stellar-expert/soroban-build-workflow"
+      relative_path: contracts/pq
+      package: bondfire-verifier-ml-dsa-65
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  verifier-lms:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire LMS verifier, built by stellar-expert/soroban-build-workflow"
+      package: bondfire-verifier-lms
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  swap-guard:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire swap guard (policy), built by stellar-expert/soroban-build-workflow"
+      package: bondfire-swap-guard
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  vault:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire vault (a camp), built by stellar-expert/soroban-build-workflow"
+      package: bondfire-vault
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  factory:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire factory, built by stellar-expert/soroban-build-workflow"
+      package: bondfire-factory
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  practice-token:
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # main of 4 Oct 2026
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: "Bondfire practice token (pUSTRY, testnet stand-in for USTRY), built by stellar-expert/soroban-build-workflow"
+      package: bondfire-practice-token
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  compare:
+    name: released wasm hashes next to wasm/SHA256SUMS (report only)
+    needs: [verifier-ml-dsa-65, verifier-lms, swap-guard, vault, factory, practice-token]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download this tag's released wasm and report the hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/released"
+          # Exact prefix "<tag>_", so releases of another tag that merely
+          # contain this tag's name are not picked up.
+          gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | awk -v prefix="${TAG}_" 'index($0, prefix) == 1' \
+            | while read -r release; do
+                gh release download "$release" --pattern '*.wasm' --dir "$RUNNER_TEMP/released"
+              done
+          # A missing release is a real failure; a hash difference is not.
+          count=$(find "$RUNNER_TEMP/released" -name '*.wasm' | wc -l)
+          if [ "$count" -ne 6 ]; then
+            echo "expected 6 released wasm for $TAG, found $count" >&2
+            exit 1
+          fi
+          {
+            echo "| Released wasm | SHA-256 | wasm/ file | wasm/SHA256SUMS | Same bytes |"
+            echo "| --- | --- | --- | --- | --- |"
+            for f in "$RUNNER_TEMP"/released/*.wasm; do
+              name=$(basename "$f")
+              # bondfire-vault_v0.1.0.wasm -> bondfire_vault.wasm
+              committed="$(echo "${name%_v*}" | tr '-' '_').wasm"
+              got=$(sha256sum "$f" | cut -d' ' -f1)
+              want=$(awk -v f="$committed" '$2 == f { print $1 }' wasm/SHA256SUMS)
+              same=no
+              [ "$got" = "$want" ] && same=yes
+              echo "| $name | \`$got\` | $committed | \`${want:-none}\` | $same |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"

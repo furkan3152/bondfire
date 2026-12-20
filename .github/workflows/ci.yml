@@ -172,6 +172,36 @@ jobs:
           stellar contract build --package multisig-spending-limit-policy-example --out-dir "$RUNNER_TEMP/sl"
           echo "96b51fd0c67c146c526f607a6b84b37417be25efb2d19fc000caf26e4b0195f5  $RUNNER_TEMP/sl/multisig_spending_limit_policy_example.wasm" | sha256sum -c -
 
+  local-network:
+    # The committed wasm on a local network, no testnet: upload (hashes equal
+    # wasm/SHA256SUMS), deploy, a forged ML-DSA proof refused, a camp with
+    # real ML-DSA-65 and LMS proofs, one-key and wrong-key transfers refused,
+    # a take-out with both owner keys. The three refusals are enforce-mode
+    # simulations with the expected error asserted; the rest are real
+    # transactions. Not covered: keeper's pass, keeper buy and rogue keeper,
+    # which need the Aquarius pool (testnet workflow).
+    name: contracts on a local network (Stellar Quickstart, protocol 30)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      # stellar/quickstart image of 17 Dec 2026: stellar-core 30.0.0 and
+      # stellar-rpc 30.0.1; protocol 30 carries the ML-DSA host function.
+      - uses: stellar/quickstart@7d97eb9c6312bb276d2b61bc3aebb820ae664e72 # main of 17 Dec 2026
+        with:
+          tag: latest@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
+          network: local
+          protocol_version: "30"
+          enable: core,horizon,rpc
+      - name: Contracts and the owner flow on the local network
+        run: npm run demo:local
+
   supply-chain:
     name: supply chain (cargo deny, cargo audit)
     runs-on: ubuntu-24.04

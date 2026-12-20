@@ -21,10 +21,12 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "demo": "tsx scripts/demo.ts",
+    "demo:local": "tsx scripts/quickstart.ts",
     "exit": "tsx scripts/exit.ts",
     "proof": "tsx scripts/proof.ts",
     "deploy:testnet": "tsx scripts/deploy.ts testnet",
     "check:testnet": "tsx scripts/check-deployment.ts testnet",
+    "check:registry": "node scripts/check-registry.mjs",
     "keeper": "packages/keeper/bin/stellar-bondfire"
   },
   "devDependencies": {

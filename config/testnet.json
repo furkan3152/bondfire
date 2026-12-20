@@ -42,5 +42,88 @@
   "exchange": {
     "address": "GCRKEIXYH7L73ORJUO6C4SPJKCAFQOG7YMOZZGT4CQDIVHUYSG7ZGSNF",
     "label": "Practice exchange (testnet, memo required)"
+  },
+  "registry": {
+    "tool": "stellar-registry-cli 0.3.3",
+    "root": "CAAXJETKPYAATU4HVVQUTE2FFBULNFGZNEOC3MS635U5K3GZLAY2HI4M",
+    "channel": "unverified",
+    "channelContract": "CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S",
+    "author": "GB7TWGPEIL7H4RVF3NFEDM5I7Z2MITLT4YC4ULTGUQEGZGUPDYNEAREM",
+    "wasms": [
+      {
+        "name": "unverified/bondfire-factory",
+        "version": "0.1.0",
+        "file": "bondfire_factory.wasm",
+        "tx": "113186ca2b1d065b4463adf3f0ffc43434bd01a670a6822bcbf04a2c82b1d130"
+      },
+      {
+        "name": "unverified/bondfire-vault",
+        "version": "0.1.0",
+        "file": "bondfire_vault.wasm",
+        "tx": "acb7f0ba77b8e0b5bfe76c6b1c3d96b43609c4675b72b6f819add9b0b7d17602"
+      },
+      {
+        "name": "unverified/bondfire-verifier-ml-dsa-65",
+        "version": "0.1.0",
+        "file": "bondfire_verifier_ml_dsa_65.wasm",
+        "tx": "f949a1391f4781706012c0aebc8aaab80029f674f3d318b744fb564a3c045880"
+      },
+      {
+        "name": "unverified/bondfire-verifier-lms",
+        "version": "0.1.0",
+        "file": "bondfire_verifier_lms.wasm",
+        "tx": "d26fb2ce77093910d671df7d1e00fd55dfb0a58219ee11f0b4eec12b66a915f9"
+      },
+      {
+        "name": "unverified/bondfire-swap-guard",
+        "version": "0.1.0",
+        "file": "bondfire_swap_guard.wasm",
+        "tx": "e9a35013c40f94be45b3b243678567985bad22b51a926e7999e8af3ccd37dc4d"
+      },
+      {
+        "name": "unverified/bondfire-practice-token",
+        "version": "0.1.0",
+        "file": "bondfire_practice_token.wasm",
+        "tx": "2a15e68301894fe9d7099d7b524496c0debdd72e4016762eec5d17b6fb45c25e"
+      }
+    ],
+    "contracts": [
+      {
+        "name": "unverified/bondfire-factory",
+        "id": "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
+        "file": "bondfire_factory.wasm",
+        "tx": "ecef4d58ba2e75f12fc554cfab225b872458adc07844164ff6731ee5efbfaec7"
+      },
+      {
+        "name": "unverified/bondfire-verifier-ml-dsa-65",
+        "id": "CDE4FEHHN5QWYPKRZUFMUBTR4EAHRWY3HEQJ3T36GJV3CERVXHIIJL6S",
+        "file": "bondfire_verifier_ml_dsa_65.wasm",
+        "tx": "c80adc6c50f86b06c84d45d497fea8d5d67546603ae22c210669ea99c8fc3b86"
+      },
+      {
+        "name": "unverified/bondfire-verifier-lms",
+        "id": "CAXCND3MAEZPBDKFSECIRBRBUYWMEZ2QNCNMB2M227N7PQWYA4SYSRXH",
+        "file": "bondfire_verifier_lms.wasm",
+        "tx": "b965139a86375530cd130b16c42c3ff3c9962c06525cc43e43faa7c627d01b37"
+      },
+      {
+        "name": "unverified/bondfire-swap-guard",
+        "id": "CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5",
+        "file": "bondfire_swap_guard.wasm",
+        "tx": "728916a56e6466659d307080a88bee6325600436e9bcb9413d5f265a44fa6dea"
+      },
+      {
+        "name": "unverified/bondfire-spending-limit",
+        "id": "CBRXJ5WKFFVGQRRXYVGEZ7YLBI2ZO5UKUWKG3GMBYKCBBIZSBC2TTYYT",
+        "file": "multisig_spending_limit_policy_example.wasm",
+        "tx": "fa3dc69361c901547ec02f7ace935698e202117e867d27d2695401da13026775"
+      },
+      {
+        "name": "unverified/bondfire-practice-token",
+        "id": "CBI3YZFTCYFABZ7AF3YV2FZUK3C24F5K5NWGV4O4NSF6HCKRT6VAV44W",
+        "file": "bondfire_practice_token.wasm",
+        "tx": "a07442e9eb24fbd06d6748a6d90c9bbf245c3ffd046c041396288e6b213a6284"
+      }
+    ]
   }
 }

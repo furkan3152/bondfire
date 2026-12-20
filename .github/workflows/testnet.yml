@@ -32,6 +32,10 @@ jobs:
         run: npm ci --ignore-scripts
       - name: On-chain wasm equals wasm/SHA256SUMS
         run: npm run check:testnet
+      - name: Stellar Registry names and versions equal wasm/SHA256SUMS
+        run: npm run check:registry
+      - name: Every README claim checked against testnet (read-only)
+        run: npm run proof
       - name: Whole flow with real ML-DSA-65 and LMS signatures
         run: npm run demo
       - name: Exit script refuses a memo-less send to the practice exchange (live SEP-29 check)
