@@ -757,6 +757,10 @@ dialog.sheet :focus-visible {
   border-left: var(--u) solid var(--ink);
   padding-left: calc(var(--u) * 2);
 }
+.results li.note {
+  border-left: 0;
+  padding-left: 0;
+}
 .results a,
 .sheet a {
   color: var(--ink);

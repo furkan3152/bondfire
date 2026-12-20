@@ -3,7 +3,7 @@
  * are paid by the entry wallet (decision 14); camp actions are signed under
  * rule 0 with both post-quantum keys from the key worker.
  */
-import { TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
+import { Contract, Keypair, TransactionBuilder, xdr, type Transaction } from "@stellar/stellar-sdk";
 import {
   Chain,
   EntryWallet,
@@ -80,6 +80,10 @@ export class CampChain {
   readonly entry: TxSigner;
   /** The entry wallet's rules and chain I/O (packages/core/src/entry). */
   readonly wallet: EntryWallet;
+  /** The entry account has been seen on chain (accounts are never removed by this app). */
+  private entrySeen = false;
+  /** The camp's contract instance has been seen on chain. */
+  private campSeen = false;
 
   constructor(
     readonly worker: KeyWorker,
@@ -225,18 +229,37 @@ export class CampChain {
     }
   }
 
+  /**
+   * Whether the camp's contract instance is on chain. Only an answer without the
+   * entry means "not deployed": a failed read throws, so a passing RPC error never
+   * shows a deployed camp as missing (which disabled `Hold to sign` and offered the
+   * deploy again). Once seen, a camp stays seen: contracts are never removed.
+   */
   private async exists(contract: string): Promise<boolean> {
-    try {
-      await this.chain.rpc.getContractWasmByContractId(contract);
-      return true;
-    } catch {
-      return false;
-    }
+    if (this.campSeen) return true;
+    const { entries } = await this.chain.rpc.getLedgerEntries(
+      new Contract(contract).getFootprint(),
+    );
+    this.campSeen = entries.length > 0;
+    return this.campSeen;
   }
 
   private async entryBalances(): Promise<CampView["entry"]> {
+    const none = { exists: false, xlm: 0n, usdc: null, ustry: null };
+    // Horizon answers 404 for an account that does not exist yet, which the browser logs
+    // as a console error on every read; until the entry account has been seen, the RPC,
+    // which answers an empty list instead, says whether it exists.
+    if (!this.entrySeen) {
+      const key = xdr.LedgerKey.account(
+        new xdr.LedgerKeyAccount({
+          accountId: Keypair.fromPublicKey(this.owner.entry).xdrAccountId(),
+        }),
+      );
+      if ((await this.chain.rpc.getLedgerEntries(key)).entries.length === 0) return none;
+      this.entrySeen = true;
+    }
     const acc = await this.wallet.account();
-    if (acc === null) return { exists: false, xlm: 0n, usdc: null, ustry: null };
+    if (acc === null) return none;
     const usdc =
       acc.trustlines.find((t) => t.code === "USDC" && t.issuer === DEPLOYMENT.assets.usdcIssuer)
         ?.balance ?? null;

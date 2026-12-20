@@ -221,6 +221,9 @@ export function App() {
   const lastNoop = useRef<SweepAttempt | null>(null);
   // An interrupted take-out sale runs once per unlock, before any sweep (decision 27).
   const resumed = useRef(false);
+  // Each camp is deployed once: an RPC read that lags behind the deploy never offers it again.
+  // Keyed by address, so a camp restored later in the same session is still deployed.
+  const deployedCamp = useRef<string | null>(null);
   useEffect(() => {
     if (!view || !chain || !camp || auto.current || busy || sheetBusy) return;
     const run = async (label: string, task: () => Promise<void>) => {
@@ -246,11 +249,16 @@ export function App() {
         if (r?.sold) say({ text: t.soldAtLeast(usd(r.minimum)), link: `${EXPLORER}/tx/${r.hash}` });
         else if (r) say({ text: t.belowMinimum });
       });
-    } else if (!view.campExists && fundingProgress(view.entry.xlm, FUNDING_MIN).state === "ready") {
+    } else if (
+      deployedCamp.current !== camp &&
+      !view.campExists &&
+      fundingProgress(view.entry.xlm, FUNDING_MIN).state === "ready"
+    ) {
       void run(t.deploying, async () => {
         scene.current?.play("light");
         await chain.addTrustlines();
         const r = await chain.deploy(camp);
+        deployedCamp.current = camp;
         say({ text: t.deploying, link: `${EXPLORER}/tx/${r.hash}` });
         setSheet("pass");
       });

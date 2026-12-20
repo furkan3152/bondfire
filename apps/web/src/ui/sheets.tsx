@@ -24,6 +24,7 @@ import {
   offersBuyByRule,
   practiceErrorText,
   readOutcomes,
+  readLastLoop,
   readRogue,
   type KeeperRoute,
   type PracticeOutcome,
@@ -46,6 +47,8 @@ interface Common {
 interface Line {
   text: string;
   link?: string;
+  /** An explanation under the results, not a result. */
+  note?: boolean;
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
@@ -103,7 +106,7 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
   return (
     <ul className="results" ref={list} aria-live="polite">
       {props.lines.map((l) => (
-        <li key={l.text}>
+        <li key={l.text} className={l.note ? "muted note" : undefined}>
           {l.link ? (
             <a href={l.link} target="_blank" rel="noreferrer">
               {l.text}
@@ -450,23 +453,29 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
             disabled={act.state !== "idle"}
             onClick={() =>
               void act.run(async () => {
-                const results = readRogue(
+                const { results, note } = readRogue(
                   await p.chain.practice<unknown>("rogue", {
                     method: "POST",
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify({ camp: p.camp }),
                   }),
                 );
-                setResults(
-                  results.map((x) => ({
+                // Each refusal names the control that refused it; the note says the order of the checks.
+                setResults([
+                  ...results.map((x) => ({
                     text:
                       x.outcome === "not_run"
                         ? `${x.name}: ${t.notRun}`
                         : x.outcome === "not_refused"
                           ? `${x.name}: ${t.notRefused}`
-                          : `${x.name}: ${t.rejectedSim}${x.code === null ? "" : ` · Error(Contract, #${String(x.code)})`}`,
+                          : `${x.name}: ${t.rejectedSim}${x.control === null ? "" : ` ${t.refusedBy[x.control]}`}${x.code === null ? "" : ` · Error(Contract, #${String(x.code)})`}`,
                   })),
-                );
+                  // The service's note, in one short line: the order of the checks, shown
+                  // only when a control refused something it can explain.
+                  ...(note === null || !results.some((x) => x.control !== null)
+                    ? []
+                    : [{ text: t.checkOrder, note: true }]),
+                ]);
                 // The lanterns flare and `Rejected` shows only when every request was refused.
                 const refused = results.filter(
                   (x) => x.outcome === "refused" || x.outcome === "refused_other",
@@ -845,6 +854,19 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
     if (!chain || !view?.campExists) return;
     void chain.guardStats(view.camp).then(setStats, () => undefined);
   }, [chain, view?.campExists, view?.camp, view?.buys]);
+  // Testnet: the hosted keeper loop's last run, as the service's health route reports it.
+  const [loop, setLoop] = useState<ReturnType<typeof readLastLoop>>(null);
+  useEffect(() => {
+    if (!IS_TESTNET) return;
+    fetch("/healthz")
+      .then((r) => r.json() as Promise<unknown>)
+      .then(
+        (h) => {
+          setLoop(readLastLoop(h));
+        },
+        () => undefined,
+      );
+  }, []);
   const wait = <span className="bar" role="img" aria-label={t.loading} />;
   const link = (id: string) => (
     <a href={`${EXPLORER}/contract/${id}`} target="_blank" rel="noreferrer">
@@ -863,6 +885,27 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
             <Row k={t.lastBuyLabel}>{stats === null ? wait : t.lastBuy(stats.lastBuyLedger)}</Row>
             <Row k="LMS">{t.leavesUsed(view.nextLeaf)}</Row>
           </dl>
+        </section>
+      )}
+      {loop && (
+        <section className="card" aria-label={t.hostedLoop}>
+          <h3>{t.hostedLoop}</h3>
+          {loop.finished === null ? (
+            <p>{t.loopNone}</p>
+          ) : (
+            <dl>
+              <Row k={t.loopFinished}>{t.loopUtc(loop.finished.finishedAt)}</Row>
+              <Row k={t.loopBought}>{String(loop.finished.bought)}</Row>
+              <Row k={t.loopWaited}>{String(loop.finished.waited)}</Row>
+              {skippedInWords(loop.finished.skipped, t).map(([why, n]) => (
+                <Row key={why} k={t.loopSkipped(why)}>
+                  {String(n)}
+                </Row>
+              ))}
+            </dl>
+          )}
+          {loop.finished?.failed === true && <p>{t.loopFailed}</p>}
+          {loop.running && <p>{t.loopRunning}</p>}
         </section>
       )}
       <section className="card" aria-label={t.contracts}>
@@ -914,6 +957,16 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
       </section>
     </div>
   );
+}
+
+/** Skip counts by reason in words; reasons this page has no words for are counted together. */
+function skippedInWords(skipped: [string, number][], t: T): [string, number][] {
+  const words = new Map<string, number>();
+  for (const [reason, n] of skipped) {
+    const why = t.skipReasons[reason] ?? t.loopOther;
+    words.set(why, (words.get(why) ?? 0) + n);
+  }
+  return [...words].sort((a, b) => b[1] - a[1]);
 }
 
 function Row(props: { k: string; hash?: boolean; children: ReactNode }) {

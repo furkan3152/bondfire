@@ -29,15 +29,29 @@ export function readOutcomes(route: KeeperRoute, body: unknown): PracticeOutcome
 export interface RogueLine {
   name: string;
   code: number | null;
+  /** The control that refused it; null when none did or the service does not say. */
+  control: RogueControl | null;
   outcome: "refused" | "refused_other" | "not_refused" | "not_run";
 }
 
-const ROGUE_OUTCOMES = new Set(["refused", "refused_other", "not_refused", "not_run"]);
+/** The camp's controls a refusal can come from (packages/practice rogue.ts `controlFor`). */
+export type RogueControl = "spending limit" | "swap guard" | "camp rules" | "other";
 
-/** The rogue keeper's results; any other reply is an error, not an empty list. */
-export function readRogue(body: unknown): RogueLine[] {
+const ROGUE_OUTCOMES = new Set(["refused", "refused_other", "not_refused", "not_run"]);
+const ROGUE_CONTROLS = new Set(["spending limit", "swap guard", "camp rules", "other"]);
+
+/**
+ * The rogue keeper's results and the service's note on the order of the
+ * camp's checks (null if it sends none); any other reply is an error, not an
+ * empty list. A control the page does not know is an unreadable reply.
+ */
+export function readRogue(body: unknown): { results: RogueLine[]; note: string | null } {
   const results =
     typeof body === "object" && body !== null && "results" in body ? body.results : undefined;
+  const note =
+    typeof body === "object" && body !== null && "note" in body && typeof body.note === "string"
+      ? body.note
+      : null;
   const ok =
     Array.isArray(results) &&
     results.every(
@@ -49,10 +63,86 @@ export function readRogue(body: unknown): RogueLine[] {
         "outcome" in r &&
         typeof r.outcome === "string" &&
         ROGUE_OUTCOMES.has(r.outcome) &&
-        (!("code" in r) || r.code === null || typeof r.code === "number"),
+        (!("code" in r) || r.code === null || typeof r.code === "number") &&
+        (!("control" in r) ||
+          r.control === null ||
+          (typeof r.control === "string" && ROGUE_CONTROLS.has(r.control))),
     );
   if (!ok) throw new PracticeFailure("rogue", "unreadable");
-  return (results as RogueLine[]).map((r) => ({ ...r, code: r.code ?? null }));
+  return {
+    results: (results as RogueLine[]).map((r) => ({
+      ...r,
+      code: r.code ?? null,
+      control: r.control ?? null,
+    })),
+    note,
+  };
+}
+
+/** What the hosted keeper loop's last finished run did (`lastLoop.finished` on /healthz). */
+export interface LoopRun {
+  /** Unix ms. */
+  finishedAt: number;
+  bought: number;
+  waited: number;
+  /** Camps skipped, by the keeper's reason code. */
+  skipped: [string, number][];
+  /** The run itself failed (not one camp). */
+  failed: boolean;
+}
+
+const count = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+/**
+ * The hosted keeper loop as /healthz reports it: its last finished run (null
+ * when none has finished since the service started) and whether one is going
+ * now. Null when the reply has no readable `lastLoop`, so nothing is claimed.
+ */
+export function readLastLoop(
+  health: unknown,
+): { finished: LoopRun | null; running: boolean } | null {
+  const loop =
+    typeof health === "object" && health !== null && "lastLoop" in health
+      ? health.lastLoop
+      : undefined;
+  if (typeof loop !== "object" || loop === null || !("finished" in loop) || !("running" in loop))
+    return null;
+  const running = loop.running !== null;
+  const f = loop.finished;
+  if (f === null) return { finished: null, running };
+  if (
+    typeof f !== "object" ||
+    !("finishedAt" in f) ||
+    !count(f.finishedAt) ||
+    !("bought" in f) ||
+    !count(f.bought) ||
+    !("waited" in f) ||
+    !count(f.waited) ||
+    !("skipped" in f) ||
+    typeof f.skipped !== "object" ||
+    f.skipped === null
+  )
+    return null;
+  const entries = Object.entries(f.skipped as Record<string, unknown>);
+  if (!entries.every((e): e is [string, number] => count(e[1]))) return null;
+  // Rule skips carry the rule's cause after `grace_`; one reason covers them.
+  const byReason = new Map<string, number>();
+  for (const [reason, n] of entries) {
+    const key = reason.startsWith("grace_") ? "grace" : reason;
+    byReason.set(key, (byReason.get(key) ?? 0) + n);
+  }
+  const skipped = [...byReason];
+  return {
+    finished: {
+      finishedAt: f.finishedAt,
+      bought: f.bought,
+      waited: f.waited,
+      skipped,
+      failed: "failed" in f && f.failed === true,
+    },
+    running,
+  };
 }
 
 /** Whether the service offers `Buy by rule now` (`buyByRule: true` on /healthz). */

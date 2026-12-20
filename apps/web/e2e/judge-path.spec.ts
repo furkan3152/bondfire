@@ -121,10 +121,13 @@ test("judge path on testnet", async ({ page }) => {
     if (health.buyByRule !== true)
       await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
     await pass.getByRole("button", { name: "Rogue keeper" }).click();
-    const lines = pass.locator(".results li");
+    // Five requests, each refused by a named control or not run; the service's note follows them.
+    const lines = pass.locator(".results li:not(.note)");
     await expect(lines).toHaveCount(5, { timeout: 120_000 });
     for (const line of await lines.allTextContents())
-      expect(line).toMatch(/Rejected in simulation|Not run/);
+      expect(line).toMatch(
+        /Rejected in simulation by (the spending limit|the swap guard|the camp's rules|another check)|Not run/,
+      );
     await pass.getByRole("button", { name: "Close" }).click();
 
     // 6. Take out to the practice exchange (memo required), as XLM.

@@ -1,8 +1,10 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // The web app reads this build constant (apps/web/vite.config.ts sets it).
+  define: { __NETWORK__: JSON.stringify("testnet") },
   test: {
-    include: ["packages/*/test/**/*.test.ts", "apps/web/test/**/*.test.ts"],
+    include: ["packages/*/test/**/*.test.ts", "apps/web/test/**/*.test.ts", "scripts/*.test.ts"],
     coverage: {
       provider: "v8",
       include: ["packages/core/src/**"],

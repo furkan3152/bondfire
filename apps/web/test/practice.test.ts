@@ -13,6 +13,7 @@ import {
   modelChoseToWait,
   offersBuyByRule,
   practiceErrorText,
+  readLastLoop,
   readOutcomes,
   readRogue,
   refusalCode,
@@ -56,16 +57,72 @@ describe("keeper replies", () => {
   });
 
   it("reads the rogue keeper's results and refuses any other reply", () => {
-    const line = { name: "sell the bonds", expected: [3002], code: 3002, outcome: "refused" };
-    expect(readRogue({ results: [line] })).toEqual([line]);
-    expect(readRogue({ results: [{ name: "x", outcome: "not_run" }] })).toEqual([
-      { name: "x", outcome: "not_run", code: null },
-    ]);
+    const line = {
+      name: "sell the bonds",
+      expected: [3002],
+      code: 3002,
+      control: "camp rules",
+      outcome: "refused",
+    };
+    const note = "The spending limit runs before the swap guard.";
+    expect(readRogue({ results: [line], note })).toEqual({ results: [line], note });
+    // A service that names no control and sends no note: nothing is claimed.
+    expect(readRogue({ results: [{ name: "x", outcome: "not_run" }] })).toEqual({
+      results: [{ name: "x", outcome: "not_run", code: null, control: null }],
+      note: null,
+    });
+    expect(() => readRogue({ results: [{ ...line, control: "the pool" }] })).toThrow(
+      PracticeFailure,
+    );
     expect(() => readRogue({ ok: true })).toThrow(PracticeFailure);
     expect(() => readRogue({ results: [{ name: "x", outcome: "maybe" }] })).toThrow(
       PracticeFailure,
     );
     expect(() => readRogue({ results: [{ outcome: "refused" }] })).toThrow(PracticeFailure);
+  });
+
+  it("names each control that can refuse a rogue request in words", () => {
+    for (const c of ["spending limit", "swap guard", "camp rules", "other"] as const)
+      expect(t.refusedBy[c]).toMatch(/^by /);
+  });
+
+  it("reads the hosted keeper loop's last run from /healthz", () => {
+    const finished = {
+      startedAt: 1797779017414,
+      finishedAt: 1797779212653,
+      rebalances: 2,
+      rebalanceFailures: 0,
+      bought: 2,
+      waited: 0,
+      skipped: { no_keeper: 17, grace_budget: 1, grace_model_timeout: 2 },
+      failed: false,
+    };
+    expect(readLastLoop({ lastLoop: { finished, running: null } })).toEqual({
+      finished: {
+        finishedAt: 1797779212653,
+        bought: 2,
+        waited: 0,
+        skipped: [
+          ["no_keeper", 17],
+          ["grace", 3],
+        ],
+        failed: false,
+      },
+      running: false,
+    });
+    expect(readLastLoop({ lastLoop: { finished: null, running: { bought: 0 } } })).toEqual({
+      finished: null,
+      running: true,
+    });
+    // No lastLoop, or one this page cannot read: nothing is claimed.
+    expect(readLastLoop({ ok: true })).toBeNull();
+    expect(
+      readLastLoop({ lastLoop: { finished: { ...finished, bought: -1 }, running: null } }),
+    ).toBeNull();
+    expect(
+      readLastLoop({ lastLoop: { finished: { ...finished, skipped: { x: "1" } }, running: null } }),
+    ).toBeNull();
+    expect(t.loopUtc(1797779212653)).toBe("2026-12-20 15:06 UTC");
   });
 
   it("names the model only from the service, and never prints an unknown cause", () => {

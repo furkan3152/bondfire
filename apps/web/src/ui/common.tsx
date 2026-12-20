@@ -205,6 +205,12 @@ export const usd = (units: bigint): string => {
 /** The one-line error of SPEC 5.2 for a failure; a network failure reads `Can't reach Stellar.` */
 export function oneLine(e: unknown, cantReach: string): string {
   if (e instanceof TypeError && /fetch|network|load/i.test(e.message)) return cantReach;
-  const text = e instanceof Error ? e.message : String(e);
+  // The RPC client throws a JSON-RPC error as a plain `{ code, message }` object.
+  const text =
+    e instanceof Error
+      ? e.message
+      : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string"
+        ? e.message
+        : String(e);
   return text.split("\n")[0] ?? text;
 }

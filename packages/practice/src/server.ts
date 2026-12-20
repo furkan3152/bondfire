@@ -276,7 +276,7 @@ app.post("/api/practice/rogue", async (req, reply) => {
   );
   return json({
     results,
-    note: "Rejected in simulation: each request ran the camp's checks in enforce mode, and each result names the control that refused it. The spending limit runs before the swap guard, so a request is refused by the spending limit once the week's allowance is spent and by the swap guard while allowance remains. An attack the camp's balance cannot cover is reported as not run.",
+    note: "Rejected in simulation: each request ran the camp's checks in enforce mode, and each result names the control that refused it. When USDC leaves the camp, the spending limit is checked before the swap guard, so a spend is refused by the spending limit once the week's allowance is spent; the call to the pool is checked by the swap guard alone. An attack the camp's balance cannot cover is reported as not run.",
   });
 });
 

@@ -49,7 +49,9 @@ export async function sendGift(camp: string, amount: bigint): Promise<string> {
     )
     .setTimeout(120)
     .build();
-  const prepared = await chain.rpc.prepareTransaction(tx);
+  // Simulated and assembled with the instruction margin every Bondfire transaction declares
+  // (packages/core assembleWithMargin), so a slightly costlier run on chain does not fail.
+  const prepared = await chain.prepare(tx);
   const { signedTxXdr } = await StellarWalletsKit.signTransaction(prepared.toXdr(), {
     networkPassphrase: passphrase,
     address,
