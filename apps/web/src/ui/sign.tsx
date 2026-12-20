@@ -13,9 +13,7 @@ import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/d
 import { P } from "../scene/art.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import { PixelIcon, short, usd } from "./common.tsx";
-import type { strings } from "./strings.ts";
-
-type T = ReturnType<typeof strings>;
+import type { T } from "./strings.ts";
 
 /** A fee in stroops as XLM with four decimals, in integers. */
 const xlm = (stroops: bigint) => {
@@ -44,9 +42,7 @@ function lines(d: Decoded, t: T, ledger: number): string[] {
     t.keeperMayBuy,
     t.upTo(String(d.weekly / 10_000_000n)),
     t.paysAtMost(usd(d.maxPrice)),
-    t.until(
-      until.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
-    ),
+    t.until(until.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" })),
     t.cantWithdraw,
   ];
 }

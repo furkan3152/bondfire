@@ -1,18 +1,24 @@
 /**
  * The keeper's pass sheet reads the practice service strictly: `Buy by rule
  * now` shows only when /healthz offers it and the model chose to wait, a
- * reply without outcomes is an error, and every skip reason the keeper can
- * report has words in English and Turkish.
+ * reply without outcomes is an error, every skip reason the keeper can
+ * report has words, and a failed request shows a sentence, never its raw
+ * code, claiming nothing was run only for a refusal made before a run.
  */
 import { describe, expect, it } from "vitest";
 
 import {
+  PracticeFailure,
+  PracticeRefusal,
   modelChoseToWait,
   offersBuyByRule,
+  practiceErrorText,
   readOutcomes,
+  readRogue,
+  refusalCode,
   type PracticeOutcome,
 } from "../src/ui/practice.ts";
-import { strings } from "../src/ui/strings.ts";
+import { STRINGS as t } from "../src/ui/strings.ts";
 
 const camp = "C".padEnd(56, "A");
 const waited = (decider: string): PracticeOutcome => ({
@@ -44,12 +50,32 @@ describe("keeper replies", () => {
   it("reads the outcomes and refuses any other reply", () => {
     const outcomes = [waited("model")];
     expect(readOutcomes("run-keeper", { outcomes, swept: 0 })).toEqual(outcomes);
-    expect(() => readOutcomes("buy-by-rule", { bought: true })).toThrow(/unexpected reply/);
-    expect(() => readOutcomes("buy-by-rule", { outcomes: {} })).toThrow(/unexpected reply/);
-    expect(() => readOutcomes("run-keeper", null)).toThrow(/unexpected reply/);
+    expect(() => readOutcomes("buy-by-rule", { bought: true })).toThrow(PracticeFailure);
+    expect(() => readOutcomes("buy-by-rule", { outcomes: {} })).toThrow(PracticeFailure);
+    expect(() => readOutcomes("run-keeper", null)).toThrow(PracticeFailure);
   });
 
-  it("has words for every skip reason in both languages", () => {
+  it("reads the rogue keeper's results and refuses any other reply", () => {
+    const line = { name: "sell the bonds", expected: [3002], code: 3002, outcome: "refused" };
+    expect(readRogue({ results: [line] })).toEqual([line]);
+    expect(readRogue({ results: [{ name: "x", outcome: "not_run" }] })).toEqual([
+      { name: "x", outcome: "not_run", code: null },
+    ]);
+    expect(() => readRogue({ ok: true })).toThrow(PracticeFailure);
+    expect(() => readRogue({ results: [{ name: "x", outcome: "maybe" }] })).toThrow(
+      PracticeFailure,
+    );
+    expect(() => readRogue({ results: [{ outcome: "refused" }] })).toThrow(PracticeFailure);
+  });
+
+  it("names the model only from the service, and never prints an unknown cause", () => {
+    expect(t.decidedModel("claude-haiku-test")).toBe("Decided by: claude-haiku-test");
+    expect(t.decidedModel(null)).toBe("Decided by: the model");
+    expect(t.decidedRule(t.causes["no_such_cause"])).toBe("Decided by: fixed rule");
+    expect(t.decidedRule(t.causes["small_amount"])).toBe("Decided by: fixed rule (small amount)");
+  });
+
+  it("has words for every skip reason", () => {
     // packages/keeper: reader skips, run skips and pool checks; grace_* share one sentence.
     const reasons = [
       "no_keeper",
@@ -67,13 +93,59 @@ describe("keeper replies", () => {
       "pool_wasm_changed",
       "pool_swap_killed",
     ];
-    const en = strings("en").skipReasons;
-    const tr = strings("tr").skipReasons;
-    for (const r of reasons) {
-      expect(en[r], r).toBeTruthy();
-      expect(tr[r], r).toBeTruthy();
-      expect(tr[r], r).not.toBe(en[r]);
+    for (const r of reasons) expect(t.skipReasons[r], r).toBeTruthy();
+    expect(t.causes["practice_request"]).toBeTruthy();
+  });
+});
+
+describe("practice refusals", () => {
+  it("reads the service's error code and nothing else", () => {
+    expect(refusalCode({ error: "busy" })).toBe("busy");
+    expect(refusalCode({ error: 503 })).toBeNull();
+    expect(refusalCode("busy")).toBeNull();
+    expect(refusalCode(null)).toBeNull();
+  });
+
+  it("shows a sentence for each code, never the code itself", () => {
+    const cases: [number, string][] = [
+      [400, "practice_request"],
+      [404, "not_a_camp"],
+      [503, "busy"],
+      [409, "no_model_wait"],
+      [429, "rate_limited"],
+      [400, "camp"],
+    ];
+    for (const [status, code] of cases) {
+      const text = practiceErrorText(new PracticeRefusal("buy-by-rule", status, code), t);
+      expect(text, code).toBe(t.practiceErrors[code]);
+      // A sentence, not a code: capital first, full stop last, no snake_case.
+      expect(text, code).toMatch(/^[A-Z][^_]*\.$/);
     }
-    expect(Object.keys(tr).sort()).toEqual(Object.keys(en).sort());
+  });
+
+  it("claims nothing was run only for a refusal made before a run", () => {
+    const text = (status: number, code: string | null) =>
+      practiceErrorText(new PracticeRefusal("run-keeper", status, code), t);
+    // A 500 can come after a buy was submitted; a host's 502/503/504 page says nothing either.
+    for (const [status, code] of [
+      [500, "internal"],
+      [502, null],
+      [503, null],
+      [504, "bad_gateway"],
+    ] as const) {
+      expect(text(status, code), String(status)).toBe(t.practiceFailed);
+      expect(text(status, code)).not.toMatch(/Nothing was/);
+    }
+    expect(text(400, "bad_request")).toBe(t.practiceRefused);
+    expect(text(429, null)).toBe(t.practiceErrors["rate_limited"]);
+    expect(practiceErrorText(new PracticeFailure("rogue", "unreachable"), t)).toBe(
+      t.practiceUnreachable,
+    );
+    expect(practiceErrorText(new PracticeFailure("run-keeper", "unreadable"), t)).toBe(
+      t.practiceUnreadable,
+    );
+    for (const s of [t.practiceFailed, t.practiceUnreachable, t.practiceUnreadable]) {
+      expect(s).not.toMatch(/Stellar|Nothing was/);
+    }
   });
 });

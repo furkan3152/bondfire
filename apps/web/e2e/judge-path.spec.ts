@@ -72,14 +72,24 @@ test("judge path on testnet", async ({ page }) => {
   await pass.getByRole("radio", { name: "$10" }).click();
   await hold(page, pass);
   const signing = page.getByRole("dialog", { name: "You are signing" });
-  await expect(signing.getByText("Up to $10 a week")).toBeVisible();
-  await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
-  await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
+  // On a failure, name what the app said: the pass sheet's and the page's alert lines.
+  await test.step("first pass signed", async () => {
+    try {
+      await expect(signing.getByText("Up to $10 a week")).toBeVisible();
+      await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
+      await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
+    } catch (e) {
+      const alerts = await page.getByRole("alert").allTextContents();
+      throw new Error(`first pass not signed; alerts: ${JSON.stringify(alerts)}`, { cause: e });
+    }
+  });
   // `Buy by rule now` follows only a run in which the model chose to wait.
   await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
   await pass.getByRole("button", { name: "Close" }).click();
   await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
-  await expect(page.getByText(/next buy · /)).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByText(/(next buy|keeper's next run) · /)).toBeVisible({
+    timeout: 120_000,
+  });
 
   // The gift page for this camp: its own page, no keys, wallets labelled honestly.
   const campHref = await page.locator(".numbers .big").getAttribute("href");

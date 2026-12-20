@@ -13,10 +13,9 @@ import type { Scene, SceneState } from "../scene/scene.ts";
 import { CopyButton, Sheet, groups, oneLine } from "../ui/common.tsx";
 import { Qr } from "../ui/qr.tsx";
 import { Stage } from "../ui/Stage.tsx";
-import { strings } from "../ui/strings.ts";
+import { STRINGS as t } from "../ui/strings.ts";
 
 const UNIT = 10_000_000n;
-const t = strings(navigator.language.startsWith("tr") ? "tr" : "en");
 
 function campFromUrl(): string | null {
   const fromPath = /\/c\/(C[A-Z2-7]{55})\/?$/.exec(location.pathname)?.[1];

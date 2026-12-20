@@ -32,6 +32,7 @@ import {
 import { DEPLOYMENT, IS_TESTNET, NETWORK } from "../env.ts";
 import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
+import { PracticeFailure, PracticeRefusal, refusalCode } from "../ui/practice.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import type { OwnerPublicInfo } from "../worker/protocol.ts";
 
@@ -371,9 +372,16 @@ export class CampChain {
   /** Practice routes of the testnet service (absent from the mainnet build). */
   async practice<T>(path: string, init?: RequestInit): Promise<T> {
     if (!IS_TESTNET) throw new Error("practice routes are testnet only");
-    const res = await fetch(`/api/practice/${path}`, init);
-    if (!res.ok) throw new Error(`practice ${path}: ${String(res.status)}`);
-    return (await res.json()) as T;
+    const res = await fetch(`/api/practice/${path}`, init).catch(() => {
+      throw new PracticeFailure(path, "unreachable");
+    });
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null);
+      throw new PracticeRefusal(path, res.status, refusalCode(body));
+    }
+    return (await res.json().catch(() => {
+      throw new PracticeFailure(path, "unreadable");
+    })) as T;
   }
 }
 

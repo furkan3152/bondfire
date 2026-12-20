@@ -18,17 +18,20 @@ import {
   type Toast,
 } from "./common.tsx";
 import {
+  PracticeFailure,
+  PracticeRefusal,
   modelChoseToWait,
   offersBuyByRule,
+  practiceErrorText,
   readOutcomes,
+  readRogue,
   type KeeperRoute,
   type PracticeOutcome,
 } from "./practice.ts";
 import { Qr } from "./qr.tsx";
 import { useSigner } from "./sign.tsx";
-import type { strings } from "./strings.ts";
+import type { T } from "./strings.ts";
 
-type T = ReturnType<typeof strings>;
 interface Common {
   t: T;
   chain: CampChain;
@@ -61,7 +64,11 @@ function useAction(t: T, onBusy: (busy: boolean) => void) {
     try {
       await task();
     } catch (e) {
-      setError(oneLine(e, t.cantReach));
+      setError(
+        e instanceof PracticeRefusal || e instanceof PracticeFailure
+          ? practiceErrorText(e, t)
+          : oneLine(e, t.cantReach),
+      );
     } finally {
       clearTimeout(slow);
       setState("idle");
@@ -217,13 +224,7 @@ export function AddWoodSheet(p: Common) {
   );
 }
 
-interface RogueLine {
-  name: string;
-  code: number | null;
-  outcome: "refused" | "refused_other" | "not_refused" | "not_run";
-}
-
-function describeOutcome(o: PracticeOutcome, t: T): Line[] {
+function describeOutcome(o: PracticeOutcome, t: T, modelId: string | null): Line[] {
   if (o.result === "skipped") {
     // Rule skips carry the rule's cause after `grace_`; one sentence covers them.
     const key = o.reason?.startsWith("grace_") ? "grace" : (o.reason ?? "");
@@ -231,8 +232,8 @@ function describeOutcome(o: PracticeOutcome, t: T): Line[] {
     return [{ text: why === undefined ? t.waiting : t.noBuy(why) }];
   }
   const r = o.record?.record;
-  const cause = r?.cause ?? "";
-  const who = r?.decider === "model" ? t.decidedModel : t.decidedRule(t.causes[cause] ?? cause);
+  const who =
+    r?.decider === "model" ? t.decidedModel(modelId) : t.decidedRule(t.causes[r?.cause ?? ""]);
   const out: Line[] = [];
   if (o.result === "bought") {
     const bought: Line = { text: t.bought(usd(BigInt(r?.amount ?? "0"))) };
@@ -252,6 +253,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
   const [results, setResults] = useState<Line[]>([]);
   // Testnet: read from the service's health route. Mainnet: nothing is published, so nothing is claimed.
   const [model, setModel] = useState<boolean | null>(null);
+  const [modelId, setModelId] = useState<string | null>(null);
   // `Buy by rule now`: offered when the service has that route and the model just chose to wait.
   const [ruleRoute, setRuleRoute] = useState(false);
   const [modelWaited, setModelWaited] = useState(false);
@@ -269,11 +271,17 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
     fetch("/healthz")
       .then(
         (r) =>
-          r.json() as Promise<{ model?: boolean; modelCallsLeft?: number; buyByRule?: boolean }>,
+          r.json() as Promise<{
+            model?: boolean;
+            modelId?: unknown;
+            modelCallsLeft?: number;
+            buyByRule?: boolean;
+          }>,
       )
       .then(
         (h) => {
           if (typeof h.model === "boolean") setModel(h.model && (h.modelCallsLeft ?? 0) > 0);
+          if (typeof h.modelId === "string") setModelId(h.modelId);
           setRuleRoute(offersBuyByRule(h));
         },
         () => undefined,
@@ -308,12 +316,12 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
       body: JSON.stringify({ camp: p.camp }),
     });
     const outcomes = readOutcomes(path, body);
-    setResults(outcomes.flatMap((o) => describeOutcome(o, t)));
+    setResults(outcomes.flatMap((o) => describeOutcome(o, t, modelId)));
     setModelWaited(modelChoseToWait(path, outcomes));
     const bought = outcomes.find((o) => o.result === "bought");
     if (bought) {
       p.scene?.play("buy");
-      const line = describeOutcome(bought, t)[0];
+      const line = describeOutcome(bought, t, modelId)[0];
       if (line) p.onToast(line);
     }
     await p.onRefresh();
@@ -351,7 +359,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
         </span>
         <span>
           {t.until(
-            shownUntil.toLocaleDateString(undefined, {
+            shownUntil.toLocaleDateString("en-US", {
               day: "numeric",
               month: "short",
               year: "numeric",
@@ -359,12 +367,21 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           )}
         </span>
         <span>{t.cantWithdraw}</span>
-        {model !== null && <span className="muted">{model ? t.keeperAi : t.keeperRule}</span>}
+        {IS_TESTNET && (
+          // The line's room is kept while the health route answers, so the hold button stays put.
+          <span
+            className={model === null ? "muted unknown" : "muted"}
+            aria-hidden={model === null ? true : undefined}
+          >
+            {model ? t.keeperAi : t.keeperRule}
+          </span>
+        )}
       </div>
       {!pass ? (
         <HoldButton
           label={t.holdToSign}
-          disabled={act.state !== "idle" || ceiling === null}
+          // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
+          disabled={act.state !== "idle" || ceiling === null || !view.campExists}
           onHold={() => void sign(false)}
         />
       ) : (
@@ -411,7 +428,18 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
               type="button"
               className="wb"
               disabled={act.state !== "idle"}
-              onClick={() => void act.run(() => practice("buy-by-rule"))}
+              onClick={() =>
+                void act.run(async () => {
+                  try {
+                    await practice("buy-by-rule");
+                  } catch (e) {
+                    // A refusal ends this offer: the button and the earlier run's lines go.
+                    setModelWaited(false);
+                    setResults([]);
+                    throw e;
+                  }
+                })
+              }
             >
               {t.buyByRule}
             </button>
@@ -422,13 +450,15 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
             disabled={act.state !== "idle"}
             onClick={() =>
               void act.run(async () => {
-                const r = await p.chain.practice<{ results: RogueLine[] }>("rogue", {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ camp: p.camp }),
-                });
+                const results = readRogue(
+                  await p.chain.practice<unknown>("rogue", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ camp: p.camp }),
+                  }),
+                );
                 setResults(
-                  r.results.map((x) => ({
+                  results.map((x) => ({
                     text:
                       x.outcome === "not_run"
                         ? `${x.name}: ${t.notRun}`
@@ -438,13 +468,13 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
                   })),
                 );
                 // The lanterns flare and `Rejected` shows only when every request was refused.
-                const refused = r.results.filter(
+                const refused = results.filter(
                   (x) => x.outcome === "refused" || x.outcome === "refused_other",
                 ).length;
-                if (r.results.length > 0 && refused === r.results.length) {
+                if (results.length > 0 && refused === results.length) {
                   p.scene?.play("deflect");
                   p.onToast({ text: `${t.rogue}: ${t.rejectedShort}` });
-                } else p.onToast({ text: t.rogueSummary(refused, r.results.length) });
+                } else p.onToast({ text: t.rogueSummary(refused, results.length) });
               })
             }
           >
@@ -736,7 +766,6 @@ export function MenuSheet(p: {
   chain: CampChain | null;
   receipts: Line[];
   onClose: () => void;
-  onLang: () => void;
   onRestore: (file: File) => void;
 }) {
   const { t } = p;
@@ -759,9 +788,6 @@ export function MenuSheet(p: {
         {item("risk", t.riskMenu)}
         {item("restore", t.restore)}
         {item("network", t.networkMenu)}
-        <button type="button" onClick={p.onLang}>
-          {t.language}
-        </button>
       </nav>
       {section === "proof" && <Proof t={t} view={p.view} chain={p.chain} receipts={p.receipts} />}
       {section === "risk" && <RiskList t={t} />}

@@ -24,13 +24,12 @@ import {
   type Toast,
 } from "./ui/common.tsx";
 import { Stage } from "./ui/Stage.tsx";
-import { strings, type Lang } from "./ui/strings.ts";
+import { STRINGS, type T } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
 import type { OwnerPublicInfo } from "./worker/protocol.ts";
 
 type Phase = "loading" | "welcome" | "risk" | "save" | "open" | "pin" | "locked" | "home";
 type SheetName = "wood" | "pass" | "takeout" | "send" | "menu" | null;
-type T = ReturnType<typeof strings>;
 
 /** The recovery file (SPEC 3.8): the words, the network and the factory. */
 interface RecoveryFile {
@@ -81,8 +80,7 @@ function store(key: string, value: number): void {
 }
 
 export function App() {
-  const [lang, setLang] = useState<Lang>(() => (navigator.language.startsWith("tr") ? "tr" : "en"));
-  const t = useMemo(() => strings(lang), [lang]);
+  const t = STRINGS;
   const [phase, setPhase] = useState<Phase>("loading");
   const [owner, setOwner] = useState<OwnerPublicInfo | null>(null);
   const [view, setView] = useState<CampView | null>(null);
@@ -174,27 +172,37 @@ export function App() {
     }
   }, [chain, camp, say, t]);
 
+  // The keeper loop's next run, from the service's health route; without it no minutes are shown.
+  const readNextRun = useCallback(() => {
+    fetch("/healthz")
+      .then(async (r) => {
+        const h = (await r.json()) as { nextRunAt?: unknown };
+        if (typeof h.nextRunAt !== "number") return null;
+        // The service's time is absolute; it is moved onto this device's clock by the reply's
+        // Date header (whole seconds), so a device clock that is off does not change the minutes.
+        const served = Date.parse(r.headers.get("date") ?? "");
+        return Number.isNaN(served) ? h.nextRunAt : h.nextRunAt - served + Date.now();
+      })
+      .then(setNextRun, () => {
+        setNextRun(null);
+      });
+  }, []);
   useEffect(() => {
     if (phase !== "home" || !IS_TESTNET) return;
-    // The keeper loop's next run, from the service's health route; without it no minutes are shown.
-    const read = () => {
-      fetch("/healthz")
-        .then((r) => r.json() as Promise<{ nextRunAt?: unknown }>)
-        .then(
-          (h) => {
-            setNextRun(typeof h.nextRunAt === "number" ? h.nextRunAt : null);
-          },
-          () => {
-            setNextRun(null);
-          },
-        );
-    };
-    read();
-    const id = setInterval(read, 60_000);
+    readNextRun();
+    const id = setInterval(readNextRun, 60_000);
     return () => {
       clearInterval(id);
     };
-  }, [phase]);
+  }, [phase, readNextRun]);
+  useEffect(() => {
+    if (phase !== "home" || !IS_TESTNET || nextRun === null || nextRun <= Date.now()) return;
+    // Read again just after the announced run starts, so the minutes never sit at zero.
+    const soon = setTimeout(readNextRun, nextRun - Date.now() + 2_000);
+    return () => {
+      clearTimeout(soon);
+    };
+  }, [phase, nextRun, readNextRun]);
 
   useEffect(() => {
     if (phase !== "home") return;
@@ -485,9 +493,6 @@ export function App() {
                 else setPhase("risk");
               }}
               onOpen={(f) => void openFile(f, true)}
-              onLang={() => {
-                setLang(lang === "en" ? "tr" : "en");
-              }}
             />
           )}
           {home && (
@@ -671,9 +676,6 @@ export function App() {
                 onClose={() => {
                   setSheet(null);
                 }}
-                onLang={() => {
-                  setLang(lang === "en" ? "tr" : "en");
-                }}
                 onRestore={(f) => void openFile(f, true)}
               />
             )}
@@ -693,22 +695,26 @@ export function campValue(v: CampView): bigint | null {
 }
 
 /**
- * The `next buy` line, from values the chain or the service report: the
- * day the spending window reopens when the week's limit is spent, the
- * minutes to the service's next keeper run when it says, else no number.
+ * The line under the bonds, from values the chain or the service report:
+ * `next buy` with the day the spending window reopens when the week's limit
+ * is spent; otherwise the minutes to the service's next keeper run when it
+ * says (a run, not a promised buy: the run may still skip the camp), else
+ * no number.
  */
 function nextBuy(v: CampView, t: T, nextRun: number | null): string {
-  if (!v.keeper) return t.noPass;
-  if (v.fuel < 10_000_000n) return t.needWood;
+  if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
+  if (v.fuel < 10_000_000n) return `${t.nextBuy} · ${t.needWood}`;
   if (v.remaining !== null && v.remaining < 10_000_000n) {
-    return v.reopensAt === null
-      ? t.onNextRun
-      : new Date(v.reopensAt).toLocaleDateString(undefined, { weekday: "short" });
+    return `${t.nextBuy} · ${
+      v.reopensAt === null
+        ? t.onNextRun
+        : new Date(v.reopensAt).toLocaleDateString("en-US", { weekday: "short" })
+    }`;
   }
   if (nextRun !== null && nextRun > Date.now()) {
-    return `${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;
+    return `${t.nextRun} · ${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;
   }
-  return t.onNextRun;
+  return `${t.nextBuy} · ${t.onNextRun}`;
 }
 
 function Numbers(props: {
@@ -743,9 +749,7 @@ function Numbers(props: {
       <span className="mid">
         {usd(view.bonds)} {t.bonds}
       </span>
-      <span className="small">
-        {t.nextBuy} · {nextBuy(view, t, props.nextRun)}
-      </span>
+      <span className="small">{nextBuy(view, t, props.nextRun)}</span>
       {props.stale !== null && (
         <button type="button" className="link small" onClick={props.onRetry}>
           {t.updated(Math.max(1, Math.round((Date.now() - props.stale) / 60_000)))}
@@ -761,15 +765,11 @@ function Landing(props: {
   error: string | null;
   onStart: () => void;
   onOpen: (file: File) => void;
-  onLang: () => void;
 }) {
   const { t } = props;
   return (
     <>
       {IS_TESTNET && <NetworkBadge className="top" />}
-      <button type="button" className="lang" onClick={props.onLang}>
-        {t.language}
-      </button>
       <div className="hero">
         <h1>Bondfire</h1>
         <p>{t.tagline}</p>

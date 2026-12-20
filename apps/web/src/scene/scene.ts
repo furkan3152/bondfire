@@ -143,13 +143,15 @@ interface Pine {
 /**
  * The two foreground pines of a wide screen: trunk x, base row, height and
  * width scale. Under 214 pixels wide (narrower than 1280 x 720) they slim
- * down so the camp keeps its room.
+ * down so the camp keeps its room; on a short screen (a phone on its side)
+ * their trunks also stand 14 pixels further out, past the screen edges.
  */
 function pines(W: number, H: number): readonly [Pine, Pine] {
   const s = Math.min(1, W / 214);
+  const out = H < 100 ? 14 : 0;
   return [
-    { cx: 4, b: H + 6, h: Math.round(H * 1.5), s },
-    { cx: W - 5, b: H + 6, h: Math.round(H * 1.4), s },
+    { cx: 4 - out, b: H + 6, h: Math.round(H * 1.5), s },
+    { cx: W - 5 + out, b: H + 6, h: Math.round(H * 1.4), s },
   ];
 }
 
@@ -239,11 +241,18 @@ export function computeLayout(
     // On a narrower wide screen the foreground pines reach into the camp: the
     // cabin (its roof eave 4 pixels left of the wall) and the tree (half-width
     // 0.3 of its height) move inward to stay clear of them by 2 pixels. The
-    // cabin and its woodshed (59 pixels) still end 12 pixels left of the fire,
-    // 20 on a short screen, where the cabin stands as low as the fire.
+    // cabin and its woodshed (59 pixels) still end 12 pixels left of the fire.
+    // On a short screen the cabin stands as low as the fire, so the woodshed
+    // ends 28 pixels left of it, clear of the lantern, the keeper and the
+    // glow. Under 180 pixels wide (a small phone on its side) the lanterns
+    // stand 22 pixels out, as on a phone, and the woodshed ends 26 pixels
+    // left of the fire; the cabin's left end may then leave the screen.
     const [pl, pr] = pines(W, H);
     const clear = pl.cx + pineReach(pl, L.cabinBase - 34, L.cabinBase + 1) + 7;
-    L.cabinX = Math.max(L.cabinX, Math.min(clear, fx - (L.short ? 79 : 71)));
+    const narrow = L.short && W < 180;
+    if (narrow) L.lanDx = 22;
+    const near = narrow ? fx - 85 : L.short ? fx - 87 : fx - 71;
+    L.cabinX = Math.max(L.cabinX, Math.min(clear, near));
     const tw = Math.round(L.treeH * 0.3);
     L.treeX = Math.min(L.treeX, pr.cx - pineReach(pr, L.treeBase - L.treeH, L.treeBase) - tw - 3);
   }
@@ -623,9 +632,15 @@ export class Scene {
       if (L.W - 14 - mr - 4 >= ex.x + ex.w) [mx, my] = [L.W - 14, ex.y + 10];
       else if (below + mr < L.treeBase - L.treeH - 3) [mx, my] = [L.W - 22, below];
       else [mx, my] = [14, below];
+    } else if (mx + mr >= L.W - 22) {
+      // A narrow wide screen: not behind the menu button (22 pixels from the right edge, down
+      // to row 14). Left of it when the text leaves room, else under it.
+      const left = L.W - 24 - mr;
+      if (left - mr > ex.x + ex.w + 1) mx = left;
+      else my = 16 + mr;
     }
-    // No star behind the badge, the language link or the menu: a band on a
-    // phone, the two top corners on a wide screen.
+    // No star behind the badge or the menu: a band on a phone, the two top
+    // corners on a wide screen.
     const chrome = (x: number, y: number) => (L.port ? y < 18 : y < 14 && (x < 56 || x > L.W - 26));
     const openDx = L.port ? 0 : Math.round(L.cam.x * 0.85);
     for (let i = 0; i < nStars; i++) {
