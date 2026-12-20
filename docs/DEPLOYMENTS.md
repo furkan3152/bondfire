@@ -4,7 +4,7 @@ Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The 
 
 ## Mainnet
 
-None yet. No Bondfire contract is deployed on mainnet, and there is no `config/mainnet.json`.
+None yet. No Bondfire contract is deployed on mainnet, and there is no `config/mainnet.json`. The verified mainnet inputs, the dry-run cost estimate and the runbook are in [`MAINNET.md`](MAINNET.md); `npx tsx scripts/deploy.ts --network mainnet` is a dry run that signs and sends nothing.
 
 ## Testnet
 

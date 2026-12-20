@@ -1,0 +1,43 @@
+{
+  "network": "mainnet",
+  "about": "External mainnet contracts and assets the mainnet deployment uses. Every value is checked read-only against mainnet by scripts/mainnet-check.ts before a mainnet deploy; docs/MAINNET.md records the sources and the evidence. A change here needs a new review.",
+  "usdc": {
+    "code": "USDC",
+    "issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+    "sac": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+    "homeDomain": "circle.com",
+    "flags": {
+      "auth_required": false,
+      "auth_revocable": true,
+      "auth_immutable": false,
+      "auth_clawback_enabled": false
+    }
+  },
+  "ustry": {
+    "code": "USTRY",
+    "issuer": "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC",
+    "sac": "CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR",
+    "homeDomain": "etherfuse.com",
+    "flags": {
+      "auth_required": false,
+      "auth_revocable": true,
+      "auth_immutable": false,
+      "auth_clawback_enabled": true
+    }
+  },
+  "pool": {
+    "address": "CCX2TYR4AQTPPMTZOIMP3YIBHAYLLSTXVP47PAGTL753PCQFSKV32MIA",
+    "router": "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK",
+    "wasmHash": "ba2e2579b70bb3bf1df0ce47908b4c490bb17a926d3836fd5fc033e598b556b5",
+    "poolType": "constant_product",
+    "feeFraction": 30,
+    "usdcIdx": 1,
+    "ustryIdx": 0
+  },
+  "navFeed": {
+    "address": "CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF",
+    "wasmHash": "5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a"
+  },
+  "assetList": "https://api.stellar.expert/explorer/public/asset-list/top50",
+  "maxWeeklyLimit": "1000000000"
+}

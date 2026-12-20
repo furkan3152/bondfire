@@ -1,10 +1,16 @@
 /**
- * Deploys Bondfire to testnet from the committed release wasm in `wasm/`
- * and writes `config/testnet.json`.
+ * Deploys Bondfire from the committed release wasm in `wasm/` and writes the
+ * deployment record `config/<network>.json`.
  *
  *   npx tsx scripts/deploy.ts testnet
+ *   npx tsx scripts/deploy.ts --network mainnet [--deployer G...]   (dry run)
+ *   npx tsx scripts/deploy.ts --network mainnet --confirm [--agent-public-key FILE]
  *
- * What it does, all as real testnet transactions by one deployer account:
+ * On both networks every wasm file is checked against `wasm/SHA256SUMS`
+ * before anything is sent, and every upload's on-chain hash is compared with
+ * it afterwards.
+ *
+ * Testnet, all as real testnet transactions by one deployer account:
  * 1. uploads the wasm of the two verifiers, the swap guard, the
  *    OpenZeppelin spending-limit policy, the vault, the factory and the
  *    practice token, and deploys one instance of each shared contract;
@@ -15,15 +21,30 @@
  *    same pool code as mainnet) and seeds it at the USTRY NAV read from the
  *    mainnet RedStone feed;
  * 5. deploys the factory with the network configuration.
+ * The testnet deployer's secret key is read from `BONDFIRE_DEPLOYER_SECRET`
+ * or from `~/.config/bondfire/testnet-deployer.secret` (created and
+ * friendbot-funded on first use); it is never written to the repository.
  *
- * The deployer's secret key is read from `BONDFIRE_DEPLOYER_SECRET` or from
- * `~/.config/bondfire/testnet-deployer.secret` (created and friendbot-funded
- * on first use); it is never written to the repository. Mainnet deployment
- * is a separate, reviewed step and is refused here.
+ * Mainnet (docs/MAINNET.md is the runbook): no practice token, no pool and
+ * no DEX purchase. The real assets and pool are pinned in
+ * `config/mainnet-inputs.json` and checked read-only against mainnet
+ * (`scripts/mainnet-check.ts`) before any transaction is built. Without
+ * `--confirm` the script only checks, estimates and prints the plan: it
+ * reads no secret and sends nothing. With `--confirm` it reads the mainnet
+ * deployer's secret from `BONDFIRE_MAINNET_DEPLOYER_SECRET` or from
+ * `~/.config/bondfire/mainnet-deployer.secret` (never created by the script,
+ * refused if it is inside the repository or readable by other users),
+ * prints the plan and the balance, refuses if the balance is below the
+ * estimate, waits ten seconds, then uploads the six Bondfire wasm, deploys
+ * the four shared contracts and the factory. The record is written after
+ * every transaction with `status: "partial"`, so a rerun after a failure
+ * reuses what is already on chain (checked there) instead of paying again.
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import {
   Asset,
   BASE_FEE,
@@ -38,9 +59,10 @@ import { createHash } from "node:crypto";
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
 import { readMainnetNav } from "../packages/core/src/nav.ts";
 import { addr, bytes, i128, str, struct, u128, u32, vec } from "../packages/core/src/scval.ts";
+import { type MainnetOptions, deployMainnet } from "./deploy-mainnet.ts";
+import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const WASM = (name: string) => new Uint8Array(readFileSync(join(ROOT, "wasm", `${name}.wasm`)));
 
 // Pinned testnet and mainnet identifiers (SPEC 3.9, docs/DESIGN.md "Verified on day 0").
 const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
@@ -87,10 +109,19 @@ async function classic(
   return res.hash;
 }
 
-async function main(): Promise<void> {
-  const target = process.argv[2];
-  if (target !== "testnet")
-    throw new Error("usage: tsx scripts/deploy.ts testnet (mainnet is a separate reviewed step)");
+const TESTNET_WASM = [
+  "bondfire_verifier_ml_dsa_65",
+  "bondfire_verifier_lms",
+  "bondfire_swap_guard",
+  "multisig_spending_limit_policy_example",
+  "bondfire_vault",
+  "bondfire_factory",
+  "bondfire_practice_token",
+] as const;
+
+async function deployTestnet(): Promise<void> {
+  const wasm = checkedWasm(TESTNET_WASM);
+  const sums = readWasmSums();
   // Top-level keys this script does not write (agent, exchange, registry,
   // ...) are kept from the existing file and its own keys are replaced. The
   // file is parsed before anything is deployed, so a malformed file stops
@@ -110,17 +141,12 @@ async function main(): Promise<void> {
 
   // 1. Wasm and shared contracts.
   const hashes: Record<string, string> = {};
-  for (const name of [
-    "bondfire_verifier_ml_dsa_65",
-    "bondfire_verifier_lms",
-    "bondfire_swap_guard",
-    "multisig_spending_limit_policy_example",
-    "bondfire_vault",
-    "bondfire_factory",
-    "bondfire_practice_token",
-  ]) {
-    hashes[name] = await chain.uploadWasm(deployer, WASM(name));
-    log("uploaded", `${name} ${hashes[name]}`);
+  for (const name of TESTNET_WASM) {
+    const hash = await chain.uploadWasm(deployer, wasm.get(name) ?? new Uint8Array());
+    if (hash !== sums[name])
+      throw new Error(`uploaded ${name} has hash ${hash}, not ${sums[name] ?? "?"}`);
+    hashes[name] = hash;
+    log("uploaded", `${name} ${hash}`);
   }
   const h = (name: string): string => {
     const v = hashes[name];
@@ -270,7 +296,56 @@ async function main(): Promise<void> {
   log("wrote", "config/testnet.json");
 }
 
-main().catch((err: unknown) => {
-  process.stderr.write(`deploy failed: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(1);
-});
+export type DeployCommand =
+  { network: "testnet" } | { network: "mainnet"; options: MainnetOptions };
+
+export const USAGE =
+  "usage: tsx scripts/deploy.ts testnet | --network mainnet [--deployer G...] | --network mainnet --confirm [--agent-public-key FILE]";
+
+/**
+ * Command line: `testnet` or `--network testnet`, or `--network mainnet
+ * [...]`. Mainnet is never selected by a bare positional, and mainnet flags
+ * are refused for testnet. Throws the usage on anything else.
+ */
+export function parseDeployArgs(argv: string[]): DeployCommand {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      network: { type: "string" },
+      confirm: { type: "boolean", default: false },
+      deployer: { type: "string" },
+      "agent-public-key": { type: "string" },
+    },
+  });
+  const mainnetFlags =
+    values.confirm || values.deployer !== undefined || values["agent-public-key"] !== undefined;
+  const testnet =
+    (values.network === "testnet" && positionals.length === 0) ||
+    (values.network === undefined && positionals.length === 1 && positionals[0] === "testnet");
+  if (testnet && !mainnetFlags) return { network: "testnet" };
+  if (values.network === "mainnet" && positionals.length === 0) {
+    return {
+      network: "mainnet",
+      options: {
+        confirm: values.confirm,
+        deployer: values.deployer,
+        agentPublicKeyFile: values["agent-public-key"],
+      },
+    };
+  }
+  throw new Error(USAGE);
+}
+
+async function main(argv: string[]): Promise<void> {
+  const command = parseDeployArgs(argv);
+  if (command.network === "testnet") return deployTestnet();
+  return deployMainnet(command.options);
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch((err: unknown) => {
+    process.stderr.write(`deploy failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}
