@@ -10,6 +10,7 @@ import {
   Keypair,
   Networks,
   Operation,
+  SorobanDataBuilder,
   TransactionBuilder,
   rpc,
   scValToNative,
@@ -47,28 +48,118 @@ export const NETWORKS: Record<Network, NetworkSettings> = {
   },
 };
 
+export interface ChainOptions {
+  /**
+   * Allow plain-HTTP RPC and Horizon URLs. Only for a local network (the
+   * Quickstart container on localhost); never set it for testnet or mainnet.
+   */
+  allowHttp?: boolean;
+}
+
+/**
+ * Extra CPU instructions declared over the simulated count: a share of the
+ * count plus a fixed amount. The testnet RPC can return a simulation about
+ * 1.2 million instructions short of what the transaction uses when it is
+ * applied. It was observed to be the common case, not a rare one, when
+ * the transaction touches a contract that another transaction changed a
+ * few seconds earlier, for example a pool swap right after another swap on
+ * the same pool, which is how the service's keeper loop sends them
+ * (rebalance, buy, rebalance, buy).
+ * Measured on testnet in December 2026 (docs/DESIGN.md, "Instruction
+ * margin"): the rebalancer's swap uses 4,345,435 instructions and was
+ * simulated at either 4,700,066 or 3,542,039; keeper buys use about 11.7
+ * million and were sometimes simulated at about 11.39 million. A
+ * transaction that runs out of declared instructions ends FAILED, spends
+ * its fee and changes nothing else. The margin leaves about 0.87 million
+ * instructions of headroom on a short-simulated rebalance swap; a gap twice
+ * as large would still fail it.
+ */
+export const INSTRUCTION_MARGIN = { percent: 5, fixed: 1_500_000 } as const;
+
+/**
+ * Fee, in stroops per 10,000 instructions, added to the resource fee for
+ * the margin. The network's `fee_rate_per_instructions_increment` read on
+ * testnet and mainnet on 20 Dec 2026 was 3; this allows for a raise to 25.
+ * The margin's 1.5 to 2.3 million instructions so add about 4,000 to 6,000
+ * stroops (well under 0.001 XLM) to the maximum fee a call can be charged.
+ */
+export const MARGIN_FEE_PER_10K_INSTRUCTIONS = 25n;
+
+/**
+ * `rpc.assembleTransaction` with {@link INSTRUCTION_MARGIN} more
+ * instructions than the simulation reported, and the resource fee raised by
+ * the instruction fee of the margin ({@link MARGIN_FEE_PER_10K_INSTRUCTIONS}).
+ * The instruction fee is the only part of the resource fee that depends on
+ * the declared instructions. Footprint, read and write bytes and auth are
+ * the simulation's, unchanged.
+ */
+export function assembleWithMargin(
+  tx: Transaction,
+  sim: rpc.Api.SimulateTransactionSuccessResponse,
+): Transaction {
+  const data = sim.transactionData.build();
+  const { instructions, diskReadBytes, writeBytes } = data.resources;
+  const extra =
+    Math.ceil((instructions * INSTRUCTION_MARGIN.percent) / 100) + INSTRUCTION_MARGIN.fixed;
+  const raised =
+    BigInt(sim.minResourceFee) +
+    (BigInt(extra) * MARGIN_FEE_PER_10K_INSTRUCTIONS + 9_999n) / 10_000n;
+  const transactionData = new SorobanDataBuilder(data)
+    .setResources(instructions + extra, diskReadBytes, writeBytes)
+    .setResourceFee(raised);
+  return rpc
+    .assembleTransaction(tx, { ...sim, transactionData, minResourceFee: raised.toString() })
+    .build();
+}
+
 export class Chain {
   readonly rpc: rpc.Server;
   readonly horizon: Horizon.Server;
 
-  constructor(readonly network: NetworkSettings) {
-    this.rpc = new rpc.Server(network.rpcUrl);
-    this.horizon = new Horizon.Server(network.horizonUrl);
+  constructor(
+    readonly network: NetworkSettings,
+    options: ChainOptions = {},
+  ) {
+    const allowHttp = options.allowHttp === true;
+    this.rpc = new rpc.Server(network.rpcUrl, { allowHttp });
+    this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp });
   }
 
-  /** Funds a new testnet account through friendbot, with retries. */
+  /** Simulates `tx` and assembles it with the instruction margin; throws on a simulation error. */
+  async prepare(tx: Transaction): Promise<Transaction> {
+    const sim = await this.rpc.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
+    if (!rpc.Api.isSimulationSuccess(sim)) throw new Error("simulation returned no result");
+    return assembleWithMargin(tx, sim);
+  }
+
+  /**
+   * Funds a new testnet account through friendbot, with retries, and
+   * returns once the RPC server sees the account. Friendbot answers when
+   * Horizon has the account; the RPC server can lag a ledger or more behind,
+   * and a transaction built right away then fails with "Account not found".
+   */
   async friendbot(account: string): Promise<void> {
     const url = this.network.friendbotUrl;
     if (url === null) throw new Error(`no friendbot on ${this.network.name}`);
     let last = "";
     for (let attempt = 0; attempt < 4; attempt++) {
       const res = await fetch(`${url}?addr=${encodeURIComponent(account)}`);
-      if (res.ok) return;
+      if (res.ok) return this.waitForAccount(account);
       last = `${res.status} ${await res.text()}`;
-      if (last.includes("createAccountAlreadyExist")) return;
+      if (last.includes("createAccountAlreadyExist")) return this.waitForAccount(account);
       await new Promise((r) => setTimeout(r, 1500 * 2 ** attempt));
     }
     throw new Error(`friendbot failed for ${account}: ${last}`);
+  }
+
+  /** Waits until the RPC server sees `account` (about 30 s at most). */
+  async waitForAccount(account: string, attempts = 30, delayMs = 1_000): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (await this.accountExists(account)) return;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    throw new Error(`the RPC server does not see ${account} after friendbot funded it`);
   }
 
   async accountExists(account: string): Promise<boolean> {
@@ -93,7 +184,7 @@ export class Chain {
       .addOperation(operation)
       .setTimeout(120)
       .build();
-    const prepared = await this.rpc.prepareTransaction(tx);
+    const prepared = await this.prepare(tx);
     prepared.sign(source);
     return this.send(prepared);
   }
@@ -108,7 +199,7 @@ export class Chain {
       .addOperation(operation)
       .setTimeout(120)
       .build();
-    const prepared = await this.rpc.prepareTransaction(tx);
+    const prepared = await this.prepare(tx);
     return this.send(await signer.signTransaction(prepared));
   }
 

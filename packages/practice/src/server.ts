@@ -1,9 +1,14 @@
 /**
  * The testnet service (SPEC 3.7, `practice.<domain>`): the practice routes,
- * an in-process keeper loop every 15 minutes and the rebalancer every hour.
+ * an in-process keeper loop (first a minute after start, then every 15
+ * minutes) over every camp, with the rebalancer before each camp's turn
+ * (loop.ts), so the rebalancer runs before every hosted keeper buy
+ * (SPEC 3.3; there is no separate hourly rebalance).
  * It holds testnet secrets only and refuses to start on mainnet.
  *
- *   GET  /healthz                              also `nextRunAt` (Unix ms) and `buyByRule: true`
+ *   GET  /healthz                              also `nextRunAt` (Unix ms), `buyByRule: true` and
+ *                                              `lastLoop` ({ finished, running }: what the last
+ *                                              finished loop run and the current one did, loop.ts)
  *   POST /api/practice/run-keeper   { camp }   rebalance, then the real keeper for one camp
  *   POST /api/practice/buy-by-rule  { camp }   the same, decided by the fixed rule (no model call);
  *                                              only after a model `wait` (see routes.ts)
@@ -44,6 +49,7 @@ import {
 } from "@bondfire/keeper";
 
 import { PROXY_HOPS, createApp } from "./http.ts";
+import { keeperLoop } from "./loop.ts";
 import { rebalance } from "./rebalance.ts";
 import { rogueKeeper } from "./rogue.ts";
 import { isCamp, keeperRoutes, keeperRun, modeOptions, type KeeperMode } from "./routes.ts";
@@ -170,7 +176,23 @@ app.setErrorHandler((error: FastifyError, req, reply) => {
 
 /** The keeper loop's period; `nextRunAt` is when its next run starts. */
 const KEEPER_PERIOD_MS = 15 * 60_000;
-let nextRunAt = Date.now() + KEEPER_PERIOD_MS;
+/**
+ * The first run after a start: soon, so a restart or deploy does not leave
+ * camps a full period without a run, but after the server is listening.
+ */
+const FIRST_RUN_MS = 60_000;
+let nextRunAt = Date.now() + FIRST_RUN_MS;
+const loop = keeperLoop({
+  rebalance: rebalanceNow,
+  runKeeper: (campLock) => runKeeper(keeperOptions(undefined, campLock)),
+  serial,
+  onError: (step, error) => {
+    alert("loop_failed", {
+      step,
+      error: error instanceof Error ? error.message.slice(0, 120) : "unknown",
+    });
+  },
+});
 
 /** Whether the camp's latest local decision record is the model choosing to wait. */
 function modelWaited(camp: string): boolean {
@@ -203,6 +225,7 @@ keeperRoutes(app, {
     modelCallsLeft: modelCallsLeft(),
     feePayer: keeperFeePayer.kind,
     records,
+    lastLoop: loop.last(),
   }),
   nextRunAt: () => nextRunAt,
 });
@@ -253,7 +276,7 @@ app.post("/api/practice/rogue", async (req, reply) => {
   );
   return json({
     results,
-    note: "Rejected in simulation: each request ran the camp's checks in enforce mode. An attack the camp's balance cannot cover is reported as not run.",
+    note: "Rejected in simulation: each request ran the camp's checks in enforce mode, and each result names the control that refused it. The spending limit runs before the swap guard, so a request is refused by the spending limit once the week's allowance is spent and by the swap guard while allowance remains. An attack the camp's balance cannot cover is reported as not run.",
   });
 });
 
@@ -267,27 +290,14 @@ if (existsSync(staticDir)) {
   app.get("/c/:camp", (_req, reply) => reply.sendFile("gift.html"));
 }
 
-// The keeper loop (every 15 minutes) and the rebalancer (hourly), in process.
-const loopFailed = (error: unknown) => {
-  alert("loop_failed", {
-    error: error instanceof Error ? error.message.slice(0, 120) : "unknown",
-  });
-};
-// The loop's reads run outside the queue and each camp's turn is its own
-// queued task, so an on-demand request waits for one camp, not the whole run.
-let loopRunning = false;
-setInterval(() => {
+// The keeper loop, in process: once a minute after start, then every 15 minutes.
+const tick = () => {
   nextRunAt = Date.now() + KEEPER_PERIOD_MS;
-  if (loopRunning) return;
-  loopRunning = true;
-  runKeeper(keeperOptions(undefined, serial))
-    .catch(loopFailed)
-    .finally(() => {
-      loopRunning = false;
-    });
-}, KEEPER_PERIOD_MS);
-setInterval(() => {
-  serial(rebalanceNow).catch(loopFailed);
-}, 60 * 60_000);
+  void loop.tick();
+};
+setTimeout(() => {
+  tick();
+  setInterval(tick, KEEPER_PERIOD_MS);
+}, FIRST_RUN_MS);
 
 await app.listen({ host: "0.0.0.0", port: Number(process.env["PORT"] ?? "8080") });

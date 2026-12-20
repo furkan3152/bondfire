@@ -24,7 +24,7 @@ import {
 } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry, type ExternalSignature } from "./auth.ts";
-import type { Chain, SorobanResult, TxSigner } from "./chain.ts";
+import { assembleWithMargin, type Chain, type SorobanResult, type TxSigner } from "./chain.ts";
 import { TransactionFailedError } from "./entry/failure.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
@@ -206,7 +206,7 @@ export async function assembleCampCall(
   if (rpc.Api.isSimulationError(enforced)) {
     throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));
   }
-  return rpc.assembleTransaction(tx, enforced).build();
+  return assembleWithMargin(tx, enforced);
 }
 
 /** Contract error codes found in diagnostic events, innermost first. */

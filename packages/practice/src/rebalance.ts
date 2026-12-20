@@ -1,7 +1,8 @@
 /**
  * The practice pool's rebalancer (SPEC 3.7, testnet only). Keeper buys push
- * the pUSTRY price up; once an hour the rebalancer trades the pool back to
- * the target, which is the USTRY NAV read from mainnet. It trades with its
+ * the pUSTRY price up; before every keeper run (the service's 15-minute loop
+ * and each `Run the keeper now`) the rebalancer trades the pool back to the
+ * target, which is the USTRY NAV read from mainnet. It trades with its
  * own testnet inventory (play money) and only on the practice pool.
  */
 import type { Keypair } from "@stellar/stellar-sdk";

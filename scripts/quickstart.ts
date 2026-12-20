@@ -41,12 +41,10 @@ import { join } from "node:path";
 import {
   Asset,
   BASE_FEE,
-  Horizon,
   Keypair,
   Networks,
   Operation,
   TransactionBuilder,
-  rpc,
 } from "@stellar/stellar-sdk";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
@@ -97,11 +95,9 @@ const WASM_NAMES = [
   "bondfire_practice_token",
 ] as const;
 
-// Quickstart serves plain HTTP on localhost, which the Chain constructor
-// refuses (it opens its servers without `allowHttp`). The same pipeline is
-// built here with HTTP allowed, without running that constructor.
-const chain = Object.assign(Object.create(Chain.prototype) as Chain, {
-  network: {
+// Quickstart serves plain HTTP on localhost.
+const chain = new Chain(
+  {
     // The key derivation labels only know testnet and mainnet; the local
     // keys are throwaway and use the testnet label.
     name: "testnet",
@@ -110,9 +106,8 @@ const chain = Object.assign(Object.create(Chain.prototype) as Chain, {
     horizonUrl: URL_BASE,
     friendbotUrl: `${URL_BASE}/friendbot`,
   },
-  rpc: new rpc.Server(`${URL_BASE}/rpc`, { allowHttp: true }),
-  horizon: new Horizon.Server(URL_BASE, { allowHttp: true }),
-});
+  { allowHttp: true },
+);
 
 const say = (step: string, detail = "") =>
   process.stdout.write(`${step}${detail ? `  ${detail}` : ""}\n`);

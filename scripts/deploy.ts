@@ -91,6 +91,14 @@ async function main(): Promise<void> {
   const target = process.argv[2];
   if (target !== "testnet")
     throw new Error("usage: tsx scripts/deploy.ts testnet (mainnet is a separate reviewed step)");
+  // Top-level keys this script does not write (agent, exchange, registry,
+  // ...) are kept from the existing file and its own keys are replaced. The
+  // file is parsed before anything is deployed, so a malformed file stops
+  // the script before it spends anything, not after. Kept keys are not
+  // rewritten: after a redeploy, entries that name the old contracts (for
+  // example `registry.contracts`) must be updated by their own scripts.
+  const file = join(ROOT, "config", "testnet.json");
+  const kept = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as object) : {};
   const chain = new Chain(NETWORKS.testnet);
   const deployer = deployerKey();
   const me = deployer.publicKey();
@@ -258,7 +266,7 @@ async function main(): Promise<void> {
     maxWeeklyLimit: MAX_WEEKLY_LIMIT.toString(),
   };
   mkdirSync(join(ROOT, "config"), { recursive: true });
-  writeFileSync(join(ROOT, "config", "testnet.json"), JSON.stringify(out, null, 2) + "\n");
+  writeFileSync(file, JSON.stringify({ ...kept, ...out }, null, 2) + "\n");
   log("wrote", "config/testnet.json");
 }
 

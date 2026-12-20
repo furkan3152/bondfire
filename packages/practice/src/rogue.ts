@@ -40,7 +40,33 @@ export interface RogueResult {
   expected: number[];
   /** The contract error that refused it, or null. */
   code: number | null;
+  /** The control that owns `code` (see {@link controlFor}), or null. */
+  control: Control | null;
   outcome: "refused" | "refused_other" | "not_refused" | "not_run";
+}
+
+export type Control = "spending limit" | "swap guard" | "camp rules" | "other";
+
+/**
+ * Which control a contract error comes from. The camp runs its checks in a
+ * fixed order, the spending-limit policy before the swap guard on the pay
+ * rule, so one request can be refused by either, depending on the camp:
+ * "send USDC somewhere else" (1 USDC) is refused by the spending limit
+ * (#3221) once the week's allowance is below 1 USDC, as on a live camp
+ * whose keeper has bought its whole weekly limit, and by the swap guard
+ * (#5202, not the pool) while allowance remains, as in `npm run demo`,
+ * whose keeper buys 10 of 20 USDC. Both are refusals at the pass's
+ * boundary; the result names which one refused.
+ */
+export function controlFor(code: number | null): Control | null {
+  if (code === null) return null;
+  // OpenZeppelin stellar-accounts 0.8: SpendingLimitExceeded.
+  if (code === 3221) return "spending limit";
+  // OpenZeppelin smart account: UnvalidatedContext, no rule covers the call.
+  if (code === 3002) return "camp rules";
+  // Bondfire swap guard, its error range (scripts/check-error-codes.mjs).
+  if (code >= 5200 && code <= 5229) return "swap guard";
+  return "other";
 }
 
 export async function rogueKeeper(
@@ -122,7 +148,7 @@ export async function rogueKeeper(
     [
       "send USDC somewhere else",
       // 5202: the guard; 3221: the spending limit, which runs first on the
-      // pay rule and refuses once the week's allowance is spent.
+      // pay rule and refuses once the week's allowance is spent (controlFor).
       [5202, 3221],
       () =>
         prepareCampCall(
@@ -151,12 +177,12 @@ export async function rogueKeeper(
   const results: RogueResult[] = [];
   for (const [name, expected, attempt, runs] of attacks) {
     if (!runs) {
-      results.push({ name, expected, code: null, outcome: "not_run" });
+      results.push({ name, expected, code: null, control: null, outcome: "not_run" });
       continue;
     }
     try {
       await attempt();
-      results.push({ name, expected, code: null, outcome: "not_refused" });
+      results.push({ name, expected, code: null, control: null, outcome: "not_refused" });
     } catch (err) {
       if (!(err instanceof SimulationError)) throw err;
       const code = err.contractCode;
@@ -164,6 +190,7 @@ export async function rogueKeeper(
         name,
         expected,
         code,
+        control: controlFor(code),
         outcome: code !== null && expected.includes(code) ? "refused" : "refused_other",
       });
     }

@@ -4,7 +4,8 @@
 #
 # One testnet web service (SPEC 3.7, "Testnet service"): it serves the
 # testnet build of the web app, the practice routes and /healthz, and runs
-# the testnet keeper loop (every 15 minutes) and the rebalancer (hourly) in
+# the testnet keeper loop (every 15 minutes, rebalancing the practice pool
+# before each camp's turn) in
 # the same process. Without ANTHROPIC_API_KEY every decision is the fixed
 # rule, and /healthz and the practice routes say "fixed rule". Without
 # CHANNELS_API_KEY keeper buys are paid by the local fee account.

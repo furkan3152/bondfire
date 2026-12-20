@@ -29,7 +29,7 @@ import {
   type CampConfig,
   type ContractCall,
 } from "../camp.ts";
-import type { Chain, SorobanResult, TxSigner } from "../chain.ts";
+import { assembleWithMargin, type Chain, type SorobanResult, type TxSigner } from "../chain.ts";
 import { mlDsaKeyHash } from "../keys.ts";
 import { signatureLeaf } from "../lms.ts";
 import { readMainnetNav } from "../nav.ts";
@@ -583,7 +583,7 @@ export class EntryWallet {
           if (rpc.Api.isSimulationError(enforced)) {
             throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));
           }
-          const prepared = rpc.assembleTransaction(tx, enforced).build();
+          const prepared = assembleWithMargin(tx, enforced);
           return chain.send(await payer.signTransaction(prepared));
         },
         random: () => {

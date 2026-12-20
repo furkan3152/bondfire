@@ -219,7 +219,10 @@ async function main(): Promise<void> {
         `rogue keeper: "${r.name}" ${r.outcome} (code ${String(r.code)}, expected ${r.expected.join(" or ")})`,
       );
     }
-    say("rogue keeper rejected", `${r.name}: Error(Contract, #${String(r.code)})`);
+    say(
+      "rogue keeper rejected",
+      `${r.name}: Error(Contract, #${String(r.code)}) by the ${r.control ?? "?"}`,
+    );
   }
 
   // 8. Take out: camp -> entry wallet (owner, rule 0), sell, send with a memo.
