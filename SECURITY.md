@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Report privately through GitHub: open the **Security** tab of this repository and choose **Report a vulnerability**. Please do not open a public issue for anything that could put user funds at risk.
+Report privately by direct message to [@AkdoganCoin on X](https://x.com/AkdoganCoin) or [@AkdoganCoin on Telegram](https://t.me/AkdoganCoin). Please do not open a public issue for anything that could put user funds at risk.
 
-Include the affected component, the network (mainnet or testnet), the steps to reproduce, and, where possible, a transaction hash or a failing test. You will get an acknowledgement within 72 hours.
+Include the affected component, the steps to reproduce, and, where possible, a transaction hash or a failing test. You will get an acknowledgement within 72 hours.
 
 ## Scope
 
@@ -12,7 +12,7 @@ In scope:
 
 - The Soroban contracts under `contracts/` (vault, factory, swap guard, the two signature verifiers, the testnet stand-in contracts).
 - The off-chain code under `packages/` and `scripts/`: key derivation and storage in the browser, transaction building and signing, the keeper and its validator, the exit script.
-- The deployed instances listed in `docs/DEPLOYMENTS.md` once that file exists.
+- The deployed instances listed in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md) (testnet only at present) and the hosted testnet app.
 
 Out of scope:
 

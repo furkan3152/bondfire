@@ -2,14 +2,17 @@
 
 How to get your money out of a Bondfire camp without the app and without any
 Bondfire server. All you need is your 24 camp words (the recovery file holds
-them), Node.js 22 and this repository. Everything below works on testnet and,
-once `config/mainnet.json` exists, on mainnet (`--network mainnet`).
+them), Node.js 22 and this repository. It targets testnet and, once
+`config/mainnet.json` exists, mainnet (`--network mainnet`). Its steps are
+unit-tested and were run on testnet one by one (see Tested below); no complete
+end-to-end run of `npm run exit` is recorded.
 
-There are three ways out, in order of ease (SPEC 4.5):
+There are two ways out, in order of ease:
 
-1. In the app: `Take out`. Your entry wallet pays the fee.
-2. The same static app on its second host, with any RPC URL.
-3. `npm run exit`, described here.
+1. In the app: `Take out`. Your entry wallet pays the fee. The static app can
+   be built with `npm --workspace @bondfire/web run build:testnet`; serving it
+   without the practice service has not been tested.
+2. `npm run exit`, described here; it takes `--rpc <url>` for any RPC server.
 
 ## What `npm run exit` does
 

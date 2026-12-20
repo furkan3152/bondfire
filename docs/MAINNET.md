@@ -94,7 +94,7 @@ npm ci --ignore-scripts
 scripts/build-contracts.sh --check    # expected: wasm/ matches a fresh build
 npm run check:testnet                 # expected: deployment on testnet matches the reproducible build
 npx tsx scripts/mainnet-check.ts      # expected: all mainnet inputs match config/mainnet-inputs.json
-npx vitest run --config scripts/vitest.config.ts   # expected: unit tests of the deploy scripts pass
+npx vitest run scripts                # expected: unit tests of the deploy scripts pass
 ```
 
 ### 2. Make the mainnet deployer key

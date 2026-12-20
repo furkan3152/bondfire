@@ -5,6 +5,8 @@ Bondfire is MIT-licensed ([LICENSE](LICENSE)). It depends on the third-party pac
 ## Code included in this repository
 
 - `contracts/core/spending-limit/` is the OpenZeppelin `stellar-accounts` spending-limit policy example (`multisig-spending-limit-policy-example`), MIT, Copyright (c) OpenZeppelin. Its source files are copied byte for byte from OpenZeppelin Stellar Contracts v0.8.0 (`examples/multisig-smart-account/spending-limit-policy`); `Cargo.toml` records the origin.
+- `contracts/core/factory/` adapts the deploy and address-prediction scheme of the OpenZeppelin Stellar Contracts v0.8.0 example `examples/multisig-smart-account/factory`, MIT, Copyright (c) OpenZeppelin; the crate's doc comment says what Bondfire adds.
+- `apps/web/src/fonts/pixelify-sans-latin.woff2` is Pixelify Sans, Copyright 2021 The Pixelify Sans Project Authors, under the SIL Open Font License 1.1 ([`OFL-PixelifySans.txt`](apps/web/src/fonts/OFL-PixelifySans.txt)). The two `bondfire-digits` fonts are the project's own (`apps/web/scripts/digits-font.py`).
 
 ## Licences that need attention
 

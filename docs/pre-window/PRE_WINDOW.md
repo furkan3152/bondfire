@@ -35,7 +35,7 @@ The SLH-DSA probe described in `SPEC.md` Appendix B was not run, so LMS was kept
 
 Read-only measurements on 13 Dec, with no probe code: two Horizon strict-send quotes, the USTRY issuer flags, and `npm view` of the Stellar Wallets Kit 2.8.0 dependency tree. The numbers are quoted in `SPEC.md`.
 
-All probe keys were testnet keys made for the probe and deleted afterwards. No mainnet key was created. No call was made to any AI model API.
+All probe keys were testnet keys made for the probe and deleted afterwards. No mainnet key was created. The probes made no call to a model API; the keeper's decider was not probed.
 
 ## Accounts and other artefacts
 
@@ -43,7 +43,9 @@ All probe keys were testnet keys made for the probe and deleted afterwards. No m
 |---|---|
 | GitHub repository `furkan3152/bondfire` | 2026-12-13T10:07:56Z, empty; no commit before 14 Dec 16:00 UTC |
 
-No domain, hosting service or model-provider workspace was created for Bondfire before the window. Anything created later is listed with its date in `docs/DEPLOYMENTS.md`.
+The first commit is `336f926`, 15 Dec 2026 09:17 UTC.
+
+No domain, hosting service or model-provider workspace was created for Bondfire before the window. The hosting service created later is listed with its date in `docs/DEPLOYMENTS.md` (Hosting).
 
 ## Questions to the organisers
 

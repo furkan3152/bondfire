@@ -1,22 +1,14 @@
 # Contributing
 
-## Root commands
+## Commands
 
-The repository is built from its root. The commands below are added as each part of the project lands; a command is listed here only once it works.
-
-| Command                                              | What it does                                                                                                                                                                                                                        |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cargo test`                                         | Tests the soroban-sdk 28 workspace at the repository root (contracts under `contracts/core/`)                                                                                                                                       |
-| `cargo test --manifest-path contracts/pq/Cargo.toml` | Tests the soroban-sdk 30 workspace (`contracts/pq/`)                                                                                                                                                                                |
-| `scripts/build-contracts.sh`                         | Builds every contract with Stellar CLI 30.0.1 into `wasm/` and writes `wasm/SHA256SUMS` (a plain `cargo build --target wasm32v1-none` is refused by soroban-sdk). Commit `wasm/` with any contract change; CI rebuilds and compares |
-
-The Rust toolchain is pinned in `rust-toolchain.toml` and the Node version in `.nvmrc`.
+Build, test and run commands, with their measured results, are in [AGENTS.md](AGENTS.md). The Rust toolchain is pinned in `rust-toolchain.toml` and the Node version in `.nvmrc`.
 
 ## Commit style
 
 - [Conventional Commits](https://www.conventionalcommits.org/): `feat(verifier-lms): parse LMS signatures`, `fix(vault): …`, `test(swap-guard): …`, `docs: …`, `ci: …`, `chore: …`.
 - One logical change per commit, with its tests in the same commit.
-- CI must be green on `main` after every push.
+- A red run on `main` is fixed or re-run before the next change.
 
 ## No mocks in the product
 
@@ -29,6 +21,12 @@ Nothing that ships may be canned, simulated, hard-coded or a placeholder: no fak
 - Events are emitted through `emit_*` helpers.
 - Persistent reads extend their TTL; arguments are always `(key, THRESHOLD, EXTEND)`.
 - Every function that skips an auth check carries a `# Security Warning` doc block.
+
+## TypeScript code
+
+- Strict compiler flags from `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) and typescript-eslint `strictTypeChecked`.
+- Amounts are `bigint` in base units; no floats on money paths.
+- Tests live in each package's `test/` and run with `npx vitest run`.
 
 ## Dependencies
 

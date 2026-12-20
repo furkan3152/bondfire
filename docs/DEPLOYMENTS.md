@@ -87,11 +87,15 @@ Read back by `npm run proof` (section 5) from Horizon:
 
 `npm run demo` makes a fresh camp with throwaway keys and prints a new set of these each time it runs.
 
+## Hosting
+
+The live testnet app and practice service, <https://bondfire-practice.onrender.com>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 20 Dec: the fixed rule).
+
 ## Build verification (SEP-55)
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) uses the official [`stellar-expert/soroban-build-workflow`](https://github.com/stellar-expert/soroban-build-workflow), pinned by commit: a pushed tag `v*` builds each of the six Bondfire contracts in GitHub Actions, publishes the wasm as a GitHub release with a build-provenance attestation, and reports the hash to StellarExpert's contract validation. That report goes to the mainnet explorer only (`api.stellar.expert/explorer/public/...`); testnet contracts are not validated by it. A last job lists the released hashes next to `wasm/SHA256SUMS` in the job summary. It reports only: it fails when a release is missing, never on a hash difference, because the hashes are expected to differ (below).
 
-Status: not yet run. No tag has been pushed, so there is no release, no attestation and no validated contract yet.
+Status: not yet run. No tag has been pushed, so there is no release, no attestation and no validated contract yet. Nothing in the README relies on it.
 
 The released wasm will not have the same hashes as `wasm/`, and so not the same as the testnet deployment. The official workflow builds with Stellar CLI 28.1.0, `--optimize` and a `source_repo` meta entry (which SEP-55 needs); `wasm/` is built by `scripts/build-contracts.sh` with Stellar CLI 30.0.1, without optimisation or extra meta. A contract can be verified only if it is deployed from the released wasm, so the deployment to verify has to be made from a release's assets. Whether Stellar CLI 28.1.0 builds the soroban-sdk 30 ML-DSA-65 verifier has not been tried; if that job fails, the report job does not run and the tag has five releases and no ML-DSA-65 verifier. A pre-release tag (for example `v0.1.0-rc.1`) is the only real test of the workflow.
 

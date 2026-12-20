@@ -6,6 +6,8 @@ name: testnet
 on:
   push:
     branches: [main]
+    # A docs-only push changes nothing this workflow runs; the daily run still checks testnet.
+    paths-ignore: ["**/*.md", "docs/img/**"]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
