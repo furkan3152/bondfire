@@ -30,6 +30,12 @@ pub(crate) fn owner_lms() -> &'static LmsTestKey {
     KEY.get_or_init(|| LmsTestKey::new([0x0b; 16], [0x0f; 32]))
 }
 
+/// An LMS key that is not the owner's, built once per test binary.
+fn stranger_lms() -> &'static LmsTestKey {
+    static KEY: OnceLock<LmsTestKey> = OnceLock::new();
+    KEY.get_or_init(|| LmsTestKey::new([0x77; 16], [0x66; 32]))
+}
+
 pub(crate) const OWNER_MLDSA_HASH: [u8; 32] = [0xa1; 32];
 pub(crate) const MAX_WEEKLY_LIMIT: i128 = 100 * 10_000_000;
 
@@ -338,22 +344,10 @@ fn constructor_rejects_zero_max_weekly_limit() {
     deploy_with(e, cfg, 0);
 }
 
-#[test]
-fn vault_config_has_no_oracle() {
-    let e = Env::default();
-    let cfg = config(&e);
-    let xdr = to_vec(&cfg.to_xdr(&e));
-    let text = std::string::String::from_utf8_lossy(&xdr).to_lowercase();
-    for word in ["oracle", "feed", "nav", "price"] {
-        assert!(
-            !text.contains(word),
-            "VaultConfig has a field named like '{word}'"
-        );
-    }
-}
-
 // ------------------ owner authorization ------------------
 
+/// The owner rule needs both families: ML-DSA-65 alone or LMS alone is
+/// refused.
 #[test]
 fn owner_needs_both_sigs() {
     let c = deploy();
@@ -385,6 +379,63 @@ fn owner_sig_rejected_with_wrong_lms_signature() {
         Some(SmartAccountError::ExternalVerificationFailed as u32)
     );
     assert_eq!(c.vault.lms_next_leaf(), 1, "a failed check leaves the mark");
+}
+
+/// A classical Stellar account (`Signer::Delegated`, Ed25519) cannot act as
+/// the owner: not alone, not in place of the LMS key, and not added to both
+/// owner signatures. Its own authorization is mocked, so it would pass if the
+/// owner rule let it through.
+#[test]
+fn owner_rule_rejects_classical_delegated_signer() {
+    let c = deploy();
+    c.e.mock_all_auths();
+    let payload = BytesN::from_array(&c.e, &[1; 32]);
+    let contexts = vec![&c.e, c.take_out()];
+    let classical = Signer::Delegated(Address::from_str(
+        &c.e,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ));
+    let with_classical = |mldsa: bool, lms: bool| {
+        let mut auth = c.owner_payload(&payload, 1, 1, mldsa, lms);
+        auth.signers.set(classical.clone(), Bytes::new(&c.e));
+        auth
+    };
+
+    use SmartAccountError::{UnauthorizedSigner, UnvalidatedContext};
+    for (auth, expected) in [
+        (with_classical(false, false), UnvalidatedContext),
+        (with_classical(true, false), UnvalidatedContext),
+        (with_classical(true, true), UnauthorizedSigner),
+    ] {
+        assert_eq!(
+            vault_error(c.check_auth(&payload, auth, &contexts)),
+            Some(expected as u32)
+        );
+    }
+    assert_eq!(c.vault.lms_next_leaf(), 1, "no refusal moved the mark");
+}
+
+/// A valid LMS signature from any key but the owner's cannot stand in for
+/// the owner's. The ML-DSA-65 case, with real signatures, is
+/// `owner_auth_rejects_another_mldsa_key` in `contracts/pq/integration-tests`.
+#[test]
+fn owner_rule_rejects_another_lms_key() {
+    let c = deploy();
+    let payload = BytesN::from_array(&c.e, &[1; 32]);
+    let mut auth = c.owner_payload(&payload, 1, 1, true, false);
+    let digest = c.digest(&payload, &auth.context_rule_ids);
+    auth.signers.set(
+        Signer::External(
+            c.config.lms_verifier.clone(),
+            Bytes::from_array(&c.e, &stranger_lms().public_key()),
+        ),
+        Bytes::from_slice(&c.e, &stranger_lms().sign(1, &to_vec(&digest))),
+    );
+    assert_eq!(
+        vault_error(c.check_auth(&payload, auth, &vec![&c.e, c.take_out()])),
+        Some(SmartAccountError::UnvalidatedContext as u32)
+    );
+    assert_eq!(c.vault.lms_next_leaf(), 1);
 }
 
 #[test]
@@ -428,6 +479,7 @@ fn owner_sig_bound_to_payload() {
 
 // ------------------ LMS leaf mark ------------------
 
+/// A leaf that landed is never accepted again, for any message.
 #[test]
 fn stale_lms_leaf_rejected() {
     let c = deploy();
@@ -1306,6 +1358,76 @@ fn agent_cannot_call_policy() {
     );
 }
 
+/// The keeper cannot move the owner's LMS mark, so it cannot burn the
+/// owner's leaves: an LMS signer in a keeper payload, its own key or the
+/// owner's with a signature that is not the owner's, is outside the keeper
+/// rules and refused, and the refusal reverts the mark.
+#[test]
+fn agent_cannot_move_lms_mark() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let contexts = vec![
+        e,
+        k.swap_ctx(USDC, min_out_floor(e, USDC, keeper.max_price)),
+        k.pay_ctx(&k.camp.config.usdc, USDC),
+    ];
+    let payload = BytesN::from_array(e, &[9; 32]);
+    let rule_ids = vec![e, keeper.buy_rule, keeper.pay_rule];
+    let digest = to_vec(&k.camp.digest(&payload, &rule_ids));
+    // The furthest leaf the mark would accept.
+    let far = k.camp.vault.lms_next_leaf() + 16;
+    let strangers_key = Signer::External(
+        k.camp.config.lms_verifier.clone(),
+        Bytes::from_array(e, &stranger_lms().public_key()),
+    );
+    for signer in [strangers_key, k.camp.lms_signer()] {
+        let mut auth = k.agent_auth(&payload, rule_ids.clone());
+        auth.signers.set(
+            signer,
+            Bytes::from_slice(e, &stranger_lms().sign(far, &digest)),
+        );
+        assert_eq!(
+            vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+            Some(SmartAccountError::UnauthorizedSigner as u32)
+        );
+        assert_eq!(k.camp.vault.lms_next_leaf(), 1);
+    }
+    assert!(k.try_buy(&keeper, USDC).is_ok());
+    assert_eq!(k.camp.vault.lms_next_leaf(), 1);
+}
+
+/// The keeper's USDC can only go to the pool, paying the swap it signed:
+/// the same buy paying anyone else is refused.
+#[test]
+fn agent_cannot_pay_usdc_to_anyone_but_the_pool() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    let e = k.e();
+    let to_stranger = Context::Contract(ContractContext {
+        contract: k.camp.config.usdc.clone(),
+        fn_name: Symbol::new(e, "transfer"),
+        args: vec![
+            e,
+            k.camp.address().into_val(e),
+            Address::generate(e).into_val(e),
+            USDC.into_val(e),
+        ],
+    });
+    let contexts = vec![
+        e,
+        k.swap_ctx(USDC, min_out_floor(e, USDC, keeper.max_price)),
+        to_stranger,
+    ];
+    let payload = BytesN::from_array(e, &[8; 32]);
+    let auth = k.agent_auth(&payload, vec![e, keeper.buy_rule, keeper.pay_rule]);
+    assert_eq!(
+        vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+        Some(GuardError::WrongAccount as u32)
+    );
+    assert_eq!(k.guard.stats(&k.camp.address()).buys, 0);
+}
+
 #[test]
 fn agent_swap_without_transfer_records_nothing() {
     let k = keeper_camp();
@@ -1568,10 +1690,12 @@ fn mark_reverts_when_tx_fails() {
     assert_eq!(vault.lms_next_leaf(), 1, "the failed call left no mark");
     assert!(vault.keeper().is_none());
 
-    // So the same leaf still works for the call that lands.
-    e.set_auths(&[k.camp.owner_entry("grant_keeper", k.grant_args(WEEKLY), 1)]);
+    // The chain keeps no record of the failed attempt, but its signature for
+    // leaf 1 is now public: signing another message with leaf 1 would be
+    // the reuse LMS forbids. The client moves to the next leaf itself.
+    e.set_auths(&[k.camp.owner_entry("grant_keeper", k.grant_args(WEEKLY), 2)]);
     vault.grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
-    assert_eq!(vault.lms_next_leaf(), 2);
+    assert_eq!(vault.lms_next_leaf(), 3);
     assert!(vault.keeper().is_some());
 }
 

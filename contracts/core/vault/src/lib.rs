@@ -10,7 +10,7 @@
 //!   leaf `q` of every owner signature and only accepts leaves at or above
 //!   the mark, with a bounded jump and a reserved band (see
 //!   [`check_lms_leaf`]). The mark is kept on-chain.
-//! - **A keeper's pass** (added later): two agent rules bounded by the
+//! - **A keeper's pass:** two agent rules bounded by the
 //!   OpenZeppelin spending-limit policy and the Bondfire swap guard.
 //!
 //! The vault exports no upgrade function and no generic rule management:
@@ -47,6 +47,8 @@ pub enum VaultError {
     /// above 15.
     InvalidPop = 5300,
     /// The LMS signature uses a leaf below the on-chain mark.
+    // Also raised for a signature too short to carry a leaf index
+    // (`lms_leaf`). A plain comment: the variant's doc is part of the wasm.
     StaleLmsLeaf = 5301,
     /// The LMS signature jumps further ahead than allowed.
     LeafJumpTooLarge = 5302,
@@ -432,6 +434,19 @@ impl CustomAccountInterface for Vault {
             .instance()
             .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_EXTEND_AMOUNT);
         let config = storage::get_config(&e);
+        // The mark moves for any signer under the LMS verifier, before any
+        // signature is checked. That is safe because `do_check_auth` below
+        // refuses a signer outside the selected rules (`UnauthorizedSigner`)
+        // and a signature that does not verify, and either refusal reverts
+        // the mark: a keeper's payload cannot move it (test
+        // `agent_cannot_move_lms_mark`).
+        //
+        // Security warning: the mark only records signatures that landed.
+        // An owner signature published in a transaction that failed is not
+        // recorded, so the chain would accept its leaf again for another
+        // message. Never signing twice with a leaf whose signature has been
+        // published is the client's job (`publishedLeaf` in
+        // `packages/core/src/entry/leaf.ts`).
         for (signer, sig_data) in signatures.signers.iter() {
             let Signer::External(verifier, _) = signer else {
                 continue;

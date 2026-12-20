@@ -267,6 +267,8 @@ fn owner_auth_with_real_mldsa_and_lms() {
     assert_eq!(w.vault().lms_next_leaf(), 2);
 }
 
+/// A valid ML-DSA-65 signature from any key but the owner's cannot act as
+/// the owner, even next to the owner's valid LMS signature.
 #[test]
 fn owner_auth_rejects_another_mldsa_key() {
     let w = world();
