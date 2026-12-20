@@ -8,19 +8,26 @@ Treasury savings are held for years, so the camp's owner key is two post-quantum
 
 Someone who wants part of their savings in tokenized US Treasuries (USTRY on Stellar), bought a little each week and held for years. They do not want to buy by hand every week, and they do not want to give a server or a bot the power to take the money. Bondfire gives them a camp: a smart account that only their own two post-quantum keys can withdraw from, plus a keeper that may only buy bonds for it, within a weekly limit and a price ceiling the owner signs and the chain enforces.
 
-## Try it in 2 minutes
+## Try it in 3 minutes
 
-- **Live app (testnet, play money):** <https://bondfire-practice.onrender.com>. Start a practice camp, sign the keeper's pass, run the keeper, try the rogue keeper, take out.
-- **From a clone** (Node.js 22.12+, network access to Stellar testnet; no key needed):
+**Live app** (testnet, play money, no wallet needed): <https://bondfire-practice.onrender.com>
+
+1. **Practice camp**, then **Save file**, then choose that same file to open it, then set any 6-digit PIN.
+2. **Get test fuel** (friendbot plays the exchange). The keeper's pass opens; when "Lighting the fire…" finishes (about 15 seconds), **Hold to sign** it.
+3. Press **Run the keeper now**. If it says "No buy", the USDC has not arrived yet (about 15 seconds): press it again.
+4. **Rogue keeper**: five out-of-bounds requests, each simulated against the contracts and refused with its error code.
+5. Close the pass, **Take out**, type any number as the memo (the practice exchange requires one), **Hold to sign**. The receipt lists what left the camp and where it went.
+
+**From a clone** (git, Node.js 22.12+, network access to Stellar testnet; no key needed):
 
 ```sh
 git clone https://github.com/furkan3152/bondfire && cd bondfire
-npm ci --ignore-scripts
-npm run proof   # read-only: checks every claim below against testnet, a few seconds
-npm run demo    # the whole flow on testnet with throwaway keys, about a minute
+npm ci --ignore-scripts   # about 20 seconds
+npm run proof             # read-only: checks every claim below against testnet, about 10 seconds
+npm run demo              # the whole flow on testnet with throwaway keys, about a minute
 ```
 
-`npm run proof` prints PASS or FAIL for each claim with its contract ID, wasm hash and explorer link, and exits non-zero on any FAIL. Build and test commands are in [AGENTS.md](AGENTS.md).
+`npm run proof` prints PASS or FAIL for each claim with its contract ID, wasm hash and explorer link, and exits non-zero on any FAIL. `npm run demo` sends real testnet transactions; testnet is shared, and if a transaction fails the run stops: run it again (each run makes new keys). Build and test commands are in [AGENTS.md](AGENTS.md).
 
 ## Claims and how to check them
 
