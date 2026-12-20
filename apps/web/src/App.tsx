@@ -774,6 +774,10 @@ function Landing(props: {
         <h1>Bondfire</h1>
         <p>{t.tagline}</p>
       </div>
+      {/* The three steps start below the first screen; this says so. */}
+      <a className="more" href="#how-title">
+        {t.howTitle} <span aria-hidden="true">↓</span>
+      </a>
       <nav className="plank" aria-label="Bondfire">
         <button type="button" className="primary" disabled={props.busy} onClick={props.onStart}>
           {IS_TESTNET ? t.practice : t.light}

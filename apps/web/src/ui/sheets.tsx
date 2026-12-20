@@ -17,6 +17,13 @@ import {
   usd,
   type Toast,
 } from "./common.tsx";
+import {
+  modelChoseToWait,
+  offersBuyByRule,
+  readOutcomes,
+  type KeeperRoute,
+  type PracticeOutcome,
+} from "./practice.ts";
 import { Qr } from "./qr.tsx";
 import { useSigner } from "./sign.tsx";
 import type { strings } from "./strings.ts";
@@ -210,15 +217,6 @@ export function AddWoodSheet(p: Common) {
   );
 }
 
-interface PracticeOutcome {
-  camp: string;
-  result: "skipped" | "waited" | "bought";
-  reason?: string;
-  hash?: string;
-  record?: {
-    record: { amount: string; decider: string; cause: string | null; note: string | null };
-  };
-}
 interface RogueLine {
   name: string;
   code: number | null;
@@ -226,7 +224,12 @@ interface RogueLine {
 }
 
 function describeOutcome(o: PracticeOutcome, t: T): Line[] {
-  if (o.result === "skipped") return [{ text: `${t.waiting} (${o.reason ?? ""})` }];
+  if (o.result === "skipped") {
+    // Rule skips carry the rule's cause after `grace_`; one sentence covers them.
+    const key = o.reason?.startsWith("grace_") ? "grace" : (o.reason ?? "");
+    const why = t.skipReasons[key];
+    return [{ text: why === undefined ? t.waiting : t.noBuy(why) }];
+  }
   const r = o.record?.record;
   const cause = r?.cause ?? "";
   const who = r?.decider === "model" ? t.decidedModel : t.decidedRule(t.causes[cause] ?? cause);
@@ -249,6 +252,9 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
   const [results, setResults] = useState<Line[]>([]);
   // Testnet: read from the service's health route. Mainnet: nothing is published, so nothing is claimed.
   const [model, setModel] = useState<boolean | null>(null);
+  // `Buy by rule now`: offered when the service has that route and the model just chose to wait.
+  const [ruleRoute, setRuleRoute] = useState(false);
+  const [modelWaited, setModelWaited] = useState(false);
   const act = useAction(t, p.onBusy);
   const signer = useSigner(t, p.chain.worker, view.ledger);
   const published = pass?.agentKeyHash === DEPLOYMENT.agent.keyHash;
@@ -261,10 +267,14 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
     // Whether the testnet keeper has a model to call (the service's health route).
     // Without the service (a static build), nothing is claimed either way.
     fetch("/healthz")
-      .then((r) => r.json() as Promise<{ model?: boolean; modelCallsLeft?: number }>)
+      .then(
+        (r) =>
+          r.json() as Promise<{ model?: boolean; modelCallsLeft?: number; buyByRule?: boolean }>,
+      )
       .then(
         (h) => {
           if (typeof h.model === "boolean") setModel(h.model && (h.modelCallsLeft ?? 0) > 0);
+          setRuleRoute(offersBuyByRule(h));
         },
         () => undefined,
       );
@@ -291,15 +301,16 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
       await p.onRefresh();
     });
 
-  // `Buy by rule now` stays off until the service has that route.
-  const practice = async (path: "run-keeper") => {
-    const r = await p.chain.practice<{ outcomes: PracticeOutcome[] }>(path, {
+  const practice = async (path: KeeperRoute) => {
+    const body = await p.chain.practice<unknown>(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ camp: p.camp }),
     });
-    setResults(r.outcomes.flatMap((o) => describeOutcome(o, t)));
-    const bought = r.outcomes.find((o) => o.result === "bought");
+    const outcomes = readOutcomes(path, body);
+    setResults(outcomes.flatMap((o) => describeOutcome(o, t)));
+    setModelWaited(modelChoseToWait(path, outcomes));
+    const bought = outcomes.find((o) => o.result === "bought");
     if (bought) {
       p.scene?.play("buy");
       const line = describeOutcome(bought, t)[0];
@@ -395,6 +406,16 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           >
             {t.runKeeper}
           </button>
+          {ruleRoute && modelWaited && (
+            <button
+              type="button"
+              className="wb"
+              disabled={act.state !== "idle"}
+              onClick={() => void act.run(() => practice("buy-by-rule"))}
+            >
+              {t.buyByRule}
+            </button>
+          )}
           <button
             type="button"
             className="wb"

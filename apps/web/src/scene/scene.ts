@@ -1,10 +1,11 @@
 /**
  * The night campsite (SPEC 5.1, 5.3): one low-resolution canvas scaled by
  * an integer number of device pixels, so every sprite sits on the same
- * grid. Phone: the scene fills the screen and sheets rise from below while
- * the camera lifts the fire and both lanterns above them. Desktop: a 2.35:1
- * film still between letterbox bars, framed by foreground pines; sheets
- * open in a side panel and the camera moves the fire clear of it.
+ * grid. The scene fills the whole screen, sky to the top edge and snow to
+ * the bottom edge. Phone: sheets rise from below while the camera lifts the
+ * fire and both lanterns above them. Desktop: dark foreground pines stand
+ * flush with the left and right edges; sheets open in a side panel and the
+ * camera moves the fire clear of it.
  *
  * The page's text sits on a text grid that divides the scene grid exactly
  * (one scene pixel is `m` x `m` text pixels), set by the CSS variables this
@@ -16,6 +17,7 @@ import {
   P,
   R,
   bigPine,
+  bigPineHalf,
   cabin,
   dz,
   ease,
@@ -85,10 +87,8 @@ export interface Layout {
   u: number;
   t: number;
   port: boolean;
-  /** Top of the film still and its height (the whole screen on a phone). */
-  oy: number;
-  Hs: number;
-  bars: boolean;
+  /** A wide screen under 100 scene pixels tall (a phone on its side). */
+  short: boolean;
   fx: number;
   hz: number;
   fb: number;
@@ -133,6 +133,36 @@ function estimateText(mode: Mode, port: boolean): { w: number; h: number; gap: n
   return { w: 130, h: 73, gap: 1 };
 }
 
+interface Pine {
+  cx: number;
+  b: number;
+  h: number;
+  s: number;
+}
+
+/**
+ * The two foreground pines of a wide screen: trunk x, base row, height and
+ * width scale. Under 214 pixels wide (narrower than 1280 x 720) they slim
+ * down so the camp keeps its room.
+ */
+function pines(W: number, H: number): readonly [Pine, Pine] {
+  const s = Math.min(1, W / 214);
+  return [
+    { cx: 4, b: H + 6, h: Math.round(H * 1.5), s },
+    { cx: W - 5, b: H + 6, h: Math.round(H * 1.4), s },
+  ];
+}
+
+/** The widest half-width of a pine over rows y0..y1. */
+function pineReach(p: Pine, y0: number, y1: number): number {
+  let r = 0;
+  for (let y = y0; y <= y1; y++) {
+    const k = y - (p.b - p.h);
+    if (k >= 0 && k < p.h) r = Math.max(r, bigPineHalf(p.h, k, p.s));
+  }
+  return r;
+}
+
 export function computeLayout(
   vw: number,
   vh: number,
@@ -143,11 +173,20 @@ export function computeLayout(
   const port = vw / vh < 0.9;
   // Text pixel: the smallest whole number of device pixels that keeps body
   // text (11 text pixels per em in Pixelify Sans) at 16 CSS px or more.
-  const tg = Math.ceil((DPR_MIN_TEXT * dpr) / 11 - 1e-9);
+  let tg = Math.ceil((DPR_MIN_TEXT * dpr) / 11 - 1e-9);
   const target = (vw * dpr) / (port ? 120 : 220);
   // At least two text pixels per scene pixel on a phone and three on a wide
   // screen, so the art keeps its size next to the text (also at 200% zoom).
-  const m = Math.max(port ? 2 : 3, Math.round(target / tg));
+  let m = Math.max(port ? 2 : 3, Math.round(target / tg));
+  // A large wide screen grows the text pixel with the scene pixel instead,
+  // keeping 3 or 4 text pixels per scene pixel, so text keeps its size next
+  // to the art (both stay whole numbers of device pixels).
+  if (!port) {
+    let k = Math.floor(m / 3);
+    while (m % k !== 0) k--;
+    tg *= k;
+    m /= k;
+  }
   const sd = m * tg;
   const W = Math.ceil((vw * dpr) / sd);
   const H = Math.ceil((vh * dpr) / sd);
@@ -158,81 +197,56 @@ export function computeLayout(
   const tw = measured ? Math.ceil(measured.w / u) : Math.ceil(est.w / m);
   const th = measured ? Math.ceil(measured.h / u) : Math.ceil(est.h / m) + est.gap;
 
-  const place = (oy: number, Hs: number, bars: boolean): { L: Layout; fits: boolean } => {
-    const L = { W, H, sd, m, dpr, u, t: tg / dpr, port, oy, Hs, bars, fx } as Layout;
-    let fits = true;
-    if (port) {
-      L.hz = Math.round(H * 0.5);
-      L.fb = Math.min(H - 58, L.hz + 54);
-      L.cabinX = fx - 79;
-      L.treeX = fx + 43;
-      L.treeH = 50;
-      L.lanDx = 22;
-      L.numY = 28;
-      // Narrow phones get a taller plank: a label may need two lines under its icon.
-      const ph = W < 130 ? 22 : 18;
-      L.plank = { x: 2, y: H - ph - 4, w: W - 4, h: ph };
-      const top = Math.max(50, Math.round(H * 0.3));
-      L.panel = { x: 0, y: top, w: W, h: H - top };
-    } else {
-      L.numY = oy + 6;
-      L.cabinX = fx - 91;
-      L.treeX = fx + 58;
-      L.treeH = Math.round(Hs * 0.46);
-      L.lanDx = 25;
-      const pw = Math.min(W - 8, 156);
-      // A short screen (a phone on its side) gets the thinnest plank a 48 px target allows.
-      const ph = bars ? 12 : Math.max(10, Math.ceil(48 / u));
-      L.plank = bars
-        ? {
-            x: fx - (pw >> 1),
-            y: oy + Hs + (mode === "landing" ? 4 : Math.floor((H - oy - Hs - ph) / 2)),
-            w: pw,
-            h: ph,
-          }
-        : { x: fx - (pw >> 1), y: H - ph - 2, w: pw, h: ph };
-      // The lowest the fire may sit: lanterns and the sack inside the still and above the plank.
-      const fbMax = bars ? oy + Hs - 18 : L.plank.y - 19;
-      // The horizon sits under the text with room for the treeline (about 12 pixels).
-      const hzMin = L.numY - 2 + th + 12;
-      L.hz = Math.max(oy + Math.round(Hs * 0.6), hzMin);
-      L.fb = Math.min(fbMax, Math.max(oy + Math.round(Hs * 0.77), L.hz + 11));
-      if (L.fb - L.hz < 11) {
-        fits = false;
-        L.hz = L.fb - 11;
-      }
-      const px = Math.round(W * 0.555);
-      const top = bars ? oy + 2 : 2;
-      L.panel = { x: px, y: top, w: W - 6 - px, h: H - 2 - top };
-    }
-    return { L, fits };
-  };
-
-  let L: Layout;
-  if (port) L = place(0, H, false).L;
-  else {
-    // The film still with letterbox bars when the screen is tall enough and
-    // the text, treeline and fire fit in it; else the whole screen.
-    const h = Math.round(W / 2.35);
-    const tries: [number, number][] = [];
-    if (mode === "landing" && H - h >= 30) {
-      // The landing keeps a thin top bar and a wider still, so the three
-      // steps fit in the first screen under the plank.
-      tries.push([4, Math.max(Math.round(W / 2.8), Math.min(h, H - 4 - 58))]);
-    }
-    if (H - h >= 30) tries.push([Math.floor((H - h) / 2), h]);
-    let chosen: Layout | null = null;
-    for (const [oy, Hs] of tries) {
-      const r = place(oy, Hs, true);
-      if (r.fits) {
-        chosen = r.L;
-        break;
-      }
-    }
-    L = chosen ?? place(0, H, false).L;
+  const L = { W, H, sd, m, dpr, u, t: tg / dpr, port, short: false, fx } as Layout;
+  if (port) {
+    L.hz = Math.round(H * 0.5);
+    L.fb = Math.min(H - 58, L.hz + 54);
+    L.cabinX = fx - 79;
+    L.treeX = fx + 43;
+    L.treeH = 50;
+    L.lanDx = 22;
+    L.numY = 28;
+    // Narrow phones get a taller plank: a label may need two lines under its icon.
+    const ph = W < 130 ? 22 : 18;
+    L.plank = { x: 2, y: H - ph - 4, w: W - 4, h: ph };
+    const top = Math.max(50, Math.round(H * 0.3));
+    L.panel = { x: 0, y: top, w: W, h: H - top };
+  } else {
+    // A short screen (a phone on its side) gets the thinnest plank a 48 px target allows.
+    const short = H < 100;
+    L.short = short;
+    L.numY = Math.min(12, Math.max(6, Math.round(H * 0.07)));
+    L.cabinX = fx - 91;
+    L.treeX = fx + 58;
+    L.treeH = Math.min(56, Math.round(H * 0.42));
+    L.lanDx = 25;
+    const pw = Math.min(W - 8, 156);
+    const ph = short ? Math.max(10, Math.ceil(48 / u)) : 12;
+    L.plank = { x: fx - (pw >> 1), y: H - ph - (short ? 2 : 4), w: pw, h: ph };
+    // The lowest the fire may sit: lanterns and the sack above the plank.
+    const fbMax = L.plank.y - 19;
+    // The horizon sits under the text with room for the treeline (about 12 pixels).
+    const hzMin = L.numY - 2 + th + 12;
+    L.hz = Math.max(Math.round(H * 0.6), hzMin);
+    L.fb = Math.min(fbMax, Math.max(Math.round(H * 0.77), L.hz + 11));
+    if (L.fb - L.hz < 11) L.hz = L.fb - 11;
+    const px = Math.round(W * 0.555);
+    L.panel = { x: px, y: 2, w: W - 6 - px, h: H - 4 };
   }
   L.cabinBase = L.hz + (port ? 16 : 15);
   L.treeBase = L.hz + (port ? 25 : 24);
+  if (!port) {
+    // On a narrower wide screen the foreground pines reach into the camp: the
+    // cabin (its roof eave 4 pixels left of the wall) and the tree (half-width
+    // 0.3 of its height) move inward to stay clear of them by 2 pixels. The
+    // cabin and its woodshed (59 pixels) still end 12 pixels left of the fire,
+    // 20 on a short screen, where the cabin stands as low as the fire.
+    const [pl, pr] = pines(W, H);
+    const clear = pl.cx + pineReach(pl, L.cabinBase - 34, L.cabinBase + 1) + 7;
+    L.cabinX = Math.max(L.cabinX, Math.min(clear, fx - (L.short ? 79 : 71)));
+    const tw = Math.round(L.treeH * 0.3);
+    L.treeX = Math.min(L.treeX, pr.cx - pineReach(pr, L.treeBase - L.treeH, L.treeBase) - tw - 3);
+  }
   L.lanBase = L.fb + 15;
   L.sack = { x: fx + (port ? 31 : 38), b: L.fb + (port ? 20 : 17) };
   L.pile = { x: fx + 10, b: L.fb + 1 };
@@ -246,7 +260,7 @@ export function computeLayout(
     : { x: Math.round(W * 0.2), y: 0 };
   // The text zone: numbers in the camp, the title on the landing.
   L.text = { x: fx - (tw >> 1) - 3, y: L.numY - 3, w: tw + 6, h: th + 4 };
-  L.stepsY = mode === "landing" ? (port ? H + 4 : L.plank.y + L.plank.h + 5) : H;
+  L.stepsY = mode === "landing" && port ? H + 4 : H;
   return L;
 }
 
@@ -546,21 +560,21 @@ export class Scene {
       "--plh": L.plank.h,
       "--skx": L.sack.x - 8,
       "--sky": L.sack.b - 12,
-      // `Rejected`: above the tallest flame on a phone, left of the left lantern on a wide screen.
-      "--rx": L.port ? L.fx : L.fx - L.lanDx - 5,
-      "--ry": L.port ? L.fb - 33 : L.lanBase - 11,
+      // `Rejected`: above the tallest flame, clear of the foreground pines and the side panel.
+      "--rx": L.fx,
+      "--ry": L.fb - 33,
       "--px": L.panel.x,
       "--py": L.panel.y,
       "--pw": L.panel.w,
       "--ph": L.panel.h,
-      "--oy": L.oy,
-      "--hs": L.Hs,
       "--sy": L.stepsY,
-      "--ty": L.numY + (L.port ? 48 : 36),
+      // The toast and the sack tip: under the numbers, above the fire, the cabin and the tree.
+      "--ty": L.port ? L.numY + 48 : L.text.y + L.text.h + 1,
     };
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, String(v));
     root.classList.toggle("port", L.port);
     root.classList.toggle("land", !L.port);
+    root.classList.toggle("short", L.short);
     this.lastCam = "";
     this.camHome = null;
     this.buildLayers();
@@ -575,10 +589,9 @@ export class Scene {
     const LH = L.H + EY;
     const r = rng(7);
     const { hz } = L;
-    const top = L.oy;
     const [sky, s] = layer(LW, LH);
     for (let y = 0; y < LH; y++) {
-      const f = (y - top) / Math.max(1, hz - top);
+      const f = y / Math.max(1, hz);
       let a: string = P.sky2;
       let b: string | null = null;
       let lv = 0;
@@ -598,12 +611,12 @@ export class Scene {
     }
     const ex = L.text;
     const exBottom = ex.y + ex.h;
-    const nStars = Math.round((LW * (hz - top)) / 210);
+    const nStars = Math.round((LW * hz) / 210);
     this.twinkle = [];
     const mr = L.port ? 5 : 6;
     // The moon keeps clear of the text: below it on a phone, beside it on a wide screen.
     let mx = Math.min(L.W - 16, Math.max(L.fx + 50, ex.x + ex.w + mr + 6));
-    let my = top + Math.max(14, mr + 4);
+    let my = Math.max(14, mr + 4);
     if (L.port) {
       // Beside the text when it leaves room, else under it: right of the tree's top, or left.
       const below = Math.max(Math.round(L.hz * 0.62), exBottom + mr + 6);
@@ -611,15 +624,21 @@ export class Scene {
       else if (below + mr < L.treeBase - L.treeH - 3) [mx, my] = [L.W - 22, below];
       else [mx, my] = [14, below];
     }
-    // No star in the band of the badge, the language link and the menu where they sit on the sky.
-    const chromeY = L.oy < 20 ? top + 18 : -1;
+    // No star behind the badge, the language link or the menu: a band on a
+    // phone, the two top corners on a wide screen.
+    const chrome = (x: number, y: number) => (L.port ? y < 18 : y < 14 && (x < 56 || x > L.W - 26));
+    const openDx = L.port ? 0 : Math.round(L.cam.x * 0.85);
     for (let i = 0; i < nStars; i++) {
       const x = Math.floor(r() * LW);
-      const y = top + 2 + Math.floor(r() ** 1.4 * (hz - top) * 0.72);
+      const y = 2 + Math.floor(r() ** 1.4 * hz * 0.72);
       const k = r();
       if (x > ex.x - 2 && x < ex.x + ex.w + 2 && y > ex.y - 2 && y < ex.y + ex.h + 2) continue;
+      // With the side panel open the numbers move with the camera and the sky
+      // only 0.15 of it, so the sky behind their open position stays clear too.
+      const ox = x + openDx;
+      if (ox > ex.x - 2 && ox < ex.x + ex.w + 2 && y > ex.y - 2 && y < ex.y + ex.h + 2) continue;
       if (Math.hypot(x - mx, y - my) < mr + 9) continue;
-      if (y < chromeY) continue;
+      if (chrome(x, y)) continue;
       if (k < 0.04 && this.twinkle.length < 5) {
         this.twinkle.push({ x, y, ph: r() * 6 });
         continue;
@@ -647,7 +666,7 @@ export class Scene {
     // Peaks stay under the text block.
     const scale = Math.max(
       0,
-      Math.min(L.port ? Math.min(L.Hs * 0.15, L.W * 0.24) : L.Hs * 0.3, hz - 4 - exBottom),
+      Math.min(L.port ? Math.min(L.H * 0.15, L.W * 0.24) : L.H * 0.24, hz - 4 - exBottom),
     );
     mountains(
       m,
@@ -670,7 +689,7 @@ export class Scene {
     }
     // The path from the bottom into camp.
     const p0 = L.fb + 4;
-    const p1 = L.oy + L.Hs + 40;
+    const p1 = L.H + 40;
     const pbx = L.fx + (L.port ? 6 : 14);
     for (let y = p0; y < p1; y++) {
       const f = (y - p0) / (p1 - p0);
@@ -685,8 +704,10 @@ export class Scene {
 
     const [fg, f] = layer(LW, LH);
     if (!L.port) {
-      bigPine(f, 6, L.oy + L.Hs + 6, Math.round(L.Hs * 0.95));
-      bigPine(f, L.W - 7, L.oy + L.Hs + 6, Math.round(L.Hs * 0.85));
+      // Taller than the screen, so only their lower, wider tiers show: every
+      // row of each pine is wider than its distance from the edge, so the
+      // pines cover both edges from the top of the screen to the bottom.
+      for (const p of pines(L.W, L.H)) bigPine(f, p.cx, p.b, p.h, p.s);
     }
     const [ob] = layer(LW, LH);
     this.layers = { sky, mtn, gr, fg, ob };
@@ -712,14 +733,14 @@ export class Scene {
   private initFlakes(): void {
     const L = this.layout;
     const r = rng(11);
-    const area = L.W * L.Hs;
+    const area = L.W * L.H;
     const far = Math.round(area / 430);
     const near = Math.round(area / 1500);
     this.flakes = [];
     for (let i = 0; i < far + near; i++)
       this.flakes.push({
         x: r() * L.W,
-        y: r() * L.Hs,
+        y: r() * L.H,
         ph: r() * 6.28,
         near: i >= far,
         a: 0.6 + r() * 1.2,
@@ -761,10 +782,6 @@ export class Scene {
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
     R(g, P.bar, 0, 0, L.W, L.H);
-    g.save();
-    g.beginPath();
-    g.rect(0, L.oy, L.W, L.Hs);
-    g.clip();
     this.blit(layers.sky, 0.15, 0.4);
     g.setTransform(1, 0, 0, 1, -Math.round(this.camX * 0.15), -Math.round(this.camY * 0.4));
     for (const s of this.twinkle) {
@@ -799,9 +816,8 @@ export class Scene {
     this.rogue(t);
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.snow(t, true);
-    // The foreground pines frame the still and stay put while the camera moves.
+    // The foreground pines frame the screen edges and stay put while the camera moves.
     this.blit(layers.fg, 0, 1);
-    g.restore();
     g.setTransform(1, 0, 0, 1, 0, 0);
     if (home && this.icons.length > 0) this.drawPlank();
   }
@@ -1059,7 +1075,7 @@ export class Scene {
     }
     const k = ease(Math.min(1, e / 3));
     const x = Math.round(lerp(p.x, L.fx + (L.port ? 6 : 14) - 5, k));
-    const y = Math.round(lerp(p.b - 4, L.oy + L.Hs + 12, k));
+    const y = Math.round(lerp(p.b - 4, L.H + 12, k));
     sled(this.g, x, y);
   }
 
@@ -1117,7 +1133,7 @@ export class Scene {
     for (const f of this.flakes) {
       if (f.near !== nearPass) continue;
       const sp = f.near ? 10 : 4.5;
-      const y = L.oy + Math.floor((f.y + t * sp) % L.Hs);
+      const y = Math.floor((f.y + t * sp) % L.H);
       const x = Math.floor(
         (((f.x + Math.sin(t * 0.5 + f.ph) * f.a + t * (f.near ? 1.6 : 0.8)) % L.W) + L.W) % L.W,
       );

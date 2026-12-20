@@ -75,6 +75,8 @@ test("judge path on testnet", async ({ page }) => {
   await expect(signing.getByText("Up to $10 a week")).toBeVisible();
   await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
   await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
+  // `Buy by rule now` follows only a run in which the model chose to wait.
+  await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
   await pass.getByRole("button", { name: "Close" }).click();
   await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
   await expect(page.getByText(/next buy · /)).toBeVisible({ timeout: 120_000 });
@@ -104,6 +106,10 @@ test("judge path on testnet", async ({ page }) => {
     await expect(pass.locator(".results li").first()).toContainText(/Keeper (bought|is waiting)/, {
       timeout: 240_000,
     });
+    // Without the service's `buyByRule` flag the button never shows.
+    const health = (await (await page.request.get("/healthz")).json()) as { buyByRule?: unknown };
+    if (health.buyByRule !== true)
+      await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
     await pass.getByRole("button", { name: "Rogue keeper" }).click();
     const lines = pass.locator(".results li");
     await expect(lines).toHaveCount(5, { timeout: 120_000 });

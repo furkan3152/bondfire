@@ -3,8 +3,11 @@
  * class writes the grid on the root element: --u is one scene pixel and
  * --t one text pixel (11 per em in Pixelify Sans), both in CSS px; one
  * scene pixel is a whole number of text pixels. Every size below is a
- * whole multiple of one of the two. One self-hosted face, Pixelify Sans
- * (SIL OFL 1.1, fonts/OFL-PixelifySans.txt).
+ * whole multiple of one of the two. Self-hosted faces: Pixelify Sans (SIL
+ * OFL 1.1, fonts/OFL-PixelifySans.txt) for every character but the digits,
+ * and Bondfire Digits for 0-9 (drawn on the same grid by
+ * scripts/digits-font.py), so money never reads as letters. Text uses
+ * only weights 400 and 700, the two the digit face is drawn in.
  */
 @font-face {
   font-family: "Pixelify Sans";
@@ -26,6 +29,22 @@
     U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
     U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
     U+A720-A7FF;
+}
+@font-face {
+  font-family: "Bondfire Digits";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/bondfire-digits-400.woff2") format("woff2");
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: "Bondfire Digits";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/bondfire-digits-700.woff2") format("woff2");
+  unicode-range: U+0030-0039;
 }
 
 :root {
@@ -58,7 +77,7 @@
   color-scheme: dark;
   background: var(--bar);
   color: var(--snow);
-  font-family: "Pixelify Sans", system-ui, sans-serif;
+  font-family: "Bondfire Digits", "Pixelify Sans", system-ui, sans-serif;
   font-size: var(--f1);
   font-variant-ligatures: none;
   -webkit-text-size-adjust: 100%;
@@ -158,7 +177,7 @@ button:disabled {
   border: var(--u) solid var(--mtn);
   background: var(--bar);
   color: var(--snow);
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
 }
 .badge i {
@@ -169,7 +188,7 @@ button:disabled {
 }
 .badge.top {
   left: calc(var(--u) * 4);
-  top: calc(var(--u) * max(3, (var(--oy) - 10) / 2));
+  top: calc(var(--u) * 3);
 }
 :root.land .badge.top {
   left: calc(var(--u) * 8);
@@ -187,7 +206,7 @@ button:disabled {
 }
 .menu-button,
 .lang {
-  top: calc(var(--u) * max(2, (var(--oy) - 14) / 2));
+  top: calc(var(--u) * 2);
   left: calc(var(--u) * (var(--W) - 18));
   min-width: 48px;
   min-height: 48px;
@@ -307,20 +326,42 @@ button:disabled {
   font-size: var(--f2);
 }
 
-/* A phone on its side: one size down, so the title, treeline and fire share the short screen. */
-@media (orientation: landscape) and (max-height: 480px) and (pointer: coarse) {
-  .hero h1 {
-    font-size: var(--f3);
-  }
-  :root.land .hero p {
-    font-size: var(--f1);
-  }
-  .numbers .big {
-    font-size: var(--f2);
-  }
-  .numbers .mid {
-    font-size: var(--f1);
-  }
+/* Landing: a cue above the plank that the three steps follow below the scene. */
+.more {
+  left: calc(var(--u) * var(--nx));
+  top: calc(var(--u) * var(--ply));
+  transform: translate(-50%, calc(-100% - var(--u)));
+  padding: calc(var(--t) * 2) calc(var(--t) * 6);
+  border: var(--u) solid var(--mtn);
+  background: var(--bar);
+  color: var(--snow);
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.more:hover {
+  border-color: var(--snL);
+}
+.stage.sheet-open .more,
+:root:not(.cam-home) .more {
+  visibility: hidden;
+}
+
+/*
+ * A short wide screen (a phone on its side, or a low window; the scene sets
+ * `short`): one size down, so the title, treeline and fire share the screen.
+ */
+:root.short .hero h1 {
+  font-size: var(--f3);
+}
+:root.short .hero p {
+  font-size: var(--f1);
+}
+:root.short .numbers .big {
+  font-size: var(--f2);
+}
+:root.short .numbers .mid {
+  font-size: var(--f1);
 }
 
 /* The snow-capped plank (drawn in the canvas); its labels sit here. */
@@ -340,7 +381,7 @@ button:disabled {
   justify-content: center;
   text-align: center;
   color: var(--parch);
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1.05;
   text-shadow: 0 var(--t) 0 var(--woodD);
   padding: calc(var(--u) * 8) var(--u) var(--u);
@@ -400,10 +441,9 @@ button:disabled {
   text-shadow: none;
 }
 /*
- * Phone: in the toast's place under the numbers, above the fire, the keeper,
- * both lanterns and the sack (the toast waits while it is open). Wide
- * screen: right of the sack, resting on the bottom of the still or the
- * top of the plank, clear of the fire, the lanterns, the wood and the tree.
+ * In the toast's place under the numbers (the toast waits while it is
+ * open): above the fire, the keeper, both lanterns and the sack, and on a
+ * wide screen between the cabin and the tree, clear of the sled.
  */
 .sack-tip {
   left: calc(var(--u) * 4);
@@ -415,10 +455,9 @@ button:disabled {
   z-index: 2;
 }
 :root.land .sack-tip {
-  left: calc(var(--u) * (var(--skx) + 18));
-  top: auto;
-  bottom: calc(var(--u) * (max(var(--H) - var(--oy) - var(--hs), var(--H) - var(--ply)) + 1));
-  width: calc(var(--u) * min(80, var(--W) - 8 - var(--skx) - 18));
+  left: calc(var(--u) * var(--nx));
+  transform: translateX(-50%);
+  width: calc(var(--u) * min(80, var(--W) - 8));
 }
 .sack-tip .amount {
   font-weight: 700;
@@ -446,9 +485,9 @@ button:disabled {
   border-left: calc(var(--u) * 2) solid var(--gold);
   padding: var(--u) calc(var(--u) * 2);
   background: var(--field);
-  font-weight: 600;
+  font-weight: 700;
 }
-/* On a dark plate: above the flames on a phone, left of the left lantern on a wide screen. */
+/* On a dark plate above the flames; it moves with the camera. */
 .rejected {
   left: calc(var(--u) * (var(--rx) - var(--cx)));
   top: calc(var(--u) * (var(--ry) - var(--cy)));
@@ -461,9 +500,6 @@ button:disabled {
   font-size: var(--f2);
   line-height: 1.2;
   z-index: 1;
-}
-:root.land .rejected {
-  transform: translate(-100%, -50%);
 }
 .error-line {
   left: calc(var(--u) * 4);
@@ -587,7 +623,7 @@ dialog.sheet :focus-visible {
 }
 .warn {
   color: var(--warn);
-  font-weight: 600;
+  font-weight: 700;
 }
 .sheet .bar {
   background: var(--parchS);
@@ -629,7 +665,7 @@ dialog.sheet :focus-visible {
   gap: calc(var(--u) * 2);
   border: var(--u) solid var(--ink);
   padding: var(--u) calc(var(--u) * 3);
-  font-weight: 600;
+  font-weight: 700;
   text-align: left;
   text-decoration: none;
   color: var(--ink);
@@ -685,7 +721,7 @@ dialog.sheet :focus-visible {
   min-height: 48px;
   padding: 0 calc(var(--u) * 3);
   border: var(--u) solid var(--ink);
-  font-weight: 600;
+  font-weight: 700;
 }
 .chips [aria-checked="true"],
 .tabs [aria-selected="true"] {
@@ -693,7 +729,7 @@ dialog.sheet :focus-visible {
   color: var(--parch);
 }
 .address {
-  font-weight: 600;
+  font-weight: 700;
   word-spacing: 0.3em;
   overflow-wrap: anywhere;
 }
@@ -742,7 +778,7 @@ dialog.sheet :focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--u);
-  font-weight: 600;
+  font-weight: 700;
 }
 .form input:not([type="checkbox"]),
 .pin {
@@ -761,7 +797,7 @@ dialog.sheet :focus-visible {
   align-items: center;
   gap: calc(var(--u) * 2);
   min-height: 48px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .check input {
   width: 24px;
@@ -776,7 +812,7 @@ dialog.sheet :focus-visible {
 .menu button {
   min-height: 48px;
   border: var(--u) solid var(--ink);
-  font-weight: 600;
+  font-weight: 700;
 }
 .menu [aria-pressed="true"] {
   background: var(--ink);
@@ -796,7 +832,7 @@ dialog.sheet :focus-visible {
   color: var(--ink2);
 }
 .proof dd {
-  font-weight: 600;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
 .proof .hash {

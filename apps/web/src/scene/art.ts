@@ -169,17 +169,23 @@ export function pineRow(c: Ctx, width: number, hz: number): void {
   }
 }
 
-/** A tall foreground pine silhouette (the film still's frame). */
-export function bigPine(c: Ctx, cx: number, b: number, h: number): void {
-  const tiers = 6;
-  const th = h / tiers;
+/**
+ * Half-width of a foreground pine `h` rows tall, `k` rows below its tip: six
+ * widening tiers, scaled by `s`, and never under 5 so a trunk 4 pixels from
+ * the screen edge always covers it.
+ */
+export function bigPineHalf(h: number, k: number, s: number): number {
+  const th = h / 6;
+  const ti = Math.floor(k / th);
+  const f = (k - ti * th) / th;
+  return Math.max(5, Math.round((1 + (ti + 1) * 3 * (0.45 + 0.55 * f)) * s));
+}
+
+/** A tall, solid foreground pine silhouette framing a wide screen. */
+export function bigPine(c: Ctx, cx: number, b: number, h: number, s: number): void {
   for (let k = 0; k < h; k++) {
-    const y = b - h + k;
-    const ti = Math.floor(k / th);
-    const f = (k - ti * th) / th;
-    const hw = Math.round(1 + (ti + 1) * 3 * (0.45 + 0.55 * f));
-    R(c, P.bar, cx - hw, y, hw * 2 + 1, 1);
-    if (f > 0.9) for (let i = -hw; i <= hw; i += 3) if (hash(i, k) < 0.3) R(c, P.sky1, cx + i, y);
+    const hw = bigPineHalf(h, k, s);
+    R(c, P.bar, cx - hw, b - h + k, hw * 2 + 1, 1);
   }
   R(c, P.bar, cx - 1, b - 2, 3, 8);
 }

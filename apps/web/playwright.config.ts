@@ -18,7 +18,7 @@ export default defineConfig({
     trace: "off",
     acceptDownloads: true,
   },
-  // The phone layout and the desktop film still (side-panel sheets).
+  // The phone layout and the full-bleed desktop scene (side-panel sheets).
   projects: [
     { name: "pixel-7", use: { ...devices["Pixel 7"] } },
     { name: "desktop", use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },

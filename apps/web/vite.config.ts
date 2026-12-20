@@ -13,6 +13,8 @@ export default defineConfig({
     outDir: "dist",
     target: "es2023",
     sourcemap: false,
+    // Fonts stay files: the service's CSP allows fonts from 'self' only, not data: URLs.
+    assetsInlineLimit: (file) => (file.endsWith(".woff2") ? false : undefined),
     // Two pages: the owner app and the gift page (served from its own origin).
     rolldownOptions: { input: { app: "index.html", gift: "gift.html" } },
   },
