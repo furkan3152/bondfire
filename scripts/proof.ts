@@ -38,6 +38,20 @@ const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
 ) as Config;
 const chain = new Chain(NETWORKS.testnet);
+
+// The public RPC refuses bursts now and then: each read is tried up to four
+// times. An error the contract itself returns is an Error and is not retried.
+const readOnce = chain.read.bind(chain);
+chain.read = async (...args: Parameters<typeof readOnce>) => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readOnce(...args);
+    } catch (err) {
+      if (err instanceof Error || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    }
+  }
+};
 const EXPLORER = "https://stellar.expert/explorer/testnet";
 const txLink = (hash: string) => `${EXPLORER}/tx/${hash}`;
 const contractLink = (id: string) => `${EXPLORER}/contract/${id}`;
@@ -634,7 +648,7 @@ async function main(): Promise<void> {
 
 main().catch((err: unknown) => {
   process.stderr.write(
-    `proof failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`,
+    `proof failed: ${err instanceof Error ? (err.stack ?? err.message) : JSON.stringify(err)}\n`,
   );
   process.exit(1);
 });
