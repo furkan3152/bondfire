@@ -491,6 +491,8 @@ export function App() {
           }}
         >
           {phase !== "welcome" && <NetworkBadge className="top" />}
+          {/* Every screen after the landing has the same page heading for screen readers. */}
+          {phase !== "welcome" && <h1 className="sr-only">Bondfire</h1>}
           {phase === "welcome" && (
             <Landing
               t={t}
@@ -505,7 +507,6 @@ export function App() {
           )}
           {home && (
             <>
-              <h1 className="sr-only">Bondfire</h1>
               <Numbers
                 view={view}
                 t={t}
