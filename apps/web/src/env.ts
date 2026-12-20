@@ -37,4 +37,12 @@ const found = DEPLOYMENTS[NETWORK];
 if (!found) throw new Error(`no deployment record for ${NETWORK}`);
 export const DEPLOYMENT: Deployment = found;
 
+/** What the keeper buys, by the deployment's label: on testnet the practice stand-in (pUSTRY). */
+export const BOND = DEPLOYMENT.assets.ustryLabel ?? "USTRY";
+/** The same name without the label's note, for running text: "pUSTRY", not "pUSTRY (testnet stand-in)". */
+export const BOND_NAME = BOND.split(" (")[0] ?? BOND;
+
+/** The source repository; the Proof board links the wasm sums and the deployed commit to it. */
+export const REPOSITORY = "https://github.com/furkan3152/bondfire";
+
 export const EXPLORER = `https://stellar.expert/explorer/${IS_TESTNET ? "testnet" : "public"}`;

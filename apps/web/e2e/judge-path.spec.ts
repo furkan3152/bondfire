@@ -41,6 +41,12 @@ test("judge path on testnet", async ({ page }) => {
 
   await page.goto("/");
   await expect(page.getByText("Save in US Treasuries.")).toBeVisible();
+  // The story in one line, and the fine print names the stand-in and who decides.
+  await expect(page.getByText("Post-quantum keys. A keeper that only buys.")).toBeVisible();
+  await expect(page.getByText(/the bond is pUSTRY, a practice stand-in/)).toBeAttached();
+  if (practice)
+    await expect(page.getByText(/Here the keeper (asks|runs its fixed rule)/)).toBeAttached();
+  await expect(page.getByText(/AI keeper/)).toHaveCount(0);
   await axe(page, "welcome");
 
   // 1. Keys, recovery file saved and opened again, PIN.
@@ -77,7 +83,11 @@ test("judge path on testnet", async ({ page }) => {
     try {
       await expect(signing.getByText("Up to $10 a week")).toBeVisible();
       await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
-      await expect(page.getByText("Keeper's pass signed.")).toBeVisible({ timeout: 180_000 });
+      // The signing moment names both post-quantum schemes.
+      await expect(
+        signing.getByText("Signed with both post-quantum keys: ML-DSA-65 and LMS."),
+      ).toBeVisible({ timeout: 180_000 });
+      await expect(page.getByText("Keeper's pass signed")).toBeVisible({ timeout: 180_000 });
     } catch (e) {
       const alerts = await page.getByRole("alert").allTextContents();
       throw new Error(`first pass not signed; alerts: ${JSON.stringify(alerts)}`, { cause: e });
@@ -85,6 +95,15 @@ test("judge path on testnet", async ({ page }) => {
   });
   // `Buy by rule now` follows only a run in which the model chose to wait.
   await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
+  // Until the first wood is in camp the keeper would find no fuel: the run waits, and says why.
+  // A fast sweep can land before this check, so either state is right; the wait must not
+  // offer the run.
+  const woodWait = pass.getByText(/Wood is on its way into camp/);
+  await expect(woodWait.or(page.getByText("Wood carried into camp."))).toBeVisible({
+    timeout: 60_000,
+  });
+  if (await woodWait.isVisible())
+    await expect(pass.getByRole("button", { name: "Run the keeper now" })).toBeDisabled();
   await pass.getByRole("button", { name: "Close" }).click();
   await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
   await expect(page.getByText(/(next buy|keeper's next run) · /)).toBeVisible({
@@ -106,12 +125,20 @@ test("judge path on testnet", async ({ page }) => {
   await page.getByRole("button", { name: "Menu" }).click();
   const menu = page.getByRole("dialog", { name: "Menu" });
   await menu.getByRole("button", { name: "Proof" }).click();
+  for (const group of [
+    "Owner key: two post-quantum signatures",
+    "Keeper: buys only, inside limits the chain enforces",
+    "The asset",
+  ])
+    await expect(menu.getByRole("heading", { name: group })).toBeVisible();
+  await expect(menu.getByRole("link", { name: "npm run proof" })).toBeVisible();
   await axe(page, "menu: proof");
   await menu.getByRole("button", { name: "Close" }).click();
 
   if (practice) {
     // 4-5. The real keeper, then the rogue keeper.
     await page.getByRole("button", { name: "Keeper's pass" }).click();
+    await expect(pass.getByText(/Keeper: (fixed rule|.+, inside this pass)/)).toBeVisible();
     await pass.getByRole("button", { name: "Run the keeper now" }).click();
     await expect(pass.locator(".results li").first()).toContainText(/Keeper (bought|is waiting)/, {
       timeout: 240_000,
@@ -128,6 +155,8 @@ test("judge path on testnet", async ({ page }) => {
       expect(line).toMatch(
         /Rejected in simulation by (the spending limit|the swap guard|the camp's rules|another check)|Not run/,
       );
+    // A request that was not run is never counted as one that got through.
+    await expect(page.getByText(/ of 5 rejected/)).toHaveCount(0);
     await pass.getByRole("button", { name: "Close" }).click();
 
     // 6. Take out to the practice exchange (memo required), as XLM.
@@ -138,10 +167,12 @@ test("judge path on testnet", async ({ page }) => {
     await out.getByRole("textbox", { name: "Memo" }).fill("424242");
     await hold(page, out);
     await expect(signing.getByText(/Goes to exchange .*, memo 424242/)).toBeVisible();
-    // Bonds, the sale, fuel (when the camp holds some): the count varies; the send is last.
-    await expect(out.locator(".results li").last()).toContainText("memo 424242", {
+    // Bonds, the sale, fuel (when the camp holds some): the count varies; the send is last,
+    // then one line that counts the linked transactions.
+    await expect(out.locator(".results li:not(.note)").last()).toContainText("memo 424242", {
       timeout: 240_000,
     });
+    await expect(out.locator(".results li.note").last()).toContainText(/^Done: \d+ transactions?/);
   }
   expect(errors).toEqual([]);
 });

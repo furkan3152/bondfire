@@ -9,7 +9,7 @@ import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/
 
 import type { CampChain } from "./chain/camp.ts";
 import { FUNDING_MIN, type CampView } from "./chain/constants.ts";
-import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
+import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
 import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
 import { loadCamp, saveCamp, unlock, isPin } from "./store/secure.ts";
@@ -24,6 +24,7 @@ import {
   type Toast,
 } from "./ui/common.tsx";
 import { Stage } from "./ui/Stage.tsx";
+import { fetchHealth, readKeeperMode, type KeeperMode } from "./ui/practice.ts";
 import { STRINGS, type T } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
 import type { OwnerPublicInfo } from "./worker/protocol.ts";
@@ -107,6 +108,8 @@ export function App() {
   const [nextRun, setNextRun] = useState<number | null>(null);
   /** A take-out or exchange send ran in this session: nothing is swept back. */
   const tookOut = useRef(false);
+  /** The camp whose sweep attempt has ended in this session, however it ended. */
+  const [sweepEnded, setSweepEnded] = useState<string | null>(null);
 
   useEffect(() => {
     if (!owner) return;
@@ -247,7 +250,7 @@ export function App() {
       void run(t.sending, async () => {
         const r = await chain.resumePendingSale(camp);
         if (r?.sold) say({ text: t.soldAtLeast(usd(r.minimum)), link: `${EXPLORER}/tx/${r.hash}` });
-        else if (r) say({ text: t.belowMinimum });
+        else if (r) say({ text: t.belowMinimum(BOND) });
       });
     } else if (
       deployedCamp.current !== camp &&
@@ -259,7 +262,7 @@ export function App() {
         await chain.addTrustlines();
         const r = await chain.deploy(camp);
         deployedCamp.current = camp;
-        say({ text: t.deploying, link: `${EXPLORER}/tx/${r.hash}` });
+        say({ text: t.campMade, link: `${EXPLORER}/tx/${r.hash}` });
         setSheet("pass");
       });
     } else if (
@@ -287,14 +290,18 @@ export function App() {
       const attempt = { xlm: view.entry.xlm, usdc: entryUsdc };
       void run(t.sweeping, async () => {
         lastOwnMove.current = Date.now();
-        const r = await chain.convertAndSweep(camp);
-        lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
-        if (r.sweep) {
-          store(`bondfire:swept:${camp}`, 1);
-          say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
-        } else if (r.skipped === "overCap") say({ text: t.overCap });
-        else if (r.skipped === "feeFloat") say({ text: t.addXlm });
-        lastOwnMove.current = Date.now();
+        try {
+          const r = await chain.convertAndSweep(camp);
+          lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
+          if (r.sweep) {
+            store(`bondfire:swept:${camp}`, 1);
+            say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
+          } else if (r.skipped === "overCap") say({ text: t.overCap });
+          else if (r.skipped === "feeFloat") say({ text: t.addXlm });
+        } finally {
+          lastOwnMove.current = Date.now();
+          setSweepEnded(camp);
+        }
       });
     }
   }, [view, chain, camp, busy, sheetBusy, refresh, say, t]);
@@ -457,6 +464,22 @@ export function App() {
     phase === "pin" ||
     phase === "locked";
   const sheetOpen = firstRun || (home && sheet !== null);
+  // Testnet, first pass: the keeper would find no fuel until the first sweep has carried the
+  // friendbot USDC into camp (it starts once the pass lands and takes about 15 s), so the
+  // pass sheet says so instead of offering a run that can only answer "no buy". A held
+  // take-out stops the sweep, so it cannot be on its way then.
+  const woodComing =
+    IS_TESTNET &&
+    view !== null &&
+    camp !== null &&
+    view.campExists &&
+    !view.held &&
+    view.fuel === 0n &&
+    view.bonds === 0n &&
+    (view.entry.xlm > FUNDING_MIN || (view.entry.usdc ?? 0n) > 0n) &&
+    sweepEnded !== camp &&
+    !tookOut.current &&
+    stored(`bondfire:swept:${camp}`) === 0;
   const icons = phase === "welcome" ? LANDING_ICONS : home ? CAMP_ICONS : NO_ICONS;
   const common =
     chain && camp && view
@@ -665,7 +688,9 @@ export function App() {
         {home && (
           <Suspense fallback={null}>
             {sheet === "wood" && common && <AddWoodSheet {...common} />}
-            {sheet === "pass" && common && <PassSheet {...common} scene={scene.current} />}
+            {sheet === "pass" && common && (
+              <PassSheet {...common} scene={scene.current} woodComing={woodComing} />
+            )}
             {(sheet === "takeout" || sheet === "send") && common && (
               <TakeOutSheet
                 {...common}
@@ -717,7 +742,7 @@ function nextBuy(v: CampView, t: T, nextRun: number | null): string {
     return `${t.nextBuy} · ${
       v.reopensAt === null
         ? t.onNextRun
-        : new Date(v.reopensAt).toLocaleDateString("en-US", { weekday: "short" })
+        : t.limitReopens(new Date(v.reopensAt).toLocaleDateString("en-US", { weekday: "short" }))
     }`;
   }
   if (nextRun !== null && nextRun > Date.now()) {
@@ -782,6 +807,7 @@ function Landing(props: {
       <div className="hero">
         <h1>Bondfire</h1>
         <p>{t.tagline}</p>
+        <p className="story">{t.story}</p>
       </div>
       {/* The three steps start below the first screen; this says so. */}
       <a className="more" href="#how-title">
@@ -789,7 +815,14 @@ function Landing(props: {
       </a>
       <nav className="plank" aria-label="Bondfire">
         <button type="button" className="primary" disabled={props.busy} onClick={props.onStart}>
-          {IS_TESTNET ? t.practice : t.light}
+          {IS_TESTNET ? (
+            <span>
+              {t.practice}
+              <small>{t.practiceHint}</small>
+            </span>
+          ) : (
+            t.light
+          )}
         </button>
         <label className="file">
           {t.openWithKey}
@@ -825,13 +858,24 @@ const LANTERNS = [
 ] as const;
 const LANTERN_MAP = { d: P.wdD, a: P.snH, b: P.ice };
 
-/** The three steps of the landing; the words only restate SPEC 5.2 facts. */
+/**
+ * The three steps of the landing; the words only restate SPEC 5.2 facts. On
+ * testnet the fine print names the stand-in and, from /healthz, who decides
+ * on the hosted keeper's runs.
+ */
 function Steps(props: { t: T }) {
   const { t } = props;
+  const [mode, setMode] = useState<KeeperMode | null>(null);
+  useEffect(() => {
+    if (IS_TESTNET)
+      void fetchHealth().then((h) => {
+        setMode(readKeeperMode(h));
+      });
+  }, []);
   const steps: [string, string, { rows: readonly string[]; map: Record<string, string> }][] = [
     [t.step1Title, t.step1, { rows: SACK, map: SACK_MAP }],
-    [t.step2Title, t.step2, { rows: LANTERNS, map: LANTERN_MAP }],
-    [t.step3Title, t.step3, ICONS.sled],
+    [t.step2Title, t.step2(BOND_NAME), { rows: LANTERNS, map: LANTERN_MAP }],
+    [t.step3Title, t.step3(BOND_NAME), ICONS.sled],
   ];
   return (
     <section className="steps" aria-labelledby="how-title">
@@ -850,7 +894,11 @@ function Steps(props: { t: T }) {
           </li>
         ))}
       </ol>
-      <p className="fine">{t.fine}</p>
+      <p className="fine">
+        {t.fine}
+        {IS_TESTNET && ` ${t.fineTestnet}`}
+        {mode !== null && ` ${t.keeperHere(mode)}`}
+      </p>
     </section>
   );
 }

@@ -44,6 +44,16 @@ export interface KeeperRouteDeps {
   nextRunAt: () => number;
 }
 
+/**
+ * The git commit the service was built from, for /healthz: Render sets
+ * RENDER_GIT_COMMIT on every deploy. Anything but a full commit hash is
+ * reported as null, so a reader can link the value to the repository.
+ */
+export function deployedCommit(env: Record<string, string | undefined>): string | null {
+  const commit = env["RENDER_GIT_COMMIT"]?.trim().toLowerCase();
+  return commit !== undefined && /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+}
+
 /** A contract address with a valid checksum (a bad one would fail later as a 500). */
 export const isCamp = (v: unknown): v is string =>
   typeof v === "string" && /^C[A-Z2-7]{55}$/.test(v) && StrKey.isValidContract(v);

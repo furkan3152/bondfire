@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { API_LIMIT, createApp } from "../src/http.ts";
 import {
   MAX_WAITING_JOBS,
+  deployedCommit,
   keeperRoutes,
   keeperRun,
   modeOptions,
@@ -160,6 +161,17 @@ describe("GET /healthz", () => {
       nextRunAt: 1_797_766_161_000,
       buyByRule: true,
     });
+  });
+});
+
+describe("deployedCommit", () => {
+  it("reports Render's commit only when it is a full git hash", () => {
+    const sha = "12b0333".padEnd(40, "a");
+    expect(deployedCommit({ RENDER_GIT_COMMIT: sha })).toBe(sha);
+    expect(deployedCommit({ RENDER_GIT_COMMIT: ` ${sha.toUpperCase()}\n` })).toBe(sha);
+    expect(deployedCommit({})).toBeNull();
+    expect(deployedCommit({ RENDER_GIT_COMMIT: "12b0333" })).toBeNull();
+    expect(deployedCommit({ RENDER_GIT_COMMIT: `${sha}; rm -rf` })).toBeNull();
   });
 });
 

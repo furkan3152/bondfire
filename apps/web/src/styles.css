@@ -305,6 +305,15 @@ button:disabled {
 :root.land .hero p {
   font-size: var(--f2);
 }
+/* The story line under the tagline: one size down, the same colour. */
+:root .hero p.story {
+  margin-top: var(--u);
+  font-size: var(--f1);
+  /* A narrow phone wraps it inside the 16px gutter instead of running off the screen. */
+  white-space: normal;
+  max-width: calc(100vw - 32px);
+  margin-inline: auto;
+}
 
 /* Landing: a cue above the plank that the three steps follow below the scene. */
 .more {
@@ -373,6 +382,19 @@ button:disabled {
 }
 .plank > .primary {
   color: var(--gold);
+}
+.plank small {
+  display: block;
+  color: var(--parch);
+  font-size: var(--f1);
+  font-weight: 400;
+  line-height: 1;
+}
+/* A label with a sub-label needs two lines inside the plank on a phone: less room above
+   (the icon still clears it), none below. */
+.plank > .primary:has(small) {
+  padding-top: calc(var(--u) * 6);
+  padding-bottom: 0;
 }
 .plank > button:hover,
 .plank > label:hover {
@@ -621,7 +643,8 @@ dialog.sheet :focus-visible {
   list-style: none;
 }
 .card h3,
-.practice h3 {
+.practice h3,
+.form h3 {
   font-size: var(--f1);
   font-weight: 700;
   color: var(--ink2);
@@ -746,6 +769,12 @@ dialog.sheet :focus-visible {
   flex-direction: column;
   gap: calc(var(--u) * 2);
 }
+.practice.first {
+  border-top: 0;
+  padding-top: 0;
+  border-bottom: var(--u) dashed var(--parchS);
+  padding-bottom: calc(var(--u) * 2);
+}
 .results {
   list-style: none;
   padding: 0;
@@ -862,10 +891,14 @@ dialog.sheet :focus-visible {
   font-weight: 700;
   font-size: var(--f2);
 }
-.shields span {
+.shields > span {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: calc(var(--u) * 2);
+  gap: var(--u);
+}
+.shields small {
+  font-size: var(--f1);
 }
 .shields .pix {
   width: calc(var(--u) * var(--iw) * 3);

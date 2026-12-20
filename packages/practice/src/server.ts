@@ -6,9 +6,10 @@
  * (SPEC 3.3; there is no separate hourly rebalance).
  * It holds testnet secrets only and refuses to start on mainnet.
  *
- *   GET  /healthz                              also `nextRunAt` (Unix ms), `buyByRule: true` and
+ *   GET  /healthz                              also `nextRunAt` (Unix ms), `buyByRule: true`,
  *                                              `lastLoop` ({ finished, running }: what the last
  *                                              finished loop run and the current one did, loop.ts)
+ *                                              and `commit` (the deployed git commit, or null)
  *   POST /api/practice/run-keeper   { camp }   rebalance, then the real keeper for one camp
  *   POST /api/practice/buy-by-rule  { camp }   the same, decided by the fixed rule (no model call);
  *                                              only after a model `wait` (see routes.ts)
@@ -52,7 +53,14 @@ import { PROXY_HOPS, createApp } from "./http.ts";
 import { keeperLoop } from "./loop.ts";
 import { rebalance } from "./rebalance.ts";
 import { rogueKeeper } from "./rogue.ts";
-import { isCamp, keeperRoutes, keeperRun, modeOptions, type KeeperMode } from "./routes.ts";
+import {
+  deployedCommit,
+  isCamp,
+  keeperRoutes,
+  keeperRun,
+  modeOptions,
+  type KeeperMode,
+} from "./routes.ts";
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -226,6 +234,7 @@ keeperRoutes(app, {
     feePayer: keeperFeePayer.kind,
     records,
     lastLoop: loop.last(),
+    commit: deployedCommit(process.env),
   }),
   nextRunAt: () => nextRunAt,
 });
@@ -274,10 +283,8 @@ app.post("/api/practice/rogue", async (req, reply) => {
       usdcHeld: (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint,
     },
   );
-  return json({
-    results,
-    note: "Rejected in simulation: each request ran the camp's checks in enforce mode, and each result names the control that refused it. When USDC leaves the camp, the spending limit is checked before the swap guard, so a spend is refused by the spending limit once the week's allowance is spent; the call to the pool is checked by the swap guard alone. An attack the camp's balance cannot cover is reported as not run.",
-  });
+  // Each result names the control that refused it (rogue.ts `controlFor`); the web app explains.
+  return json({ results });
 });
 
 app.post("/api/practice/rebalance", async () => serial(async () => json(await rebalanceNow())));

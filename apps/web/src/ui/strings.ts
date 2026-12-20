@@ -1,6 +1,11 @@
 /** UI strings (SPEC 5.2), English only. The scene carries most of the meaning. */
+import type { KeeperMode } from "./practice.ts";
+
 export const STRINGS = {
   tagline: "Save in US Treasuries.",
+  /** The story in one line under the tagline (README: the owner key and the keeper's limit). */
+  story: "Post-quantum keys. A keeper that only buys.",
+  practiceHint: "no wallet needed",
   light: "Light a fire",
   practice: "Practice camp",
   realMoney: "Real money.",
@@ -11,7 +16,7 @@ export const STRINGS = {
   understand: "I understand · not a U.S. person, not in a sanctioned country",
   saveKey: "Save your camp key",
   saveKey1: "Lose it and nobody can open this camp.",
-  saveKey2: "Never type these words into another app.",
+  saveKey2: "Never share this file or paste its contents into another app.",
   saveFile: "Save file",
   openKey: "Open your saved key",
   openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",
@@ -48,8 +53,13 @@ export const STRINGS = {
   paysAtMost: (p: string) => `Pays at most $${p} a bond`,
   until: (d: string) => `Until ${d}`,
   cantWithdraw: "Can't withdraw or send.",
-  keeperAi: "Keeper (AI)",
-  keeperRule: "Keeper (fixed rule)",
+  /** Who decides on the service's keeper runs, from /healthz (practice.ts `readKeeperMode`). */
+  keeperMode: (m: KeeperMode) =>
+    m.model
+      ? `Keeper: ${m.id ?? "a model"}, inside this pass`
+      : m.keySet
+        ? "Keeper: fixed rule (today's model calls are used up)"
+        : "Keeper: fixed rule (no model key is set on this service)",
   holdToSign: "Hold to sign",
   renew: "Renew",
   sendHome: "Send keeper home",
@@ -60,12 +70,15 @@ export const STRINGS = {
   rejected: "Rejected",
   rejectedSim: "Rejected in simulation",
   notRun: "Not run: the camp's balance cannot cover it",
-  checkOrder: "When USDC leaves the camp, the spending limit is checked before the swap guard.",
+  notRunWhy:
+    "Not run means the camp's balance cannot cover the request, so the pass is never reached. With bonds and USDC in camp (a $5 or $10 pass, after the keeper's first buy) all five run.",
+  sendAwayBySpendingLimit:
+    "This week's allowance is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice camp before its first buy.",
   /** Which of the camp's controls refused a rogue request (packages/practice rogue.ts). */
   refusedBy: {
-    "spending limit": "by the spending limit",
-    "swap guard": "by the swap guard",
-    "camp rules": "by the camp's rules",
+    "spending limit": "by the spending limit (OpenZeppelin)",
+    "swap guard": "by the swap guard (buy only)",
+    "camp rules": "by the camp's rules (no rule allows it)",
     other: "by another check",
   },
   leavesCamp: (b: string) => `Leaves camp: ${b} bonds`,
@@ -73,9 +86,11 @@ export const STRINGS = {
   fuelLeaves: (u: string) => `Fuel leaves camp: $${u} USDC`,
   twoSignatures: "Bonds and fuel leave separately: two signatures.",
   noSaleWithoutTap: "NAV unavailable. Nothing is sold without your tap.",
-  belowMinimum: "Price below your minimum. Kept as USTRY.",
+  belowMinimum: (bond: string) => `Price below your minimum. Kept as ${bond}.`,
   sellNowAt: (u: string) => `Sell now at $${u}?`,
-  asUstry: "As USTRY",
+  asBond: (bond: string) => `As ${bond}`,
+  leavesAs: "Leaves the camp as",
+  reachesAs: "Reaches the exchange as",
   toExchange: "To exchange",
   exchangeAddress: "Exchange address",
   memo: "Memo",
@@ -92,6 +107,15 @@ export const STRINGS = {
   sendFailedKept:
     "Not sent to the exchange: the money is in your entry wallet. Try Send to exchange again.",
   sending: "Sending…",
+  signing: "Signing…",
+  readingCamp: "Reading the camp…",
+  askingFriendbot: "Friendbot is sending test XLM…",
+  keeperRunning: "The keeper is deciding and buying, about 20 seconds…",
+  simulating: "Simulating five requests…",
+  woodComing: "Wood is on its way into camp, about 15 seconds. The keeper can buy once it is in.",
+  doneCount: (n: number) => `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}.`,
+  doneLinked: (n: number) =>
+    `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}, linked above.`,
   confirming: "Confirming…",
   stillWorking: "Still working. Your funds are safe.",
   cantReach: "Can't reach Stellar.",
@@ -110,7 +134,7 @@ export const STRINGS = {
     cause === undefined ? "Decided by: fixed rule" : `Decided by: fixed rule (${cause})`,
   /** Why the fixed rule decided (packages/keeper RuleCause), in words. */
   causes: {
-    no_model_configured: "model unavailable",
+    no_model_configured: "no model key set on this service",
     model_timeout: "model unavailable",
     log_unreachable: "model unavailable",
     budget: "model unavailable",
@@ -162,7 +186,8 @@ export const STRINGS = {
   fee: "Fee: from your entry wallet",
   planLines: "These lines are your take-out plan; each transfer out of the camp is built from it.",
   deploying: "Lighting the fire…",
-  granted: "Keeper's pass signed.",
+  campMade: "Fire lit: camp made.",
+  granted: "Keeper's pass signed (2 post-quantum signatures).",
   swept: "Wood carried into camp.",
   sweeping: "Carrying wood into camp…",
   overCap: "Over the camp limit. Kept in your entry wallet.",
@@ -170,19 +195,27 @@ export const STRINGS = {
   heldFor: (usd: string) => `Held for take-out: $${usd}`,
   moveIntoCamp: (usd: string) => `Move $${usd} into camp`,
   lastBuyLabel: "Last keeper buy",
-  standIns: "Stand-ins on this network",
   unfinished: "What is unfinished",
   howTitle: "How it works",
   step1Title: "Add wood",
   step1:
     "Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your camp, up to the camp limit. The entry wallet is not post-quantum: money waits there on its way in and out.",
   step2Title: "Keeper's pass",
-  step2:
-    "Sign a weekly amount, a price cap and an end date with your camp's two post-quantum keys. Inside that limit, which the chain enforces, the AI keeper buys USTRY bonds. It can't withdraw or send.",
+  step2: (bond: string) =>
+    `Savings sit for years, so your camp's owner key is two post-quantum signatures, ML-DSA-65 and LMS. With them you sign a weekly amount, a price cap and an end date. Inside that limit, which the chain enforces, the keeper (an AI model or a fixed rule) buys ${bond} bonds. It can't withdraw or send.`,
   step3Title: "Take out",
-  step3:
-    "Sell for USDC or keep USTRY. Between the camp and your exchange, money passes through your entry wallet (not post-quantum).",
+  step3: (bond: string) =>
+    `Sell for USDC or keep ${bond}. Between the camp and your exchange, money passes through your entry wallet (not post-quantum).`,
   fine: "USTRY is issued by Etherfuse. They can freeze or take back tokens. Its price can change. This is not a bank account. New and not audited.",
+  fineTestnet:
+    "On this test site the bond is pUSTRY, a practice stand-in made by this project; USTRY is the mainnet asset.",
+  /** The hosted keeper's decider, from /healthz; nothing is said when the reply does not say. */
+  keeperHere: (m: KeeperMode) =>
+    m.model
+      ? `Here the keeper asks ${m.id ?? "a model"}, inside the same limit.`
+      : m.keySet
+        ? "Here the keeper runs its fixed rule today: the model's daily calls are used up."
+        : "Here the keeper runs its fixed rule: no model key is set on this service.",
   openInChrome: "Open in Chrome",
   openInBrowser: "Open in your browser to keep your keys safe.",
   entryWallet: "Entry wallet",
@@ -192,22 +225,50 @@ export const STRINGS = {
   goesTo: (a: string, memo: string | null) =>
     memo === null ? `Goes to exchange ${a}` : `Goes to exchange ${a}, memo ${memo}`,
   feeXlm: (x: string) => `Fee: at most ${x} XLM from your entry wallet`,
-  signedBoth: "Signed with both keys.",
+  signedBoth: "Signed with both post-quantum keys: ML-DSA-65 and LMS.",
   keeperStops: "The keeper stops buying.",
   change: "Change",
   giftToast: (u: string) => `A friend added $${u}.`,
   away: (n: number) => `While you were away: ${String(n)} ${n === 1 ? "buy" : "buys"}.`,
   rejectedShort: "Rejected",
   notRefused: "Not refused",
-  rogueSummary: (n: number, of: number) => `Rogue keeper: ${String(n)} of ${String(of)} rejected`,
+  /** Not-run requests are counted apart: they never reached the pass, so they are not passes. */
+  rogueSummary: (c: { refused: number; notRefused: number; notRun: number }) =>
+    [
+      `Rogue keeper: ${String(c.refused)} refused`,
+      ...(c.notRefused > 0 ? [`${String(c.notRefused)} NOT refused`] : []),
+      ...(c.notRun > 0
+        ? [`${String(c.notRun)} not run: the camp's balance cannot cover them yet`]
+        : []),
+    ].join(", "),
   onNextRun: "keeper's next run",
-  standInsLine: (ustry: string) => `${ustry}; a labelled testnet Aquarius pool.`,
+  limitReopens: (day: string) => `${day}, when the weekly limit reopens`,
+  standInsLine: (ustry: string) =>
+    `${ustry}, made by this project, and a labelled testnet Aquarius pool. USTRY is the mainnet asset.`,
   noDecisionList: "Recent keeper decisions with their signature check are not shown here yet.",
   noMainnetIds: "Mainnet contract IDs are not published yet.",
   noRegistryNames: "Stellar Registry names are not shown here yet.",
-  proofLive: "This camp, live",
-  hostedLoop: "Hosted keeper, last run",
-  loopFinished: "Finished",
+  checkAll: "Check the contracts and the three claims below yourself:",
+  inRepository: "in the repository",
+  builtFrom: "this site is built from",
+  proofLive: "This camp",
+  campLabel: "Camp (its transactions)",
+  ownerGroup: "Owner key: two post-quantum signatures",
+  mldsaVerifier: "ML-DSA-65 verifier",
+  lmsVerifier: "LMS verifier",
+  ownerCheck: "npm run proof (section 2) reads a live camp's owner rule: both signatures, 2 of 2.",
+  keeperGroup: "Keeper: buys only, inside limits the chain enforces",
+  swapGuard: "Swap guard (buy only)",
+  spendingLimit: "Spending limit (OpenZeppelin)",
+  poolLabel: "Pool",
+  passInForce: "This camp's pass",
+  keeperKey: "Keeper key (sha256)",
+  hostedKeeper: "Hosted keeper",
+  assetGroup: "The asset",
+  buildGroup: "Built from this repository",
+  factory: "Factory (makes camps)",
+  wasmSums: "Wasm sha256, as in wasm/SHA256SUMS",
+  loopFinished: "Last run finished",
   loopUtc: (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`,
   loopNone: "No run has finished since the service last started.",
   loopRunning: "A run is going now.",
@@ -220,7 +281,6 @@ export const STRINGS = {
   spentLabel: "USDC spent by the keeper",
   lastBuy: (n: number) => (n > 0 ? `ledger ${String(n)}` : "none yet"),
   leavesUsed: (n: number) => `Owner signatures used: ${String(n)} of 1,024`,
-  contracts: "Contracts",
   receipts: "Receipts on this device",
   noReceipts: "None yet.",
   navLine: "USTRY NAV on mainnet (RedStone)",

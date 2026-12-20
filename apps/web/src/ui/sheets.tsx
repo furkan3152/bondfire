@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import wallets from "../../../../config/wallets.json";
 import type { CampChain } from "../chain/camp.ts";
 import { FUNDING_MIN, UNIT, type CampView } from "../chain/constants.ts";
-import { DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "../env.ts";
+import { BOND, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "../env.ts";
 import type { Scene } from "../scene/scene.ts";
 import {
   CopyButton,
@@ -23,11 +23,17 @@ import {
   modelChoseToWait,
   offersBuyByRule,
   practiceErrorText,
+  describeRogue,
+  fetchHealth,
+  readCommit,
+  readKeeperMode,
   readOutcomes,
   readLastLoop,
   readRogue,
+  type KeeperMode,
   type KeeperRoute,
   type PracticeOutcome,
+  type RogueControl,
 } from "./practice.ts";
 import { Qr } from "./qr.tsx";
 import { useSigner } from "./sign.tsx";
@@ -52,20 +58,39 @@ interface Line {
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
+const contract = (id: string) => `${EXPLORER}/contract/${id}`;
 
-/** Runs an action with the pending lines of SPEC 5.2 and a one-line error. */
+/** The contract whose check refused a rogue request: the policy, the guard or the camp itself. */
+const controlLink =
+  (camp: string) =>
+  (c: RogueControl): string | undefined =>
+    c === "spending limit"
+      ? contract(DEPLOYMENT.contracts.spendingLimit)
+      : c === "swap guard"
+        ? contract(DEPLOYMENT.contracts.swapGuard)
+        : c === "camp rules"
+          ? contract(camp)
+          : undefined;
+
+/**
+ * Runs an action with the pending line of SPEC 5.2 and a one-line error. The
+ * line names what is going on (`label`); the task moves it on with `step`,
+ * so a wait after the receipt (re-reading the camp) is not shown as a send.
+ */
 function useAction(t: T, onBusy: (busy: boolean) => void) {
-  const [state, setState] = useState<"idle" | "sending" | "slow">("idle");
+  const [pending, setPending] = useState<{ label: string; slow: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = async (task: () => Promise<void>) => {
+  const run = async (label: string, task: (step: (label: string) => void) => Promise<void>) => {
     setError(null);
-    setState("sending");
+    setPending({ label, slow: false });
     onBusy(true);
     const slow = setTimeout(() => {
-      setState("slow");
+      setPending((p) => p && { ...p, slow: true });
     }, 20_000);
     try {
-      await task();
+      await task((next) => {
+        setPending((p) => p && { ...p, label: next });
+      });
     } catch (e) {
       setError(
         e instanceof PracticeRefusal || e instanceof PracticeFailure
@@ -74,18 +99,21 @@ function useAction(t: T, onBusy: (busy: boolean) => void) {
       );
     } finally {
       clearTimeout(slow);
-      setState("idle");
+      setPending(null);
       onBusy(false);
     }
   };
-  return { state, error, run };
+  return { busy: pending !== null, pending, error, run };
 }
 
-function Pending(props: { t: T; state: "idle" | "sending" | "slow"; error: string | null }) {
+function Pending(props: {
+  t: T;
+  pending: { label: string; slow: boolean } | null;
+  error: string | null;
+}) {
   return (
     <div className="pending" role="status" aria-live="polite">
-      {props.state === "sending" && props.t.sending}
-      {props.state === "slow" && props.t.stillWorking}
+      {props.pending && (props.pending.slow ? props.t.stillWorking : props.pending.label)}
       {props.error && (
         <span className="warn" role="alert">
           {props.error}
@@ -152,6 +180,28 @@ export function AddWoodSheet(p: Common) {
       </div>
       {tab === "exchange" ? (
         <>
+          {/* Testnet: friendbot is the exchange, so its button comes before the address. */}
+          {IS_TESTNET && (
+            <section className="practice first" aria-label={t.practiceLabel}>
+              <h3>{t.practiceLabel}</h3>
+              <button
+                type="button"
+                className="wb"
+                disabled={act.busy}
+                onClick={() =>
+                  void act.run(t.askingFriendbot, async (step) => {
+                    await p.chain.friendbot();
+                    p.onToast({ text: t.friendbot });
+                    step(t.readingCamp);
+                    await p.onRefresh();
+                  })
+                }
+              >
+                {t.testFuel}
+              </button>
+              <p className="muted">{t.friendbot}</p>
+            </section>
+          )}
           <p className="address">{groups(entry)}</p>
           <div className="qr-row">
             <Qr text={entry} label={entry} />
@@ -172,13 +222,14 @@ export function AddWoodSheet(p: Common) {
               <button
                 type="button"
                 className="wb"
-                disabled={act.state !== "idle"}
+                disabled={act.busy}
                 onClick={() =>
-                  void act.run(async () => {
+                  void act.run(t.sending, async (step) => {
                     // The user's explicit confirmation ends the exit hold (decision 27).
                     const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
                     if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
                     else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
+                    step(t.readingCamp);
                     await p.onRefresh();
                   })
                 }
@@ -186,26 +237,6 @@ export function AddWoodSheet(p: Common) {
                 {t.moveIntoCamp(usd(view.entry.usdc ?? 0n))}
               </button>
             </>
-          )}
-          {IS_TESTNET && (
-            <section className="practice" aria-label={t.practiceLabel}>
-              <h3>{t.practiceLabel}</h3>
-              <button
-                type="button"
-                className="wb"
-                disabled={act.state !== "idle"}
-                onClick={() =>
-                  void act.run(async () => {
-                    await p.chain.friendbot();
-                    p.onToast({ text: t.friendbot });
-                    await p.onRefresh();
-                  })
-                }
-              >
-                {t.testFuel}
-              </button>
-              <p className="muted">{t.friendbot}</p>
-            </section>
           )}
         </>
       ) : (
@@ -222,7 +253,7 @@ export function AddWoodSheet(p: Common) {
           </a>
         </>
       )}
-      <Pending t={t} state={act.state} error={act.error} />
+      <Pending t={t} pending={act.pending} error={act.error} />
     </Sheet>
   );
 }
@@ -248,15 +279,21 @@ function describeOutcome(o: PracticeOutcome, t: T, modelId: string | null): Line
   return out;
 }
 
-export function PassSheet(p: Common & { scene: Scene | null }) {
+export function PassSheet(
+  p: Common & {
+    scene: Scene | null;
+    /** Testnet: the app is carrying the first wood into camp; the keeper would find no fuel yet. */
+    woodComing: boolean;
+  },
+) {
   const { t, view } = p;
   const pass = view.keeper;
   const [weekly, setWeekly] = useState(pass ? pass.weeklyLimit / UNIT : 10n);
   const [ceiling, setCeiling] = useState<bigint | null>(null);
   const [results, setResults] = useState<Line[]>([]);
   // Testnet: read from the service's health route. Mainnet: nothing is published, so nothing is claimed.
-  const [model, setModel] = useState<boolean | null>(null);
-  const [modelId, setModelId] = useState<string | null>(null);
+  const [mode, setMode] = useState<KeeperMode | null>(null);
+  const modelId = mode?.model ? mode.id : null;
   // `Buy by rule now`: offered when the service has that route and the model just chose to wait.
   const [ruleRoute, setRuleRoute] = useState(false);
   const [modelWaited, setModelWaited] = useState(false);
@@ -271,24 +308,10 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
     if (!IS_TESTNET) return;
     // Whether the testnet keeper has a model to call (the service's health route).
     // Without the service (a static build), nothing is claimed either way.
-    fetch("/healthz")
-      .then(
-        (r) =>
-          r.json() as Promise<{
-            model?: boolean;
-            modelId?: unknown;
-            modelCallsLeft?: number;
-            buyByRule?: boolean;
-          }>,
-      )
-      .then(
-        (h) => {
-          if (typeof h.model === "boolean") setModel(h.model && (h.modelCallsLeft ?? 0) > 0);
-          if (typeof h.modelId === "string") setModelId(h.modelId);
-          setRuleRoute(offersBuyByRule(h));
-        },
-        () => undefined,
-      );
+    void fetchHealth().then((h) => {
+      setMode(readKeeperMode(h));
+      setRuleRoute(offersBuyByRule(h));
+    });
   }, []);
 
   // A pass runs 28 days (under MAX_GRANT, about 31 days).
@@ -300,7 +323,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
   const renewing = pass !== null && weekly === pass.weeklyLimit / UNIT;
 
   const sign = (renew: boolean) =>
-    act.run(async () => {
+    act.run(t.signing, async (step) => {
       if (ceiling === null) throw new Error("Price not read yet.");
       const call = p.chain.passCall(p.camp, weekly * UNIT, ceiling, validUntil, renew);
       let hash = "";
@@ -309,10 +332,11 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
         hash = (await p.chain.ownerCall(p.camp, call)).hash;
       });
       p.onToast({ text: t.granted, link: tx(hash) });
+      step(t.readingCamp);
       await p.onRefresh();
     });
 
-  const practice = async (path: KeeperRoute) => {
+  const practice = async (path: KeeperRoute, step: (label: string) => void) => {
     const body = await p.chain.practice<unknown>(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -327,6 +351,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
       const line = describeOutcome(bought, t, modelId)[0];
       if (line) p.onToast(line);
     }
+    step(t.readingCamp);
     await p.onRefresh();
   };
 
@@ -373,10 +398,10 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
         {IS_TESTNET && (
           // The line's room is kept while the health route answers, so the hold button stays put.
           <span
-            className={model === null ? "muted unknown" : "muted"}
-            aria-hidden={model === null ? true : undefined}
+            className={mode === null ? "muted unknown" : "muted"}
+            aria-hidden={mode === null ? true : undefined}
           >
-            {model ? t.keeperAi : t.keeperRule}
+            {t.keeperMode(mode ?? { model: false, keySet: false })}
           </span>
         )}
       </div>
@@ -384,22 +409,22 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
         <HoldButton
           label={t.holdToSign}
           // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
-          disabled={act.state !== "idle" || ceiling === null || !view.campExists}
+          disabled={act.busy || ceiling === null || !view.campExists}
           onHold={() => void sign(false)}
         />
       ) : (
         <div className="row two">
           <HoldButton
             label={renewing ? t.renew : t.change}
-            disabled={act.state !== "idle" || ceiling === null}
+            disabled={act.busy || ceiling === null}
             onHold={() => void sign(true)}
           />
           <button
             type="button"
             className="wb"
-            disabled={act.state !== "idle"}
+            disabled={act.busy}
             onClick={() =>
-              void act.run(async () => {
+              void act.run(t.signing, async (step) => {
                 const call = p.chain.revokeCall(p.camp);
                 let hash = "";
                 await signer.sign({ kind: "pass", camp: p.camp, call }, 1, async () => {
@@ -407,6 +432,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
                   hash = (await p.chain.ownerCall(p.camp, call)).hash;
                 });
                 p.onToast({ text: t.sendHome, link: tx(hash) });
+                step(t.readingCamp);
                 await p.onRefresh();
               })
             }
@@ -421,20 +447,21 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           <button
             type="button"
             className="wb"
-            disabled={act.state !== "idle"}
-            onClick={() => void act.run(() => practice("run-keeper"))}
+            disabled={act.busy || p.woodComing}
+            onClick={() => void act.run(t.keeperRunning, (step) => practice("run-keeper", step))}
           >
             {t.runKeeper}
           </button>
+          {p.woodComing && <p className="muted">{t.woodComing}</p>}
           {ruleRoute && modelWaited && (
             <button
               type="button"
               className="wb"
-              disabled={act.state !== "idle"}
+              disabled={act.busy}
               onClick={() =>
-                void act.run(async () => {
+                void act.run(t.keeperRunning, async (step) => {
                   try {
-                    await practice("buy-by-rule");
+                    await practice("buy-by-rule", step);
                   } catch (e) {
                     // A refusal ends this offer: the button and the earlier run's lines go.
                     setModelWaited(false);
@@ -450,40 +477,26 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           <button
             type="button"
             className="wb"
-            disabled={act.state !== "idle"}
+            disabled={act.busy}
             onClick={() =>
-              void act.run(async () => {
-                const { results, note } = readRogue(
-                  await p.chain.practice<unknown>("rogue", {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ camp: p.camp }),
-                  }),
+              void act.run(t.simulating, async () => {
+                const rogue = describeRogue(
+                  readRogue(
+                    await p.chain.practice<unknown>("rogue", {
+                      method: "POST",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ camp: p.camp }),
+                    }),
+                  ),
+                  t,
+                  controlLink(p.camp),
                 );
-                // Each refusal names the control that refused it; the note says the order of the checks.
-                setResults([
-                  ...results.map((x) => ({
-                    text:
-                      x.outcome === "not_run"
-                        ? `${x.name}: ${t.notRun}`
-                        : x.outcome === "not_refused"
-                          ? `${x.name}: ${t.notRefused}`
-                          : `${x.name}: ${t.rejectedSim}${x.control === null ? "" : ` ${t.refusedBy[x.control]}`}${x.code === null ? "" : ` · Error(Contract, #${String(x.code)})`}`,
-                  })),
-                  // The service's note, in one short line: the order of the checks, shown
-                  // only when a control refused something it can explain.
-                  ...(note === null || !results.some((x) => x.control !== null)
-                    ? []
-                    : [{ text: t.checkOrder, note: true }]),
-                ]);
+                setResults(rogue.lines);
                 // The lanterns flare and `Rejected` shows only when every request was refused.
-                const refused = results.filter(
-                  (x) => x.outcome === "refused" || x.outcome === "refused_other",
-                ).length;
-                if (results.length > 0 && refused === results.length) {
+                if (rogue.allRefused) {
                   p.scene?.play("deflect");
                   p.onToast({ text: `${t.rogue}: ${t.rejectedShort}` });
-                } else p.onToast({ text: t.rogueSummary(refused, results.length) });
+                } else p.onToast({ text: rogue.summary });
               })
             }
           >
@@ -492,7 +505,7 @@ export function PassSheet(p: Common & { scene: Scene | null }) {
           <Results lines={results} follow />
         </section>
       )}
-      <Pending t={t} state={act.state} error={act.error} />
+      <Pending t={t} pending={act.pending} error={act.error} />
       {signer.element}
     </Sheet>
   );
@@ -559,7 +572,7 @@ export function TakeOutSheet(
   };
 
   const go = () =>
-    act.run(async () => {
+    act.run(t.signing, async (step) => {
       if (plan === null) return;
       p.onTakeOut();
       // The address and memo are checked before anything leaves the camp.
@@ -581,6 +594,7 @@ export function TakeOutSheet(
       );
       const result = box.out;
       if (result === undefined) return;
+      step(t.sending);
       p.scene?.play("sled");
       const done: Line[] = [];
       if (result.bondsOut)
@@ -589,37 +603,50 @@ export function TakeOutSheet(
         done.push({ text: t.soldAtLeast(usd(result.sale.minimum)), link: tx(result.sale.hash) });
       } else if (result.sale) {
         setOffer(result.sale.offer);
-        done.push({ text: t.belowMinimum });
+        done.push({ text: t.belowMinimum(BOND) });
       }
       if (result.fuelOut)
         done.push({ text: t.fuelLeaves(usd(plan.fuel)), link: tx(result.fuelOut) });
       setLines([...done]);
       if (toExchange) await send(done);
       else done.push({ text: t.inEntry });
-      setLines([...done]);
+      // An unsold sale leaves "Sell now" open, so the take-out is not done yet.
+      if (result.sale?.sold === false) {
+        setLines([...done]);
+        step(t.readingCamp);
+      } else finish(done, step);
       await p.onRefresh();
     });
 
+  /** Ends a take-out: one line counts the linked transactions, also shown over the camp. */
+  const finish = (done: Line[], step: (label: string) => void) => {
+    const linked = done.filter((l) => l.link !== undefined).length;
+    setLines([...done, { text: t.doneLinked(linked), note: true }]);
+    p.onToast({ text: t.doneCount(linked) });
+    step(t.readingCamp);
+  };
+
   const sendOnly = () =>
-    act.run(async () => {
+    act.run(t.sending, async (step) => {
       p.onTakeOut();
       await chain.checkExchangeSend(dest, memo, noMemo);
       const done: Line[] = [];
       await send(done);
-      setLines(done);
+      finish(done, step);
       await p.onRefresh();
     });
 
   const sellNow = (at: SaleOffer) =>
-    act.run(async () => {
+    act.run(t.sending, async (step) => {
       const r = await chain.sellNow(at);
       if (r.sold) {
         setOffer(null);
         setLines([{ text: t.soldAtLeast(usd(r.minimum)), link: tx(r.hash) }]);
       } else {
         setOffer(r.offer);
-        setLines([{ text: t.belowMinimum }]);
+        setLines([{ text: t.belowMinimum(BOND) }]);
       }
+      step(t.readingCamp);
       await p.onRefresh();
     });
 
@@ -627,7 +654,8 @@ export function TakeOutSheet(
     <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close}>
       {inCamp && (
         <div className="card">
-          <div className="chips" role="radiogroup" aria-label={t.takeOut}>
+          <h3 id="leaves-as">{t.leavesAs}</h3>
+          <div className="chips" role="radiogroup" aria-labelledby="leaves-as">
             <button
               type="button"
               role="radio"
@@ -646,7 +674,7 @@ export function TakeOutSheet(
                 setAsUsdc(false);
               }}
             >
-              {t.asUstry}
+              {t.asBond(BOND)}
             </button>
           </div>
           {plan === null && <span className="bar" role="img" aria-label={t.loading} />}
@@ -707,7 +735,8 @@ export function TakeOutSheet(
             {t.noMemo}
           </label>
           <p className="muted">{t.memoWarn}</p>
-          <div className="chips" role="radiogroup" aria-label={t.toExchange}>
+          <h3 id="reaches-as">{t.reachesAs}</h3>
+          <div className="chips" role="radiogroup" aria-labelledby="reaches-as">
             <button
               type="button"
               role="radio"
@@ -736,7 +765,7 @@ export function TakeOutSheet(
       {inCamp && (
         <HoldButton
           label={t.holdToSign}
-          disabled={act.state !== "idle" || plan === null || (toExchange && dest.trim() === "")}
+          disabled={act.busy || plan === null || (toExchange && dest.trim() === "")}
           onHold={() => void go()}
         />
       )}
@@ -744,7 +773,7 @@ export function TakeOutSheet(
         <button
           type="button"
           className="wb"
-          disabled={act.state !== "idle" || dest.trim() === ""}
+          disabled={act.busy || dest.trim() === ""}
           onClick={() => void sendOnly()}
         >
           {t.sendToExchange}
@@ -754,14 +783,14 @@ export function TakeOutSheet(
         <button
           type="button"
           className="wb"
-          disabled={act.state !== "idle"}
+          disabled={act.busy}
           onClick={() => void sellNow(offer)}
         >
           {t.sellNowAt(usd(offer.atLeast))}
         </button>
       )}
       <Results lines={lines} follow />
-      <Pending t={t} state={act.state} error={act.error} />
+      <Pending t={t} pending={act.pending} error={act.error} />
       {signer.element}
     </Sheet>
   );
@@ -842,7 +871,13 @@ export function RiskList(props: { t: T }) {
   );
 }
 
-/** The proof board: live reads of this camp, contract IDs, wasm hashes, the NAV feed. */
+/**
+ * The proof board, in the README's three claims: the owner key, the keeper's
+ * bounds, the asset. Each row is a live read of this camp, a link to a
+ * contract or transaction, or a value from the deployment record; the
+ * hosted keeper's mode and last run and the deployed commit come from
+ * /healthz and show only when it says.
+ */
 function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receipts: Line[] }) {
   const { t, view, chain } = p;
   const [stats, setStats] = useState<{
@@ -854,46 +889,96 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
     if (!chain || !view?.campExists) return;
     void chain.guardStats(view.camp).then(setStats, () => undefined);
   }, [chain, view?.campExists, view?.camp, view?.buys]);
-  // Testnet: the hosted keeper loop's last run, as the service's health route reports it.
-  const [loop, setLoop] = useState<ReturnType<typeof readLastLoop>>(null);
+  const [health, setHealth] = useState<unknown>(null);
   useEffect(() => {
-    if (!IS_TESTNET) return;
-    fetch("/healthz")
-      .then((r) => r.json() as Promise<unknown>)
-      .then(
-        (h) => {
-          setLoop(readLastLoop(h));
-        },
-        () => undefined,
-      );
+    if (IS_TESTNET) void fetchHealth().then(setHealth);
   }, []);
+  const loop = readLastLoop(health);
+  const mode = readKeeperMode(health);
+  const commit = readCommit(health);
   const wait = <span className="bar" role="img" aria-label={t.loading} />;
   const link = (id: string) => (
-    <a href={`${EXPLORER}/contract/${id}`} target="_blank" rel="noreferrer">
+    <a href={contract(id)} target="_blank" rel="noreferrer">
       {groups(id)}
     </a>
   );
+  const { contracts, assets } = DEPLOYMENT;
   return (
     <div className="proof">
+      <p>
+        {t.checkAll}{" "}
+        <a href={REPOSITORY} target="_blank" rel="noreferrer">
+          npm run proof
+        </a>{" "}
+        {t.inRepository}
+        {commit !== null && (
+          <>
+            {" · "}
+            {t.builtFrom}{" "}
+            <a href={`${REPOSITORY}/commit/${commit}`} target="_blank" rel="noreferrer">
+              {commit.slice(0, 7)}
+            </a>
+          </>
+        )}
+      </p>
       {view?.campExists && (
         <section className="card" aria-label={t.proofLive}>
           <h3>{t.proofLive}</h3>
           <dl>
-            <Row k="camp">{link(view.camp)}</Row>
-            <Row k={t.buysLabel}>{stats === null ? wait : String(stats.buys)}</Row>
-            <Row k={t.spentLabel}>{stats === null ? wait : `$${usd(stats.usdcIn)}`}</Row>
-            <Row k={t.lastBuyLabel}>{stats === null ? wait : t.lastBuy(stats.lastBuyLedger)}</Row>
-            <Row k="LMS">{t.leavesUsed(view.nextLeaf)}</Row>
+            <Row k={t.campLabel}>{link(view.camp)}</Row>
           </dl>
+          <p className="muted">{t.receipts}</p>
+          {p.receipts.length === 0 ? <p>{t.noReceipts}</p> : <Results lines={p.receipts} />}
         </section>
       )}
-      {loop && (
-        <section className="card" aria-label={t.hostedLoop}>
-          <h3>{t.hostedLoop}</h3>
-          {loop.finished === null ? (
-            <p>{t.loopNone}</p>
-          ) : (
-            <dl>
+      <section className="card" aria-label={t.ownerGroup}>
+        <h3>{t.ownerGroup}</h3>
+        <dl>
+          <Row k={t.mldsaVerifier}>{link(contracts.mldsaVerifier)}</Row>
+          <Row k={t.lmsVerifier}>{link(contracts.lmsVerifier)}</Row>
+          {view?.campExists && <Row k="LMS">{t.leavesUsed(view.nextLeaf)}</Row>}
+        </dl>
+        <p className="muted">{t.ownerCheck}</p>
+      </section>
+      <section className="card" aria-label={t.keeperGroup}>
+        <h3>{t.keeperGroup}</h3>
+        <dl>
+          <Row k={t.swapGuard}>{link(contracts.swapGuard)}</Row>
+          <Row k={t.spendingLimit}>{link(contracts.spendingLimit)}</Row>
+          <Row k={t.poolLabel}>{link(DEPLOYMENT.pool.address)}</Row>
+          {view?.keeper && (
+            <Row k={t.passInForce}>
+              {t.upTo(String(view.keeper.weeklyLimit / UNIT))} ·{" "}
+              {t.paysAtMost(usd(view.keeper.maxPrice))}
+            </Row>
+          )}
+          {view?.campExists && (
+            <>
+              <Row k={t.buysLabel}>{stats === null ? wait : String(stats.buys)}</Row>
+              <Row k={t.spentLabel}>{stats === null ? wait : `$${usd(stats.usdcIn)}`}</Row>
+              <Row k={t.lastBuyLabel}>
+                {stats === null ? (
+                  wait
+                ) : stats.lastBuyLedger > 0 ? (
+                  <a
+                    href={`${EXPLORER}/ledger/${String(stats.lastBuyLedger)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t.lastBuy(stats.lastBuyLedger)}
+                  </a>
+                ) : (
+                  t.lastBuy(0)
+                )}
+              </Row>
+            </>
+          )}
+          <Row k={t.keeperKey} hash>
+            {DEPLOYMENT.agent.keyHash}
+          </Row>
+          {mode !== null && <Row k={t.hostedKeeper}>{t.keeperMode(mode)}</Row>}
+          {loop?.finished && (
+            <>
               <Row k={t.loopFinished}>{t.loopUtc(loop.finished.finishedAt)}</Row>
               <Row k={t.loopBought}>{String(loop.finished.bought)}</Row>
               <Row k={t.loopWaited}>{String(loop.finished.waited)}</Row>
@@ -902,45 +987,42 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
                   {String(n)}
                 </Row>
               ))}
-            </dl>
+            </>
           )}
-          {loop.finished?.failed === true && <p>{t.loopFailed}</p>}
-          {loop.running && <p>{t.loopRunning}</p>}
-        </section>
-      )}
-      <section className="card" aria-label={t.contracts}>
-        <h3>{t.contracts}</h3>
+        </dl>
+        {loop?.finished === null && <p>{t.loopNone}</p>}
+        {loop?.finished?.failed === true && <p>{t.loopFailed}</p>}
+        {loop?.running === true && <p>{t.loopRunning}</p>}
+      </section>
+      <section className="card" aria-label={t.assetGroup}>
+        <h3>{t.assetGroup}</h3>
+        {IS_TESTNET && <p>{t.standInsLine(BOND)}</p>}
         <dl>
-          {Object.entries(DEPLOYMENT.contracts).map(([name, id]) => (
-            <Row key={name} k={name}>
-              {link(id)}
-            </Row>
-          ))}
-          <Row k="pool">{link(DEPLOYMENT.pool.address)}</Row>
-          <Row k="keeper key (sha256)" hash>
-            {DEPLOYMENT.agent.keyHash}
+          <Row k={BOND}>{link(assets.ustry)}</Row>
+          <Row k="USDC">{link(assets.usdc)}</Row>
+          <Row k={t.navLine}>
+            {view?.nav
+              ? `${nav5(view.nav.nav7)} · ${new Date(view.nav.timestamp * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
+              : t.navUnavailable}
           </Row>
+        </dl>
+      </section>
+      <section className="card" aria-label={t.buildGroup}>
+        <h3>{t.buildGroup}</h3>
+        <dl>
+          <Row k={t.factory}>{link(contracts.factory)}</Row>
+        </dl>
+        <a href={`${REPOSITORY}/blob/main/wasm/SHA256SUMS`} target="_blank" rel="noreferrer">
+          {t.wasmSums}
+        </a>
+        <dl>
           {Object.entries(DEPLOYMENT.wasm).map(([k, v]) => (
-            <Row key={k} k={`${k} (wasm sha256)`} hash>
+            <Row key={k} k={k} hash>
               {v}
             </Row>
           ))}
         </dl>
       </section>
-      <section className="card" aria-label={t.navLine}>
-        <h3>{t.navLine}</h3>
-        <p>
-          {view?.nav
-            ? `${nav5(view.nav.nav7)} · ${new Date(view.nav.timestamp * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
-            : t.navUnavailable}
-        </p>
-      </section>
-      {IS_TESTNET && (
-        <section className="card" aria-label={t.standIns}>
-          <h3>{t.standIns}</h3>
-          <p>{t.standInsLine(DEPLOYMENT.assets.ustryLabel ?? "pUSTRY")}</p>
-        </section>
-      )}
       <section className="card" aria-label={t.unfinished}>
         <h3>{t.unfinished}</h3>
         <ul>
@@ -950,10 +1032,6 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           <li>{t.noRegistryNames}</li>
           {!wallets.wallets.some((w) => w.tested) && <li>{t.noWalletTested}</li>}
         </ul>
-      </section>
-      <section className="card" aria-label={t.receipts}>
-        <h3>{t.receipts}</h3>
-        {p.receipts.length === 0 ? <p>{t.noReceipts}</p> : <Results lines={p.receipts} />}
       </section>
     </div>
   );

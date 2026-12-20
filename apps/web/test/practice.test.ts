@@ -10,14 +10,19 @@ import { describe, expect, it } from "vitest";
 import {
   PracticeFailure,
   PracticeRefusal,
+  SEND_AWAY,
+  describeRogue,
   modelChoseToWait,
   offersBuyByRule,
   practiceErrorText,
+  readCommit,
+  readKeeperMode,
   readLastLoop,
   readOutcomes,
   readRogue,
   refusalCode,
   type PracticeOutcome,
+  type RogueLine,
 } from "../src/ui/practice.ts";
 import { STRINGS as t } from "../src/ui/strings.ts";
 
@@ -64,13 +69,11 @@ describe("keeper replies", () => {
       control: "camp rules",
       outcome: "refused",
     };
-    const note = "The spending limit runs before the swap guard.";
-    expect(readRogue({ results: [line], note })).toEqual({ results: [line], note });
-    // A service that names no control and sends no note: nothing is claimed.
-    expect(readRogue({ results: [{ name: "x", outcome: "not_run" }] })).toEqual({
-      results: [{ name: "x", outcome: "not_run", code: null, control: null }],
-      note: null,
-    });
+    expect(readRogue({ results: [line] })).toEqual([line]);
+    // A service that names no control: nothing is claimed.
+    expect(readRogue({ results: [{ name: "x", outcome: "not_run" }] })).toEqual([
+      { name: "x", outcome: "not_run", code: null, control: null },
+    ]);
     expect(() => readRogue({ results: [{ ...line, control: "the pool" }] })).toThrow(
       PracticeFailure,
     );
@@ -79,6 +82,74 @@ describe("keeper replies", () => {
       PracticeFailure,
     );
     expect(() => readRogue({ results: [{ outcome: "refused" }] })).toThrow(PracticeFailure);
+  });
+
+  it("counts not-run requests apart, never as passes", () => {
+    const refused = (name: string, code: number, control: RogueLine["control"]): RogueLine => ({
+      name,
+      code,
+      control,
+      outcome: "refused",
+    });
+    const notRun = (name: string): RogueLine => ({
+      name,
+      code: null,
+      control: null,
+      outcome: "not_run",
+    });
+    const link = (c: string) => (c === "swap guard" ? "https://guard" : undefined);
+    // A camp with USDC and no bonds: two requests cannot reach the pass.
+    const r = describeRogue(
+      [
+        refused("buy below the price floor", 5205, "swap guard"),
+        refused(SEND_AWAY, 5202, "swap guard"),
+        notRun("take the bonds"),
+      ],
+      t,
+      link,
+    );
+    expect(r.summary).toBe(
+      "Rogue keeper: 2 refused, 1 not run: the camp's balance cannot cover them yet",
+    );
+    expect(r.allRefused).toBe(false);
+    expect(r.lines[0]).toEqual({
+      text: "buy below the price floor: Rejected in simulation by the swap guard (buy only) · #5205 MinOutTooLow",
+      link: "https://guard",
+    });
+    expect(r.lines[1]?.text).toContain("#5202 WrongAccount");
+    expect(r.lines[2]).toEqual({ text: `take the bonds: ${t.notRun}` });
+    expect(r.lines.at(-1)).toEqual({ text: t.notRunWhy, note: true });
+    // Nothing reached the pass: nothing is counted as refused, and nothing flares.
+    expect(describeRogue([notRun("a"), notRun("b")], t, link).summary).toBe(
+      "Rogue keeper: 0 refused, 2 not run: the camp's balance cannot cover them yet",
+    );
+    expect(describeRogue([], t, link).allRefused).toBe(false);
+  });
+
+  it("says why the send away was refused by the spending limit, and names unknown codes by number", () => {
+    const r = describeRogue(
+      [
+        { name: SEND_AWAY, code: 3221, control: "spending limit", outcome: "refused" },
+        { name: "odd", code: 9999, control: "other", outcome: "refused_other" },
+        { name: "leak", code: null, control: null, outcome: "not_refused" },
+      ],
+      t,
+      () => undefined,
+    );
+    expect(r.lines.map((l) => l.text)).toEqual([
+      `${SEND_AWAY}: Rejected in simulation by the spending limit (OpenZeppelin) · #3221 SpendingLimitExceeded`,
+      "odd: Rejected in simulation by another check · #9999",
+      `leak: ${t.notRefused}`,
+      t.sendAwayBySpendingLimit,
+    ]);
+    expect(r.summary).toBe("Rogue keeper: 2 refused, 1 NOT refused");
+    const all = describeRogue(
+      [{ name: SEND_AWAY, code: 5202, control: "swap guard", outcome: "refused" }],
+      t,
+      () => undefined,
+    );
+    expect(all.allRefused).toBe(true);
+    expect(all.lines).toHaveLength(1);
   });
 
   it("names each control that can refuse a rogue request in words", () => {
@@ -123,6 +194,31 @@ describe("keeper replies", () => {
       readLastLoop({ lastLoop: { finished: { ...finished, skipped: { x: "1" } }, running: null } }),
     ).toBeNull();
     expect(t.loopUtc(1797779212653)).toBe("2026-12-20 15:06 UTC");
+  });
+
+  it("words the hosted keeper from /healthz and claims nothing without it", () => {
+    const rule = { model: false, modelId: null, modelCallsLeft: 200 };
+    expect(readKeeperMode(rule)).toEqual({ model: false, keySet: false });
+    expect(t.keeperHere({ model: false, keySet: false })).toContain("no model key is set");
+    // A key is set but today's calls are spent: the rule decides, and the page says why.
+    expect(readKeeperMode({ model: true, modelId: "m-1", modelCallsLeft: 0 })).toEqual({
+      model: false,
+      keySet: true,
+    });
+    expect(readKeeperMode({ model: true, modelId: "m-1", modelCallsLeft: 5 })).toEqual({
+      model: true,
+      id: "m-1",
+    });
+    expect(t.keeperMode({ model: true, id: "m-1" })).toContain("m-1");
+    for (const h of [null, { ok: true }, { model: "yes" }]) expect(readKeeperMode(h)).toBeNull();
+  });
+
+  it("reads the deployed commit only as a full git hash", () => {
+    const sha = "a".repeat(40);
+    expect(readCommit({ commit: sha })).toBe(sha);
+    expect(readCommit({ commit: null })).toBeNull();
+    expect(readCommit({ commit: "abc1234" })).toBeNull();
+    expect(readCommit({})).toBeNull();
   });
 
   it("names the model only from the service, and never prints an unknown cause", () => {

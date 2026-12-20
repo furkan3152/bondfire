@@ -41,17 +41,12 @@ const ROGUE_OUTCOMES = new Set(["refused", "refused_other", "not_refused", "not_
 const ROGUE_CONTROLS = new Set(["spending limit", "swap guard", "camp rules", "other"]);
 
 /**
- * The rogue keeper's results and the service's note on the order of the
- * camp's checks (null if it sends none); any other reply is an error, not an
- * empty list. A control the page does not know is an unreadable reply.
+ * The rogue keeper's results; any other reply is an error, not an empty
+ * list. A control the page does not know is an unreadable reply.
  */
-export function readRogue(body: unknown): { results: RogueLine[]; note: string | null } {
+export function readRogue(body: unknown): RogueLine[] {
   const results =
     typeof body === "object" && body !== null && "results" in body ? body.results : undefined;
-  const note =
-    typeof body === "object" && body !== null && "note" in body && typeof body.note === "string"
-      ? body.note
-      : null;
   const ok =
     Array.isArray(results) &&
     results.every(
@@ -69,13 +64,66 @@ export function readRogue(body: unknown): { results: RogueLine[]; note: string |
           (typeof r.control === "string" && ROGUE_CONTROLS.has(r.control))),
     );
   if (!ok) throw new PracticeFailure("rogue", "unreadable");
+  return (results as RogueLine[]).map((r) => ({
+    ...r,
+    code: r.code ?? null,
+    control: r.control ?? null,
+  }));
+}
+
+/** The contracts' names of the errors the rogue keeper's requests expect (rogue.ts). */
+const ERROR_NAMES: Record<number, string> = {
+  // OpenZeppelin stellar-accounts 0.8.
+  3002: "UnvalidatedContext",
+  3221: "SpendingLimitExceeded",
+  // contracts/core/swap-guard.
+  5202: "WrongAccount",
+  5204: "AmountOutOfRange",
+  5205: "MinOutTooLow",
+};
+
+/** The service's name for the request that tries to pay USDC to a contract other than the pool. */
+export const SEND_AWAY = "send USDC somewhere else";
+
+/** One line of the rogue keeper's result: text, the refusing contract's link, or a note. */
+export interface RogueText {
+  text: string;
+  link?: string;
+  note?: boolean;
+}
+
+/**
+ * The rogue keeper's result in words: one line per request naming the
+ * control that refused it and the contract's error by number and name,
+ * linked to that control where `link` knows one; then a note when a request
+ * was not run, and one when the send away was refused by the spending limit
+ * (the swap guard refuses it while allowance remains). The summary counts
+ * not-run requests apart: they never reached the pass.
+ */
+export function describeRogue(
+  results: readonly RogueLine[],
+  t: T,
+  link: (control: RogueControl) => string | undefined,
+): { lines: RogueText[]; summary: string; allRefused: boolean } {
+  const lines: RogueText[] = results.map((x) => {
+    if (x.outcome === "not_run") return { text: `${x.name}: ${t.notRun}` };
+    if (x.outcome === "not_refused") return { text: `${x.name}: ${t.notRefused}` };
+    const by = x.control === null ? "" : ` ${t.refusedBy[x.control]}`;
+    const name = x.code === null ? undefined : ERROR_NAMES[x.code];
+    const code = x.code === null ? "" : ` · #${String(x.code)}${name ? ` ${name}` : ""}`;
+    const to = x.control === null ? undefined : link(x.control);
+    return { text: `${x.name}: ${t.rejectedSim}${by}${code}`, ...(to ? { link: to } : {}) };
+  });
+  const notRun = results.filter((x) => x.outcome === "not_run").length;
+  const notRefused = results.filter((x) => x.outcome === "not_refused").length;
+  const refused = results.length - notRun - notRefused;
+  if (notRun > 0) lines.push({ text: t.notRunWhy, note: true });
+  if (results.some((x) => x.name === SEND_AWAY && x.control === "spending limit"))
+    lines.push({ text: t.sendAwayBySpendingLimit, note: true });
   return {
-    results: (results as RogueLine[]).map((r) => ({
-      ...r,
-      code: r.code ?? null,
-      control: r.control ?? null,
-    })),
-    note,
+    lines,
+    summary: t.rogueSummary({ refused, notRefused, notRun }),
+    allRefused: results.length > 0 && refused === results.length,
   };
 }
 
@@ -143,6 +191,46 @@ export function readLastLoop(
     },
     running,
   };
+}
+
+/**
+ * Who decides on the hosted keeper's runs, as /healthz reports it: a model
+ * (named when the service names it) while a model key is set and today's
+ * calls are not used up, else the fixed rule, and whether a key is set.
+ * Null when the reply does not say, so nothing is claimed either way.
+ */
+export type KeeperMode = { model: true; id: string | null } | { model: false; keySet: boolean };
+
+export function readKeeperMode(health: unknown): KeeperMode | null {
+  if (typeof health !== "object" || health === null || !("model" in health)) return null;
+  if (typeof health.model !== "boolean") return null;
+  const left = "modelCallsLeft" in health ? health.modelCallsLeft : undefined;
+  if (health.model && count(left) && left > 0) {
+    const id = "modelId" in health && typeof health.modelId === "string" ? health.modelId : null;
+    return { model: true, id };
+  }
+  return { model: false, keySet: health.model };
+}
+
+/** The commit the service was built from (`commit` on /healthz), if it is a full git hash. */
+export function readCommit(health: unknown): string | null {
+  return typeof health === "object" &&
+    health !== null &&
+    "commit" in health &&
+    typeof health.commit === "string" &&
+    /^[0-9a-f]{40}$/.test(health.commit)
+    ? health.commit
+    : null;
+}
+
+/** /healthz of the practice service, or null without one (a static build, or no reply). */
+export async function fetchHealth(): Promise<unknown> {
+  try {
+    const r = await fetch("/healthz");
+    return r.ok ? ((await r.json()) as unknown) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether the service offers `Buy by rule now` (`buyByRule: true` on /healthz). */

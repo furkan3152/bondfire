@@ -141,19 +141,26 @@ function SignSheet(props: {
               ))}
             </ul>
             {decoded.kind === "takeout" && <p className="muted">{t.planLines}</p>}
+            {/* The status line says the same in words; the lanterns name their scheme. */}
             <div className="shields" aria-hidden="true">
-              <span className={both ? "on" : ""}>
-                <PixelIcon rows={LATTICE} map={both ? ON : OFF} />
-                {both && "✓"}
-              </span>
-              <span className={both ? "on" : ""}>
-                <PixelIcon rows={CHAIN} map={both ? ON : OFF} />
-                {both && "✓"}
-              </span>
+              {(
+                [
+                  ["ML-DSA-65", LATTICE],
+                  ["LMS", CHAIN],
+                ] as const
+              ).map(([scheme, rows]) => (
+                <span key={scheme} className={both ? "on" : ""}>
+                  <PixelIcon rows={rows} map={both ? ON : OFF} />
+                  <small>
+                    {scheme}
+                    {both && " ✓"}
+                  </small>
+                </span>
+              ))}
             </div>
             <p className="muted">{fee === null ? t.fee : t.feeXlm(xlm(fee))}</p>
             <p className="status-line" role="status" aria-live="polite">
-              {both ? t.signedBoth : t.sending}
+              {both ? t.signedBoth : t.signing}
             </p>
           </>
         )}
