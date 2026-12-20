@@ -17,8 +17,13 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short,
     testutils::{Address as _, Ledger as _},
     vec,
-    xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, Map, Symbol, Val, Vec,
+    xdr::{
+        self, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limits,
+        ScAddress, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, ToXdr, VecM,
+        WriteXdr,
+    },
+    Address, Bytes, BytesN, Env, IntoVal, Map, Symbol, TryFromVal, Val, Vec,
 };
 
 mod factory {
@@ -365,4 +370,213 @@ fn keeper_buy_with_real_mldsa_agent_key() {
 
     let g = guard::Client::new(e, &w.config.swap_guard);
     assert_eq!(g.stats(&w.camp).usdc_in, amount);
+}
+
+// ------------------ keeper limits and owner calls ------------------
+
+/// USDC base units (7 decimals).
+const USDC: i128 = 10_000_000;
+const WEEKLY: i128 = 20 * USDC;
+
+impl World {
+    /// The price ceiling the tests grant: pool spot x 1.03.
+    fn ceiling(&self) -> i128 {
+        let spot = 10_987_297_531_219i128 * 10_000_000 / 10_159_215_771_321;
+        spot * 103 / 100
+    }
+
+    fn grant_args(&self, agent: &MlDsaKey, weekly: i128) -> (BytesN<32>, i128, i128, u32) {
+        (
+            agent.key_hash(&self.e),
+            weekly,
+            self.ceiling(),
+            self.e.ledger().sequence() + 100_000,
+        )
+    }
+
+    /// The authorization entry for calling `fn_name(args)` on the camp as
+    /// its owner: the host derives the signature payload from it and runs
+    /// the camp's `__check_auth` on real ML-DSA-65 and LMS (leaf `q`)
+    /// signatures over the OpenZeppelin digest.
+    fn owner_entry(&self, fn_name: &str, args: Vec<Val>, q: u32) -> SorobanAuthorizationEntry {
+        let e = &self.e;
+        let address = ScAddress::from(&self.camp);
+        let args: std::vec::Vec<ScVal> = args
+            .iter()
+            .map(|v| ScVal::try_from_val(e, &v).expect("argument converts"))
+            .collect();
+        let invocation = SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: address.clone(),
+                function_name: fn_name.try_into().expect("symbol"),
+                args: args.try_into().expect("few arguments"),
+            }),
+            sub_invocations: VecM::default(),
+        };
+        let nonce = i64::from(q);
+        let expiry = e.ledger().sequence() + 100;
+        let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+            network_id: xdr::Hash(e.ledger().network_id().to_array()),
+            nonce,
+            signature_expiration_ledger: expiry,
+            invocation: invocation.clone(),
+        })
+        .to_xdr(Limits::none())
+        .expect("encodes");
+        let payload = e
+            .crypto()
+            .sha256(&Bytes::from_slice(e, &preimage))
+            .to_bytes();
+        let auth: Val = self.owner_auth(&payload, q, &self.owner).into_val(e);
+        SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                address,
+                nonce,
+                signature_expiration_ledger: expiry,
+                signature: ScVal::try_from_val(e, &auth).expect("payload converts"),
+            }),
+            root_invocation: invocation,
+        }
+    }
+
+    /// Grants a keeper's pass under real owner signatures with leaf `q`.
+    fn grant_signed(&self, agent: &MlDsaKey, weekly: i128, q: u32) -> vault::KeeperInfo {
+        let e = &self.e;
+        let (hash, weekly, ceiling, until) = self.grant_args(agent, weekly);
+        let args = vec![
+            e,
+            hash.into_val(e),
+            weekly.into_val(e),
+            ceiling.into_val(e),
+            until.into_val(e),
+        ];
+        e.set_auths(&[self.owner_entry("grant_keeper", args, q)]);
+        self.vault().grant_keeper(&hash, &weekly, &ceiling, &until);
+        self.vault().keeper().expect("granted")
+    }
+
+    /// A keeper buy of `amount` USDC signed by `agent` (real ML-DSA-65).
+    fn agent_buy(
+        &self,
+        agent: &MlDsaKey,
+        keeper: &vault::KeeperInfo,
+        amount: i128,
+    ) -> Result<u64, ()> {
+        let e = &self.e;
+        let out_min = (amount * 10_000_000 + keeper.max_price - 1) / keeper.max_price;
+        let contexts = vec![
+            e,
+            Context::Contract(ContractContext {
+                contract: self.pool.clone(),
+                fn_name: Symbol::new(e, "swap"),
+                args: vec![
+                    e,
+                    self.camp.into_val(e),
+                    1u32.into_val(e),
+                    0u32.into_val(e),
+                    (amount as u128).into_val(e),
+                    (out_min as u128).into_val(e),
+                ],
+            }),
+            Context::Contract(ContractContext {
+                contract: self.config.usdc.clone(),
+                fn_name: Symbol::new(e, "transfer"),
+                args: vec![
+                    e,
+                    self.camp.into_val(e),
+                    self.pool.into_val(e),
+                    amount.into_val(e),
+                ],
+            }),
+        ];
+        let payload = BytesN::from_array(e, &[amount as u8; 32]);
+        let rule_ids = vec![e, keeper.buy_rule, keeper.pay_rule];
+        let digest = self.digest(&payload, &rule_ids);
+        let mut signers = Map::new(e);
+        signers.set(
+            vault::Signer::External(self.config.mldsa_verifier.clone(), agent.key_hash(e).into()),
+            agent.sign(e, &digest),
+        );
+        let auth = vault::AuthPayload {
+            signers,
+            context_rule_ids: rule_ids,
+        };
+        self.check_auth(&payload, auth, &contexts)
+    }
+
+    fn advance(&self, ledgers: u32) {
+        let now = self.e.ledger().sequence();
+        self.e.ledger().set_sequence_number(now + ledgers);
+    }
+}
+
+#[test]
+fn grant_with_real_two_family_owner_auth() {
+    let w = world();
+    let agent = MlDsaKey::new(7);
+    let keeper = w.grant_signed(&agent, WEEKLY, 1);
+    assert_eq!((keeper.buy_rule, keeper.pay_rule), (1, 2));
+    assert_eq!(keeper.weekly_limit, WEEKLY);
+    assert_eq!(keeper.agent_key_hash, agent.key_hash(&w.e));
+    assert_eq!(w.vault().lms_next_leaf(), 2, "the grant used LMS leaf 1");
+    assert!(w.agent_buy(&agent, &keeper, 10 * USDC).is_ok());
+}
+
+#[test]
+fn grant_rejected_without_the_owner_signatures() {
+    let w = world();
+    let agent = MlDsaKey::new(7);
+    let e = &w.e;
+    let (hash, weekly, ceiling, until) = w.grant_args(&agent, WEEKLY);
+    // Signed for another call (a smaller limit): the payload differs.
+    let args = vec![
+        e,
+        hash.into_val(e),
+        (weekly / 2).into_val(e),
+        ceiling.into_val(e),
+        until.into_val(e),
+    ];
+    e.set_auths(&[w.owner_entry("grant_keeper", args, 1)]);
+    assert!(w
+        .vault()
+        .try_grant_keeper(&hash, &weekly, &ceiling, &until)
+        .is_err());
+    e.set_auths(&[]);
+    assert!(w
+        .vault()
+        .try_grant_keeper(&hash, &weekly, &ceiling, &until)
+        .is_err());
+    assert!(w.vault().keeper().is_none());
+    assert_eq!(w.vault().lms_next_leaf(), 1);
+}
+
+#[test]
+fn over_limit_buy_rejected_with_real_agent_key() {
+    let w = world();
+    let agent = MlDsaKey::new(7);
+    let keeper = w.grant_signed(&agent, WEEKLY, 1);
+    assert!(w.agent_buy(&agent, &keeper, 15 * USDC).is_ok());
+    w.advance(1);
+    // 15 + 10 > 20 in the same week: the OpenZeppelin spending limit refuses.
+    assert!(w.agent_buy(&agent, &keeper, 10 * USDC).is_err());
+    // Above the limit in one buy: the swap guard refuses.
+    assert!(w.agent_buy(&agent, &keeper, WEEKLY + 1).is_err());
+    assert!(w.agent_buy(&agent, &keeper, 5 * USDC).is_ok());
+    let g = guard::Client::new(&w.e, &w.config.swap_guard);
+    assert_eq!(g.stats(&w.camp).usdc_in, 20 * USDC);
+}
+
+#[test]
+fn revoke_with_real_owner_auth_stops_the_keeper() {
+    let w = world();
+    let agent = MlDsaKey::new(7);
+    let keeper = w.grant_signed(&agent, WEEKLY, 1);
+    assert!(w.agent_buy(&agent, &keeper, USDC).is_ok());
+
+    w.e.set_auths(&[w.owner_entry("revoke_keeper", Vec::new(&w.e), 2)]);
+    w.vault().revoke_keeper();
+    assert!(w.vault().keeper().is_none());
+    assert_eq!(w.vault().lms_next_leaf(), 3);
+    w.advance(1);
+    assert!(w.agent_buy(&agent, &keeper, USDC).is_err());
 }

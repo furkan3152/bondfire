@@ -27,7 +27,19 @@ pub(crate) const MAX_PRICE: i128 = 11_000_000;
 pub(crate) const PERIOD: u32 = 120_960;
 
 pub(crate) fn setup() -> Setup {
-    let e = Env::default();
+    setup_in(Env::default())
+}
+
+/// A setup that writes no test snapshot, for property tests.
+pub(crate) fn setup_quiet() -> Setup {
+    setup_in(Env::new_with_config(
+        soroban_sdk::testutils::EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        },
+    ))
+}
+
+fn setup_in(e: Env) -> Setup {
     e.mock_all_auths();
     e.ledger().set_sequence_number(1_000);
     let id = e.register(SwapGuard, ());
@@ -789,5 +801,293 @@ proptest! {
         let scaled = in_amount * crate::PRICE_SCALE;
         prop_assert!(floor * max_price >= scaled);
         prop_assert!((floor - 1) * max_price < scaled);
+    }
+}
+
+// ------------------ the pool's interface ------------------
+
+/// The spec of the pinned mainnet Aquarius USTRY/USDC pool, fetched
+/// read-only from mainnet (shared with the TypeScript tests).
+const POOL_SPEC: &str =
+    include_str!("../../../../packages/core/test/fixtures/aquarius-ustry-usdc-pool.spec.json");
+
+/// The fixture's `function_v0` entry for `name`, with all whitespace
+/// removed (no name or doc in the spec contains a space).
+fn pool_function(name: &str) -> std::string::String {
+    let compact: std::string::String = POOL_SPEC.chars().filter(|c| !c.is_whitespace()).collect();
+    let key = std::format!("{{\"function_v0\":{{\"doc\":\"\",\"name\":\"{name}\",");
+    let start = compact.find(&key).expect("function in the pool spec");
+    let len = compact[start..].find("]}}").expect("end of entry") + 3;
+    compact[start..start + len].into()
+}
+
+/// The guard decodes `swap(user: Address, in_idx: u32, out_idx: u32,
+/// in_amount: u128, out_min: u128)` and the vault reads `get_reserves() ->
+/// Vec<u128>`; both must be exactly what the mainnet pool exports.
+#[test]
+fn pool_spec_matches_mainnet_fixture() {
+    assert_eq!(
+        pool_function("swap"),
+        concat!(
+            r#"{"function_v0":{"doc":"","name":"swap","inputs":["#,
+            r#"{"doc":"","name":"user","type":"address"},"#,
+            r#"{"doc":"","name":"in_idx","type":"u32"},"#,
+            r#"{"doc":"","name":"out_idx","type":"u32"},"#,
+            r#"{"doc":"","name":"in_amount","type":"u128"},"#,
+            r#"{"doc":"","name":"out_min","type":"u128"}],"#,
+            r#""outputs":["u128"]}}"#
+        )
+    );
+    assert_eq!(
+        pool_function("get_reserves"),
+        r#"{"function_v0":{"doc":"","name":"get_reserves","inputs":[],"outputs":[{"vec":{"element_type":"u128"}}]}}"#
+    );
+    // A swap context typed from that spec passes the guard.
+    let s = setup();
+    s.install_both();
+    s.buy(TEN);
+    assert_eq!(s.guard.stats(&s.account).buys, 1);
+}
+
+// ------------------ property test: the swap shape ------------------
+
+/// One argument of a random call, from a mix of right and wrong values.
+#[derive(Clone, Debug)]
+enum ArgPick {
+    Account,
+    OtherAddress,
+    PoolAddress,
+    U32(u32),
+    U128(u128),
+    I128(i128),
+    Floor(i128),
+}
+
+fn arg_strategy() -> impl Strategy<Value = ArgPick> {
+    prop_oneof![
+        Just(ArgPick::Account),
+        Just(ArgPick::OtherAddress),
+        Just(ArgPick::PoolAddress),
+        prop_oneof![Just(USDC_IDX), Just(USTRY_IDX), 0u32..4, Just(u32::MAX)]
+            .prop_map(ArgPick::U32),
+        prop_oneof![
+            Just(0u128),
+            Just(MIN_BUY as u128 - 1),
+            Just(MIN_BUY as u128),
+            Just(PER_BUY_MAX as u128),
+            Just(PER_BUY_MAX as u128 + 1),
+            Just(i128::MAX as u128),
+            Just(i128::MAX as u128 + 1),
+            Just(u128::MAX),
+            0u128..=2 * PER_BUY_MAX as u128,
+        ]
+        .prop_map(ArgPick::U128),
+        prop_oneof![Just(-1i128), Just(TEN), 0i128..=PER_BUY_MAX].prop_map(ArgPick::I128),
+        // `out_min` near the floor of a buy of the given amount.
+        (MIN_BUY..=PER_BUY_MAX).prop_map(ArgPick::Floor),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Call {
+    on_pool: bool,
+    fn_name: &'static str,
+    args: std::vec::Vec<ArgPick>,
+    /// Added to `out_min` when the last argument is a floor.
+    floor_delta: i8,
+}
+
+fn call_strategy() -> impl Strategy<Value = Call> {
+    let exact = (
+        MIN_BUY..=PER_BUY_MAX,
+        prop_oneof![Just(USDC_IDX), Just(USTRY_IDX)],
+        prop_oneof![Just(USTRY_IDX), Just(USDC_IDX)],
+    )
+        .prop_map(|(amount, i, o)| {
+            std::vec![
+                ArgPick::Account,
+                ArgPick::U32(i),
+                ArgPick::U32(o),
+                ArgPick::U128(amount as u128),
+                ArgPick::Floor(amount),
+            ]
+        });
+    // The exact buy shape with one field replaced, so a guard that skips a
+    // single check (account, an index, the amount bounds, a type) is seen.
+    let one_wrong = (
+        MIN_BUY..=PER_BUY_MAX,
+        0usize..3,
+        prop_oneof![
+            Just(ArgPick::OtherAddress),
+            Just(ArgPick::PoolAddress),
+            Just(ArgPick::U32(USTRY_IDX)),
+        ],
+        prop_oneof![
+            Just(MIN_BUY as u128 - 1),
+            Just(PER_BUY_MAX as u128 + 1),
+            Just(0u128),
+            Just(i128::MAX as u128 + 1),
+            Just(u128::MAX),
+        ],
+        prop_oneof![
+            (0u32..4).prop_map(ArgPick::U32),
+            Just(ArgPick::U32(u32::MAX)),
+            Just(ArgPick::U128(0)),
+            Just(ArgPick::I128(0)),
+        ],
+        prop::bool::ANY,
+    )
+        .prop_map(|(amount, which, account, bad_amount, bad_index, second)| {
+            let mut args = std::vec![
+                ArgPick::Account,
+                ArgPick::U32(USDC_IDX),
+                ArgPick::U32(USTRY_IDX),
+                ArgPick::U128(amount as u128),
+                ArgPick::Floor(amount),
+            ];
+            match which {
+                0 => args[0] = account,
+                1 => {
+                    args[3] = ArgPick::U128(bad_amount);
+                    // `out_min` at the floor of the wrong amount, so only the
+                    // amount bounds can refuse it.
+                    if let Ok(bad) = i128::try_from(bad_amount) {
+                        args[4] = ArgPick::Floor(bad);
+                    }
+                }
+                _ => {
+                    let slot = if second { 2 } else { 1 };
+                    // A `U128`/`I128` stands for the index the slot held.
+                    let original = if second { USTRY_IDX } else { USDC_IDX };
+                    args[slot] = match bad_index {
+                        ArgPick::U128(_) => ArgPick::U128(original.into()),
+                        ArgPick::I128(_) => ArgPick::I128(original.into()),
+                        other => other,
+                    };
+                }
+            }
+            (args, true)
+        });
+    (
+        prop::bool::weighted(0.9),
+        prop_oneof![
+            6 => Just("swap"),
+            1 => Just("swap_strict_receive"),
+            1 => Just("transfer"),
+            1 => Just("withdraw"),
+        ],
+        prop_oneof![
+            3 => exact.prop_map(|args| (args, false)),
+            3 => one_wrong,
+            1 => prop::collection::vec(arg_strategy(), 0..7).prop_map(|args| (args, false)),
+            2 => prop::collection::vec(arg_strategy(), 5).prop_map(|args| (args, false)),
+        ],
+        -2i8..=2,
+    )
+        .prop_map(|(on_pool, fn_name, (args, floor_ok), floor_delta)| Call {
+            on_pool,
+            fn_name,
+            args,
+            // A one-field-wrong call keeps `out_min` at or above the floor,
+            // so the replaced field is the only thing wrong with it.
+            floor_delta: if floor_ok {
+                floor_delta.abs()
+            } else {
+                floor_delta
+            },
+        })
+}
+
+impl Call {
+    /// The `out_min` a `Floor` pick stands for: the floor of a buy of
+    /// `amount`, moved by `floor_delta`.
+    fn floor(&self, e: &Env, amount: i128) -> u128 {
+        let floor = min_out_floor(e, amount, MAX_PRICE) + i128::from(self.floor_delta);
+        floor.max(0) as u128
+    }
+
+    fn to_context(&self, s: &Setup) -> Context {
+        let e = &s.e;
+        let other = Address::generate(e);
+        let args = Vec::from_iter(
+            e,
+            self.args.iter().map(|a| -> Val {
+                match a {
+                    ArgPick::Account => s.account.into_val(e),
+                    ArgPick::OtherAddress => other.into_val(e),
+                    ArgPick::PoolAddress => s.pool.into_val(e),
+                    ArgPick::U32(v) => v.into_val(e),
+                    ArgPick::U128(v) => v.into_val(e),
+                    ArgPick::I128(v) => v.into_val(e),
+                    ArgPick::Floor(amount) => self.floor(e, *amount).into_val(e),
+                }
+            }),
+        );
+        let contract = if self.on_pool { s.pool.clone() } else { other };
+        s.call(&contract, self.fn_name, args)
+    }
+
+    /// Written independently of the guard: the one shape the buy rule
+    /// allows, and the amount it then records as pending.
+    fn allowed(&self, e: &Env) -> Option<i128> {
+        if !self.on_pool || self.fn_name != "swap" || self.args.len() != 5 {
+            return None;
+        }
+        let ArgPick::Account = self.args[0] else {
+            return None;
+        };
+        let (ArgPick::U32(i), ArgPick::U32(o)) = (&self.args[1], &self.args[2]) else {
+            return None;
+        };
+        if (*i, *o) != (USDC_IDX, USTRY_IDX) {
+            return None;
+        }
+        let ArgPick::U128(amount) = self.args[3] else {
+            return None;
+        };
+        if !(MIN_BUY as u128..=PER_BUY_MAX as u128).contains(&amount) {
+            return None;
+        }
+        let amount = amount as i128;
+        let out_min = match self.args[4] {
+            ArgPick::U128(v) => v,
+            ArgPick::Floor(a) => self.floor(e, a),
+            _ => return None,
+        };
+        let floor = min_out_floor(e, amount, MAX_PRICE) as u128;
+        (out_min >= floor && out_min <= i128::MAX as u128).then_some(amount)
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// I2/I3 for the buy rule: a context passes the guard exactly when it is
+    /// `pool.swap(account, usdc_idx, ustry_idx, MIN_BUY <= in_amount <=
+    /// per_buy_max, out_min >= floor)`, and then the pending amount is that
+    /// `in_amount`.
+    #[test]
+    fn prop_only_exact_swap_shape_passes_guard(call in call_strategy()) {
+        let s = setup_quiet();
+        s.install_both();
+        let ctx = call.to_context(&s);
+        let passed = s
+            .guard
+            .try_enforce(&ctx, &s.signers(), &s.buy_rule(), &s.account)
+            .is_ok();
+        let allowed = call.allowed(&s.e);
+        prop_assert_eq!(passed, allowed.is_some(), "{:?}", call);
+        if let Some(amount) = allowed {
+            // The swap is pending: exactly its amount pays, nothing else.
+            let wrong = s.guard.try_enforce(
+                &s.good_pay(amount + 1),
+                &s.signers(),
+                &s.pay_rule(),
+                &s.account,
+            );
+            prop_assert!(wrong.is_err());
+            s.enforce_pay(&s.good_pay(amount));
+            prop_assert_eq!(s.guard.stats(&s.account).usdc_in, amount);
+        }
     }
 }

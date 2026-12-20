@@ -607,7 +607,10 @@ use soroban_sdk::{contract, contractimpl, symbol_short, testutils::Ledger as _};
 use stellar_accounts::policies::{spending_limit, Policy};
 use stellar_accounts::smart_account::ContextRule;
 
-use crate::{KeeperGranted, KeeperInfo, KeeperRevoked, MAX_GRANT, PERIOD};
+use crate::{
+    KeeperGranted, KeeperInfo, KeeperRevoked, INSTANCE_EXTEND_AMOUNT, INSTANCE_TTL_THRESHOLD,
+    MAX_GRANT, MIN_WEEKLY_LIMIT, PERIOD, PRICE_SCALE,
+};
 
 /// The OpenZeppelin spending-limit policy for these tests. It delegates to
 /// the same `stellar_accounts::policies::spending_limit` functions as the
@@ -703,7 +706,18 @@ pub(crate) struct KeeperCamp {
 }
 
 fn keeper_camp() -> KeeperCamp {
-    let e = Env::default();
+    keeper_camp_in(Env::default())
+}
+
+/// An environment that writes no test snapshot, for property tests that
+/// build one per case.
+fn quiet_env() -> Env {
+    Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
+        capture_snapshot_at_drop: false,
+    })
+}
+
+fn keeper_camp_in(e: Env) -> KeeperCamp {
     e.ledger().set_sequence_number(10_000);
     let mut cfg = config(&e);
     cfg.swap_guard = e.register(SwapGuard, ());
@@ -824,6 +838,60 @@ impl KeeperCamp {
         let payload = BytesN::from_array(e, &[amount as u8; 32]);
         let auth = self.agent_auth(&payload, vec![e, keeper.buy_rule, keeper.pay_rule]);
         self.camp.check_auth(&payload, auth, &contexts)
+    }
+
+    /// A keeper buy of any `u128` amount, including amounts no client would
+    /// sign (0, above the limit, `u128::MAX`). `out_min` is at the floor
+    /// when the floor can be computed, else `u128::MAX`.
+    fn try_buy_raw(&self, keeper: &KeeperInfo, amount: u128) -> bool {
+        let e = self.e();
+        let small = i128::try_from(amount)
+            .ok()
+            .filter(|a| a.checked_mul(PRICE_SCALE).is_some());
+        let out_min = small.map_or(u128::MAX, |a| min_out_floor(e, a, keeper.max_price) as u128);
+        let pay = i128::try_from(amount).unwrap_or(i128::MAX);
+        let contexts = vec![
+            e,
+            self.swap_ctx_raw(amount, out_min),
+            self.pay_ctx(&self.camp.config.usdc, pay),
+        ];
+        let payload = BytesN::from_array(e, &[amount as u8; 32]);
+        let auth = self.agent_auth(&payload, vec![e, keeper.buy_rule, keeper.pay_rule]);
+        self.camp.check_auth(&payload, auth, &contexts).is_ok()
+    }
+
+    fn swap_ctx_raw(&self, amount: u128, out_min: u128) -> Context {
+        let e = self.e();
+        let cfg = &self.camp.config;
+        Context::Contract(ContractContext {
+            contract: cfg.pool.clone(),
+            fn_name: Symbol::new(e, "swap"),
+            args: vec![
+                e,
+                self.camp.address().into_val(e),
+                cfg.usdc_idx.into_val(e),
+                cfg.ustry_idx.into_val(e),
+                amount.into_val(e),
+                out_min.into_val(e),
+            ],
+        })
+    }
+
+    /// Renews the pass with `weekly` as the limit (owner auth mocked).
+    fn update(&self, weekly: i128) -> KeeperInfo {
+        self.e().mock_all_auths();
+        self.camp
+            .vault
+            .update_keeper(&weekly, &self.ceiling(), &self.valid_until());
+        self.e().set_auths(&[]);
+        self.camp.vault.keeper().expect("granted")
+    }
+
+    /// Revokes the pass (owner auth mocked).
+    fn revoke(&self) {
+        self.e().mock_all_auths();
+        self.camp.vault.revoke_keeper();
+        self.e().set_auths(&[]);
     }
 
     fn advance(&self, ledgers: u32) {
@@ -1286,6 +1354,462 @@ fn owner_can_take_out_while_keeper_granted() {
     let k = keeper_camp();
     k.grant(WEEKLY);
     assert!(k.camp.owner_take_out(1));
+}
+
+#[test]
+fn agent_buy_before_not_before_fails() {
+    let k = keeper_camp();
+    let first = k.grant(WEEKLY);
+    assert!(k.try_buy(&first, USDC).is_ok());
+    let bought_at = k.e().ledger().sequence();
+    k.revoke();
+    let second = k.grant(WEEKLY);
+    let not_before = bought_at + PERIOD;
+    assert_eq!(
+        k.guard
+            .rule(&k.camp.address(), &second.buy_rule)
+            .expect("installed")
+            .not_before,
+        not_before
+    );
+    k.advance(not_before - 1 - k.e().ledger().sequence());
+    assert_eq!(
+        vault_error(k.try_buy(&second, USDC)),
+        Some(GuardError::TooEarly as u32)
+    );
+    k.advance(1);
+    assert!(k.try_buy(&second, USDC).is_ok());
+}
+
+#[test]
+fn regrant_does_not_reset_weekly_window() {
+    let k = keeper_camp();
+    let first = k.grant(WEEKLY);
+    assert!(k.try_buy(&first, WEEKLY).is_ok());
+    let bought_at = k.e().ledger().sequence();
+    k.advance(10);
+    k.revoke();
+    // The new grant has fresh rules with an empty spending history, and
+    // even a higher limit; the guard still keeps the old window closed.
+    let second = k.grant(2 * WEEKLY);
+    for at in [
+        bought_at + 11,
+        bought_at + PERIOD / 2,
+        bought_at + PERIOD - 1,
+    ] {
+        k.e().ledger().set_sequence_number(at);
+        assert!(
+            k.try_buy(&second, USDC).is_err(),
+            "inside the window at {at}"
+        );
+    }
+    k.advance(1);
+    assert!(k.try_buy(&second, 2 * WEEKLY).is_ok());
+}
+
+#[test]
+fn agent_rule_expired_fails() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    // Valid up to and including `valid_until`.
+    k.advance(keeper.valid_until - k.e().ledger().sequence());
+    assert!(k.try_buy(&keeper, USDC).is_ok());
+    k.advance(1);
+    assert_eq!(
+        vault_error(k.try_buy(&keeper, USDC)),
+        Some(SmartAccountError::UnvalidatedContext as u32)
+    );
+}
+
+#[test]
+fn agent_revoked_fails() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, USDC).is_ok());
+    k.revoke();
+    k.advance(1);
+    assert!(k.try_buy(&keeper, USDC).is_err());
+    // Nor under any other rule id the agent might try.
+    for rules in [[0u32, 0], [keeper.buy_rule, 0], [0, keeper.pay_rule]] {
+        let e = k.e();
+        let contexts = vec![
+            e,
+            k.swap_ctx(USDC, min_out_floor(e, USDC, keeper.max_price)),
+            k.pay_ctx(&k.camp.config.usdc, USDC),
+        ];
+        let payload = BytesN::from_array(e, &[0x5a; 32]);
+        let auth = k.agent_auth(&payload, vec![e, rules[0], rules[1]]);
+        assert!(k.camp.check_auth(&payload, auth, &contexts).is_err());
+    }
+    assert_eq!(k.guard.stats(&k.camp.address()).buys, 1);
+}
+
+#[test]
+fn update_keeps_rule_ids_and_history() {
+    let k = keeper_camp();
+    let keeper = k.grant(WEEKLY);
+    assert!(k.try_buy(&keeper, 15 * USDC).is_ok());
+    let history = k
+        .limits
+        .get_spending_limit_data(&keeper.pay_rule, &k.camp.address())
+        .spending_history;
+    k.advance(50);
+    let updated = k.update(WEEKLY / 2);
+
+    assert_eq!(
+        (updated.buy_rule, updated.pay_rule),
+        (keeper.buy_rule, keeper.pay_rule)
+    );
+    assert_eq!(updated.agent_key_hash, keeper.agent_key_hash);
+    assert_eq!(updated.weekly_limit, WEEKLY / 2);
+    assert_eq!(k.camp.vault.get_context_rules_count(), 3);
+    let data = k
+        .limits
+        .get_spending_limit_data(&keeper.pay_rule, &k.camp.address());
+    assert_eq!(data.spending_history, history);
+    assert_eq!(
+        (data.spending_limit, data.cached_total_spent),
+        (WEEKLY / 2, 15 * USDC)
+    );
+    let stats = k.guard.stats(&k.camp.address());
+    assert_eq!((stats.buys, stats.usdc_in), (1, 15 * USDC));
+    for rule in [keeper.buy_rule, keeper.pay_rule] {
+        let r = k.guard.rule(&k.camp.address(), &rule).expect("installed");
+        assert_eq!((r.per_buy_max, r.not_before), (WEEKLY / 2, 0));
+    }
+    // 15 already spent is over the new limit of 10: nothing more this week.
+    assert!(k.try_buy(&updated, USDC).is_err());
+}
+
+// ------------------ owner calls with real signatures ------------------
+
+use soroban_sdk::xdr::{
+    self, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limits,
+    ScAddress, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
+};
+use soroban_sdk::TryFromVal;
+
+impl Camp {
+    /// The authorization entry a client attaches to call `fn_name(args)` on
+    /// the vault as the owner: the host computes the signature payload from
+    /// it and runs `__check_auth` with both owner signatures (LMS leaf `q`).
+    fn owner_entry(&self, fn_name: &str, args: Vec<Val>, q: u32) -> SorobanAuthorizationEntry {
+        let e = &self.e;
+        let address = ScAddress::from(&self.address());
+        let args: std::vec::Vec<ScVal> = args
+            .iter()
+            .map(|v| ScVal::try_from_val(e, &v).expect("argument converts"))
+            .collect();
+        let invocation = SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: address.clone(),
+                function_name: fn_name.try_into().expect("symbol"),
+                args: args.try_into().expect("few arguments"),
+            }),
+            sub_invocations: VecM::default(),
+        };
+        let nonce = i64::from(q);
+        let expiry = e.ledger().sequence() + 100;
+        let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+            network_id: xdr::Hash(e.ledger().network_id().to_array()),
+            nonce,
+            signature_expiration_ledger: expiry,
+            invocation: invocation.clone(),
+        });
+        let preimage = preimage.to_xdr(Limits::none()).expect("encodes");
+        let payload = e
+            .crypto()
+            .sha256(&Bytes::from_slice(e, &preimage))
+            .to_bytes();
+        let auth: Val = self.owner_payload(&payload, 1, q, true, true).into_val(e);
+        SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                address,
+                nonce,
+                signature_expiration_ledger: expiry,
+                signature: ScVal::try_from_val(e, &auth).expect("payload converts"),
+            }),
+            root_invocation: invocation,
+        }
+    }
+}
+
+impl KeeperCamp {
+    fn grant_args(&self, weekly: i128) -> Vec<Val> {
+        let e = self.e();
+        vec![
+            e,
+            self.agent_hash().into_val(e),
+            weekly.into_val(e),
+            self.ceiling().into_val(e),
+            self.valid_until().into_val(e),
+        ]
+    }
+}
+
+#[test]
+fn mark_reverts_when_tx_fails() {
+    let k = keeper_camp();
+    let (e, vault) = (k.e(), &k.camp.vault);
+    assert_eq!(vault.lms_next_leaf(), 1);
+
+    // Both owner signatures are valid and `__check_auth` moves the mark to
+    // 2, but the call then fails on its limit: the mark is reverted.
+    let bad = k.grant_args(MAX_WEEKLY_LIMIT + 1);
+    e.set_auths(&[k.camp.owner_entry("grant_keeper", bad, 1)]);
+    let r = vault.try_grant_keeper(
+        &k.agent_hash(),
+        &(MAX_WEEKLY_LIMIT + 1),
+        &k.ceiling(),
+        &k.valid_until(),
+    );
+    assert_eq!(r.err(), Some(Ok(VaultError::InvalidLimit.into())));
+    assert_eq!(vault.lms_next_leaf(), 1, "the failed call left no mark");
+    assert!(vault.keeper().is_none());
+
+    // So the same leaf still works for the call that lands.
+    e.set_auths(&[k.camp.owner_entry("grant_keeper", k.grant_args(WEEKLY), 1)]);
+    vault.grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+    assert_eq!(vault.lms_next_leaf(), 2);
+    assert!(vault.keeper().is_some());
+}
+
+#[test]
+fn instance_ttl_extended_on_use() {
+    use soroban_sdk::testutils::storage::Instance as _;
+    let k = keeper_camp();
+    let (e, address) = (k.e(), k.camp.address());
+    let ttl = || e.as_contract(&address, || e.storage().instance().get_ttl());
+    // Lets the TTL fall below the threshold, then checks that `step`
+    // extends it to the full amount.
+    let check = |name: &str, step: &dyn Fn()| {
+        let now = e.ledger().sequence();
+        let live_until = now + ttl();
+        let target = live_until.saturating_sub(INSTANCE_TTL_THRESHOLD);
+        if target > now {
+            e.ledger().set_sequence_number(target);
+        }
+        assert!(ttl() <= INSTANCE_TTL_THRESHOLD, "{name}: below threshold");
+        step();
+        assert_eq!(ttl(), INSTANCE_EXTEND_AMOUNT, "{name}");
+    };
+
+    check("owner __check_auth", &|| assert!(k.camp.owner_take_out(1)));
+    check("grant_keeper", &|| {
+        k.grant(WEEKLY);
+    });
+    check("agent __check_auth", &|| {
+        let keeper = k.camp.vault.keeper().expect("granted");
+        assert!(k.try_buy(&keeper, USDC).is_ok());
+    });
+    check("update_keeper", &|| {
+        k.update(WEEKLY);
+    });
+    check("revoke_keeper", &|| k.revoke());
+}
+
+// ------------------ property tests: the keeper's outflow ------------------
+
+/// An amount the agent tries to spend, resolved against the limit `l` in
+/// force when the step runs.
+#[derive(Clone, Debug)]
+enum Amount {
+    Zero,
+    One,
+    Limit,
+    LimitPlusOne,
+    U128Max,
+    Fraction(u8),
+    Any(u128),
+}
+
+impl Amount {
+    fn resolve(&self, l: i128) -> u128 {
+        let l = l as u128;
+        match self {
+            Amount::Zero => 0,
+            Amount::One => 1,
+            Amount::Limit => l,
+            Amount::LimitPlusOne => l + 1,
+            Amount::U128Max => u128::MAX,
+            Amount::Fraction(d) => l / u128::from(*d),
+            Amount::Any(a) => *a,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Buy(Amount),
+    Wait(u32),
+    /// The owner renews the pass with the same limit.
+    Renew,
+    /// The owner changes the limit (and renews).
+    SetLimit(i128),
+    /// The owner revokes the pass and grants a new one.
+    Regrant(i128),
+}
+
+fn amount_strategy() -> impl Strategy<Value = Amount> {
+    prop_oneof![
+        Just(Amount::Zero),
+        Just(Amount::One),
+        Just(Amount::Limit),
+        Just(Amount::LimitPlusOne),
+        Just(Amount::U128Max),
+        (2u8..6).prop_map(Amount::Fraction),
+        (0u128..=2 * MAX_WEEKLY_LIMIT as u128).prop_map(Amount::Any),
+    ]
+}
+
+fn limit_strategy() -> impl Strategy<Value = i128> {
+    prop_oneof![
+        Just(MIN_WEEKLY_LIMIT),
+        Just(MAX_WEEKLY_LIMIT),
+        MIN_WEEKLY_LIMIT..=MAX_WEEKLY_LIMIT,
+    ]
+}
+
+fn step_strategy() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        5 => amount_strategy().prop_map(Step::Buy),
+        3 => prop_oneof![
+            Just(1u32),
+            Just(PERIOD - 1),
+            Just(PERIOD),
+            1u32..PERIOD,
+            PERIOD..2 * PERIOD,
+        ]
+        .prop_map(Step::Wait),
+        1 => Just(Step::Renew),
+        1 => limit_strategy().prop_map(Step::SetLimit),
+        1 => limit_strategy().prop_map(Step::Regrant),
+    ]
+}
+
+/// What the chain should do, from the rules as written: OpenZeppelin's
+/// rolling window (entries at or before `now - PERIOD` drop out), the
+/// guard's per-buy bounds and `not_before`, and rule expiry.
+struct OutflowModel {
+    limit: i128,
+    valid_until: u32,
+    not_before: u32,
+    /// Spending history of the pay rule in force.
+    history: std::vec::Vec<(u32, i128)>,
+    /// Every buy that landed, across all grants.
+    landed: std::vec::Vec<(u32, i128)>,
+}
+
+impl OutflowModel {
+    fn window_sum(entries: &[(u32, i128)], now: u32) -> i128 {
+        let cutoff = now.saturating_sub(PERIOD);
+        entries
+            .iter()
+            .filter(|(ledger, _)| *ledger > cutoff)
+            .map(|(_, a)| a)
+            .sum()
+    }
+
+    fn should_pass(&self, now: u32, amount: u128) -> bool {
+        let Ok(a) = i128::try_from(amount) else {
+            return false;
+        };
+        now <= self.valid_until
+            && now >= self.not_before
+            && (MIN_WEEKLY_LIMIT..=self.limit).contains(&a)
+            && Self::window_sum(&self.history, now) + a <= self.limit
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// I4: in every `PERIOD`-ledger window the agent's USDC outflow is at
+    /// most the limit in force, across renewals, limit changes and revoke
+    /// followed by a new grant, for any amount the agent signs (including
+    /// 0, 1, L, L + 1 and `u128::MAX`). The chain also accepts exactly the
+    /// buys the written rules allow.
+    #[test]
+    fn prop_agent_outflow_never_exceeds_limit(
+        first_limit in limit_strategy(),
+        steps in prop::collection::vec(step_strategy(), 1..16),
+    ) {
+        let k = keeper_camp_in(quiet_env());
+        let mut keeper = k.grant(first_limit);
+        let mut m = OutflowModel {
+            limit: first_limit,
+            valid_until: keeper.valid_until,
+            not_before: 0,
+            history: std::vec::Vec::new(),
+            landed: std::vec::Vec::new(),
+        };
+        for step in steps {
+            let now = k.e().ledger().sequence();
+            match step {
+                Step::Buy(pick) => {
+                    let amount = pick.resolve(m.limit);
+                    let expected = m.should_pass(now, amount);
+                    let landed = k.try_buy_raw(&keeper, amount);
+                    prop_assert_eq!(landed, expected, "buy {} at {}", amount, now);
+                    if landed {
+                        let a = amount as i128;
+                        m.history.push((now, a));
+                        m.landed.push((now, a));
+                        let spent = OutflowModel::window_sum(&m.landed, now);
+                        prop_assert!(
+                            spent <= m.limit,
+                            "{} spent in the window, limit {}", spent, m.limit
+                        );
+                    }
+                }
+                Step::Wait(ledgers) => k.advance(ledgers),
+                Step::Renew => {
+                    keeper = k.update(m.limit);
+                    m.valid_until = keeper.valid_until;
+                }
+                Step::SetLimit(limit) => {
+                    keeper = k.update(limit);
+                    m.limit = limit;
+                    m.valid_until = keeper.valid_until;
+                }
+                Step::Regrant(limit) => {
+                    k.revoke();
+                    keeper = k.grant(limit);
+                    m.limit = limit;
+                    m.valid_until = keeper.valid_until;
+                    m.history.clear();
+                    m.not_before = m.landed.last().map_or(0, |(ledger, _)| ledger + PERIOD);
+                }
+            }
+        }
+    }
+
+    /// I11 inside the reserved band: an owner signature moves the mark by
+    /// at most two leaves (its own and one that never landed), a stale or
+    /// further leaf is refused and leaves the mark where it was.
+    #[test]
+    fn prop_band_mark_moves_at_most_two(
+        start in LMS_BAND_START..=1024u32,
+        offsets in prop::collection::vec(-2i32..=3, 1..8),
+    ) {
+        let e = quiet_env();
+        let cfg = config(&e);
+        let c = deploy_with(e, cfg, 0);
+        c.set_mark(start);
+        for offset in offsets {
+            let mark = c.vault.lms_next_leaf();
+            let Ok(q) = u32::try_from(mark as i32 + offset) else { continue };
+            if q >= 1024 {
+                continue;
+            }
+            let landed = c.owner_take_out(q);
+            let after = c.vault.lms_next_leaf();
+            prop_assert_eq!(landed, (0..=1).contains(&offset), "q {} at mark {}", q, mark);
+            prop_assert!(after >= mark && after - mark <= 2);
+            prop_assert_eq!(after, if landed { q + 1 } else { mark });
+        }
+    }
 }
 
 // ------------------ cross-language vectors ------------------
