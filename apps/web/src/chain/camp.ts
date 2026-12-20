@@ -16,10 +16,11 @@ import {
   mlDsaKeyHash,
   popMessage,
   readMainnetNav,
-  signatureLeaf,
+  sendDeploy,
   u32,
   type CampConfig,
   type ContractCall,
+  type DeployProofs,
   type SaleOffer,
   type SaleResult,
   type SorobanResult,
@@ -84,6 +85,8 @@ export class CampChain {
   private entrySeen = false;
   /** The camp's contract instance has been seen on chain. */
   private campSeen = false;
+  /** The proofs of possession signed for a camp in this session ({@link deploy}). */
+  private proofs: { camp: string; pop: DeployProofs } | null = null;
 
   constructor(
     readonly worker: KeyWorker,
@@ -281,23 +284,38 @@ export class CampChain {
     return this.wallet.addTrustlines();
   }
 
-  /** Deploys the camp with both proofs of possession (LMS leaf 0). */
+  /**
+   * Deploys the camp with both proofs of possession (LMS leaf 0), signed once
+   * per camp in this session: a footprint miss (another camp created between
+   * simulation and inclusion moves the factory's shared counter) is retried
+   * by `sendDeploy` with the same signed bytes, and a later attempt in this
+   * session, after any failure, sends those bytes again instead of signing
+   * leaf 0 a second time.
+   *
+   * A reload between attempts loses the cached proofs and the next attempt
+   * signs the same message with leaf 0 again (an LMS signature is randomized,
+   * so the bytes differ). Two signatures under one leaf can weaken that leaf,
+   * but this is harmless on chain: the only place the chain accepts leaf 0 is
+   * a camp constructor, and this camp's constructor sets the leaf mark past
+   * it, so a leaf that landed is never accepted again and a weakened leaf 0
+   * cannot authorize anything on this camp.
+   */
   async deploy(camp: string): Promise<SorobanResult> {
-    const message = popMessage(
-      this.chain.network.passphrase,
+    if (this.proofs?.camp !== camp) {
+      const message = popMessage(
+        this.chain.network.passphrase,
+        camp,
+        this.owner.mldsaKeyHash,
+        this.owner.lmsPublicKey,
+      );
+      this.proofs = { camp, pop: await this.worker.pop(message) };
+    }
+    const result = await sendDeploy(
+      (args) => this.chain.invokeWith(this.entry, campConfig.factory, "deploy", args),
       camp,
-      this.owner.mldsaKeyHash,
-      this.owner.lmsPublicKey,
+      this.owner,
+      this.proofs.pop,
     );
-    const pop = await this.worker.pop(message);
-    if (signatureLeaf(pop.lms) !== 0) throw new Error("proof of possession must use leaf 0");
-    const result = await this.chain.invokeWith(this.entry, campConfig.factory, "deploy", [
-      bytes(this.owner.mldsaKeyHash),
-      bytes(this.owner.lmsPublicKey),
-      bytes(pop.mldsa),
-      bytes(pop.lms),
-      bytes(this.owner.salt),
-    ]);
     await setCampAddress(NETWORK, camp);
     return result;
   }

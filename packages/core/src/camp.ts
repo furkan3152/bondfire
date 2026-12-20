@@ -377,11 +377,8 @@ export const DEPLOY_TRIES = 3;
  * Deploys the camp through the factory with both proofs of possession (LMS
  * leaf 0). `feePayer` is the owner's entry wallet.
  *
- * The proofs are signed once. A deploy that failed with a footprint miss is
- * simulated and sent again, up to {@link DEPLOY_TRIES} times, with the same
- * signature bytes, so LMS leaf 0 never signs twice (an LMS signature is
- * randomized: signing the same message again would be a second one-time
- * signature of that leaf). `onMiss` hears each miss that is tried again.
+ * The proofs are signed once and sent by {@link sendDeploy}, which retries a
+ * footprint miss with the same signature bytes.
  */
 export async function deployCamp(
   chain: Pick<Chain, "read" | "invoke" | "network">,
@@ -393,26 +390,57 @@ export async function deployCamp(
 ): Promise<{ camp: string; result: SorobanResult }> {
   const camp = await predictCamp(chain, factory, keys, salt);
   const keyHash = mlDsaKeyHash(keys.mldsa.publicKey);
-  const message = popMessage(chain.network.passphrase, camp, keyHash, keys.lms.publicKey());
-  const popLms = keys.lms.sign(0, message);
-  if (signatureLeaf(popLms) !== 0) throw new Error("proof of possession must use leaf 0");
-  const args = [
-    bytes(keyHash),
-    bytes(keys.lms.publicKey()),
-    bytes(mlDsaSigData(keys.mldsa, message)),
-    bytes(popLms),
-    bytes(salt),
-  ];
-  const result = await againOnFootprintMiss(
-    DEPLOY_TRIES,
-    () => chain.invoke(feePayer, factory, "deploy", args),
+  const lmsPublicKey = keys.lms.publicKey();
+  const message = popMessage(chain.network.passphrase, camp, keyHash, lmsPublicKey);
+  const pop = { mldsa: mlDsaSigData(keys.mldsa, message), lms: keys.lms.sign(0, message) };
+  const result = await sendDeploy(
+    (args) => chain.invoke(feePayer, factory, "deploy", args),
+    camp,
+    { mldsaKeyHash: keyHash, lmsPublicKey, salt },
+    pop,
     onMiss,
   );
+  return { camp, result };
+}
+
+/** The proofs of possession over a camp's {@link popMessage}: ML-DSA and LMS leaf 0. */
+export interface DeployProofs {
+  mldsa: Uint8Array;
+  lms: Uint8Array;
+}
+
+/**
+ * Sends the factory's `deploy` with proofs that are already signed, through
+ * `submit` (which builds, simulates, signs and sends one transaction with
+ * these arguments). A deploy that failed with a footprint miss is simulated
+ * and sent again, up to {@link DEPLOY_TRIES} times, with the same signature
+ * bytes, so LMS leaf 0 never signs twice (an LMS signature is randomized:
+ * signing the same message again would be a second one-time signature of
+ * that leaf). `onMiss` hears each miss that is tried again. Refuses proofs
+ * whose LMS signature is not at leaf 0, and a camp at another address than
+ * `camp`.
+ */
+export async function sendDeploy(
+  submit: (args: xdr.ScVal[]) => Promise<SorobanResult>,
+  camp: string,
+  owner: { mldsaKeyHash: Uint8Array; lmsPublicKey: Uint8Array; salt: Uint8Array },
+  pop: DeployProofs,
+  onMiss?: (miss: TransactionFailedError) => void,
+): Promise<SorobanResult> {
+  if (signatureLeaf(pop.lms) !== 0) throw new Error("proof of possession must use leaf 0");
+  const args = [
+    bytes(owner.mldsaKeyHash),
+    bytes(owner.lmsPublicKey),
+    bytes(pop.mldsa),
+    bytes(pop.lms),
+    bytes(owner.salt),
+  ];
+  const result = await againOnFootprintMiss(DEPLOY_TRIES, () => submit(args), onMiss);
   const deployed =
     result.returnValue === null ? null : (scValToNative(result.returnValue) as string);
   if (deployed !== camp)
     throw new Error(`factory deployed ${deployed ?? "nothing"}, expected ${camp}`);
-  return { camp, result };
+  return result;
 }
 
 /** Calls of the owner and keeper flows. */

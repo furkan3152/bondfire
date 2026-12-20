@@ -112,11 +112,17 @@ describe("keeper replies", () => {
       "Rogue keeper: 2 refused, 1 not run: the camp's balance cannot cover them yet",
     );
     expect(r.allRefused).toBe(false);
+    // Only the error is a link, to the line of the swap guard's source that defines it.
     expect(r.lines[0]).toEqual({
-      text: "buy below the price floor: Rejected in simulation by the swap guard (buy only) · #5205 MinOutTooLow",
-      link: "https://guard",
+      text: "buy below the price floor: Rejected in simulation by the swap guard (buy only) · ",
+      error: {
+        label: "#5205 MinOutTooLow",
+        link: expect.stringMatching(
+          /^https:\/\/github\.com\/furkan3152\/bondfire\/blob\/[0-9a-f]{40}\/contracts\/core\/swap-guard\/src\/lib\.rs#L57$/,
+        ) as unknown,
+      },
     });
-    expect(r.lines[1]?.text).toContain("#5202 WrongAccount");
+    expect(r.lines[1]?.error?.label).toBe("#5202 WrongAccount");
     expect(r.lines[2]).toEqual({ text: `take the bonds: ${t.notRun}` });
     expect(r.lines.at(-1)).toEqual({ text: t.notRunWhy, note: true });
     // Nothing reached the pass: nothing is counted as refused, and nothing flares.
@@ -136,12 +142,24 @@ describe("keeper replies", () => {
       t,
       () => undefined,
     );
-    expect(r.lines.map((l) => l.text)).toEqual([
+    expect(r.lines.map((l) => l.text + (l.error?.label ?? ""))).toEqual([
       `${SEND_AWAY}: Rejected in simulation by the spending limit (OpenZeppelin) · #3221 SpendingLimitExceeded`,
       "odd: Rejected in simulation by another check · #9999",
       `leak: ${t.notRefused}`,
       t.sendAwayBySpendingLimit,
     ]);
+    expect(r.lines[0]?.error?.link).toBe(
+      "https://github.com/OpenZeppelin/stellar-contracts/blob/v0.8.0/packages/accounts/src/policies/spending_limit.rs#L128",
+    );
+    // A code the page does not know links to the refusing contract when one is known, else nothing.
+    expect(r.lines[1]?.error).toEqual({ label: "#9999" });
+    expect(
+      describeRogue(
+        [{ name: "odd", code: 5299, control: "swap guard", outcome: "refused_other" }],
+        t,
+        () => "https://guard",
+      ).lines[0]?.error,
+    ).toEqual({ label: "#5299", link: "https://guard" });
     expect(r.summary).toBe("Rogue keeper: 2 refused, 1 NOT refused");
     const all = describeRogue(
       [{ name: SEND_AWAY, code: 5202, control: "swap guard", outcome: "refused" }],

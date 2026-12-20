@@ -52,7 +52,10 @@ interface Common {
 }
 interface Line {
   text: string;
+  /** The whole line links here (a transaction or a contract). */
   link?: string;
+  /** Shown after `text`; only this part links (a contract error to its definition). */
+  error?: { label: string; link?: string };
   /** An explanation under the results, not a result. */
   note?: boolean;
 }
@@ -134,7 +137,7 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
   return (
     <ul className="results" ref={list} aria-live="polite">
       {props.lines.map((l) => (
-        <li key={l.text} className={l.note ? "muted note" : undefined}>
+        <li key={l.text + (l.error?.label ?? "")} className={l.note ? "muted note" : undefined}>
           {l.link ? (
             <a href={l.link} target="_blank" rel="noreferrer">
               {l.text}
@@ -142,6 +145,14 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
           ) : (
             l.text
           )}
+          {l.error &&
+            (l.error.link ? (
+              <a href={l.error.link} target="_blank" rel="noreferrer">
+                {l.error.label}
+              </a>
+            ) : (
+              l.error.label
+            ))}
         </li>
       ))}
     </ul>

@@ -71,34 +71,47 @@ export function readRogue(body: unknown): RogueLine[] {
   }));
 }
 
-/** The contracts' names of the errors the rogue keeper's requests expect (rogue.ts). */
-const ERROR_NAMES: Record<number, string> = {
-  // OpenZeppelin stellar-accounts 0.8.
-  3002: "UnvalidatedContext",
-  3221: "SpendingLimitExceeded",
-  // contracts/core/swap-guard.
-  5202: "WrongAccount",
-  5204: "AmountOutOfRange",
-  5205: "MinOutTooLow",
+/** OpenZeppelin stellar-contracts at the release the camp builds on (Cargo.toml `stellar-accounts`). */
+const OZ = "https://github.com/OpenZeppelin/stellar-contracts/blob/v0.8.0/packages/accounts/src";
+/** A commit whose contract sources build the deployed wasm (wasm/SHA256SUMS). */
+const GUARD =
+  "https://github.com/furkan3152/bondfire/blob/f5a75b24952b67287f4ce86ac65ac4d731788673/contracts/core/swap-guard/src/lib.rs";
+
+/**
+ * The contracts' errors the rogue keeper's requests expect (rogue.ts): the
+ * name and the line that defines it in the contract's source.
+ */
+const ERRORS: Record<number, { name: string; source: string }> = {
+  3002: { name: "UnvalidatedContext", source: `${OZ}/smart_account/mod.rs#L592` },
+  3221: { name: "SpendingLimitExceeded", source: `${OZ}/policies/spending_limit.rs#L128` },
+  5202: { name: "WrongAccount", source: `${GUARD}#L51` },
+  5204: { name: "AmountOutOfRange", source: `${GUARD}#L55` },
+  5205: { name: "MinOutTooLow", source: `${GUARD}#L57` },
 };
 
 /** The service's name for the request that tries to pay USDC to a contract other than the pool. */
 export const SEND_AWAY = "send USDC somewhere else";
 
-/** One line of the rogue keeper's result: text, the refusing contract's link, or a note. */
+/**
+ * One line of the rogue keeper's result, or a note. `error` is the
+ * contract's error by number and name, shown after `text` and linked to
+ * where it is defined, so the rest of the line reads as plain text.
+ */
 export interface RogueText {
   text: string;
-  link?: string;
+  error?: { label: string; link?: string };
   note?: boolean;
 }
 
 /**
  * The rogue keeper's result in words: one line per request naming the
- * control that refused it and the contract's error by number and name,
- * linked to that control where `link` knows one; then a note when a request
- * was not run, and one when the send away was refused by the spending limit
- * (the swap guard refuses it while allowance remains). The summary counts
- * not-run requests apart: they never reached the pass.
+ * control that refused it and the contract's error by number and name; the
+ * error links to its definition in the contract's source, or, for a code
+ * the page does not know, to the refusing contract where `link` knows one.
+ * Then a note when a request was not run, and one when the send away was
+ * refused by the spending limit (the swap guard refuses it while allowance
+ * remains). The summary counts not-run requests apart: they never reached
+ * the pass.
  */
 export function describeRogue(
   results: readonly RogueLine[],
@@ -109,10 +122,12 @@ export function describeRogue(
     if (x.outcome === "not_run") return { text: `${x.name}: ${t.notRun}` };
     if (x.outcome === "not_refused") return { text: `${x.name}: ${t.notRefused}` };
     const by = x.control === null ? "" : ` ${t.refusedBy[x.control]}`;
-    const name = x.code === null ? undefined : ERROR_NAMES[x.code];
-    const code = x.code === null ? "" : ` · #${String(x.code)}${name ? ` ${name}` : ""}`;
-    const to = x.control === null ? undefined : link(x.control);
-    return { text: `${x.name}: ${t.rejectedSim}${by}${code}`, ...(to ? { link: to } : {}) };
+    const text = `${x.name}: ${t.rejectedSim}${by}`;
+    if (x.code === null) return { text };
+    const known = ERRORS[x.code];
+    const to = known?.source ?? (x.control === null ? undefined : link(x.control));
+    const label = `#${String(x.code)}${known ? ` ${known.name}` : ""}`;
+    return { text: `${text} · `, error: to ? { label, link: to } : { label } };
   });
   const notRun = results.filter((x) => x.outcome === "not_run").length;
   const notRefused = results.filter((x) => x.outcome === "not_refused").length;
