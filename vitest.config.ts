@@ -4,6 +4,8 @@ export default defineConfig({
   // The web app reads this build constant (apps/web/vite.config.ts sets it).
   define: { __NETWORK__: JSON.stringify("testnet") },
   test: {
+    // LMS key generation hashes a full tree; under coverage on a small CI runner it passes 5 s.
+    testTimeout: 60_000,
     include: ["packages/*/test/**/*.test.ts", "apps/web/test/**/*.test.ts", "scripts/*.test.ts"],
     coverage: {
       provider: "v8",
