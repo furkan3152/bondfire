@@ -47,8 +47,9 @@ export const NOTE_MAX = 160;
 export const NOTE_TEMPLATE = "Decision recorded; see the reason code.";
 
 /**
- * Plain text only: no angle brackets, links or anything shaped like a
- * Stellar address or hex key. Such a note is replaced, not edited.
+ * Plain text only: no angle brackets, links or bare domains, no invisible
+ * or bidirectional control characters, nothing shaped like a Stellar
+ * address or hex key. Such a note is replaced, not edited.
  */
 export function sanitiseNote(note: string): string {
   const unsafe =
@@ -56,6 +57,10 @@ export function sanitiseNote(note: string): string {
     /https?:|www\.|:\/\//i.test(note) ||
     /\b[GCM][A-Z2-7]{55}\b/.test(note) ||
     /[0-9a-f]{32,}/i.test(note) ||
+    // A bare domain such as "evil.example/x" reads as a link even without a scheme.
+    /\b[a-z0-9-]+\.[a-z]{2,}(\/|\b)/i.test(note) ||
+    // Zero-width and bidirectional controls can make the shown text differ from the stored text.
+    /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(note) ||
     // eslint-disable-next-line no-control-regex
     /[\u0000-\u001f\u007f]/.test(note);
   return unsafe ? NOTE_TEMPLATE : note.trim();

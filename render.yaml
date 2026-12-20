@@ -1,6 +1,19 @@
 # Render blueprint (SPEC decision 29). Secrets are declared with `sync: false`:
 # their names live here, their values only in Render's secret store.
 # The mainnet keeper cron is added with the mainnet deployment.
+#
+# One testnet web service (SPEC 3.7, "Testnet service"): it serves the
+# testnet build of the web app, the practice routes and /healthz, and runs
+# the testnet keeper loop (every 15 minutes) and the rebalancer (hourly) in
+# the same process. Without ANTHROPIC_API_KEY every decision is the fixed
+# rule, and /healthz and the practice routes say "fixed rule". Without
+# CHANNELS_API_KEY keeper buys are paid by the local fee account.
+#
+# Not finished: the testnet decision records are not published from here.
+# SPEC 3.7 has this service commit them to the testnet log repository with
+# DATA_DEPLOY_KEY; that checkout is not wired, so LOG_DIR is unset and the
+# records stay on the instance's disk, are lost on each deploy or restart,
+# and /healthz reports `records: "local"`.
 services:
   - type: web
     name: bondfire-practice
@@ -8,7 +21,8 @@ services:
     plan: starter # a paid instance type that does not spin down
     region: frankfurt
     branch: main
-    buildCommand: npm ci --ignore-scripts
+    # Dev dependencies are needed for the Vite build; install scripts stay off.
+    buildCommand: npm ci --include=dev --ignore-scripts && npm --workspace @bondfire/web run build:testnet
     startCommand: npm --workspace @bondfire/practice run start
     healthCheckPath: /healthz
     envVars:
@@ -16,10 +30,13 @@ services:
         value: "22"
       - key: BONDFIRE_NETWORK
         value: testnet
+      # Relative to packages/practice, where the start command runs.
       - key: STATIC_DIR
         value: ../../apps/web/dist
       - key: DAILY_MODEL_CALLS
         value: "200"
+      - key: KEEPER_MODEL
+        value: claude-haiku-5-5
       - key: AGENT_SECRET
         sync: false
       - key: FEE_PAYER_SECRET
@@ -27,4 +44,6 @@ services:
       - key: REBALANCER_SECRET
         sync: false
       - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: CHANNELS_API_KEY
         sync: false

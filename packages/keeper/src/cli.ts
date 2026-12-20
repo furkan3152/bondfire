@@ -11,7 +11,9 @@
  *             `--agent published` grants the hosted keeper instead
  *
  * Secrets come from the environment only: AGENT_SECRET (hex seed),
- * FEE_PAYER_SECRET (S... key), ANTHROPIC_API_KEY.
+ * FEE_PAYER_SECRET (S... key), CHANNELS_API_KEY, ANTHROPIC_API_KEY.
+ * `run` pays keeper buys through Channels when CHANNELS_API_KEY is set,
+ * otherwise from the local fee account.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -48,6 +50,7 @@ import {
   type KeeperConfig,
   type KeeperNetwork,
 } from "./config.ts";
+import { LocalAccountFeePayer, selectFeePayer } from "./fee-payer/index.ts";
 import { MIN_BUY, QUOTE_SLIPPAGE_BPS, UNIT } from "./constants.ts";
 import { runKeeper } from "./keeper.ts";
 import { DecisionLog } from "./log.ts";
@@ -122,18 +125,37 @@ async function cmdRun(): Promise<void> {
     throw new Error("this process is the mainnet keeper; it refuses testnet");
   }
   const apiKey = process.env["ANTHROPIC_API_KEY"];
+  const channelsApiKey = process.env["CHANNELS_API_KEY"];
+  // With Channels, a local account is only the fallback and is never friendbot-funded here.
+  const local =
+    channelsApiKey && !process.env["FEE_PAYER_SECRET"]
+      ? null
+      : new LocalAccountFeePayer(await feePayer(chain));
+  const simulationSource = local?.account.publicKey() ?? cfg.deployer;
+  if (simulationSource === null) throw new Error(`config/${net}.json has no deployer`);
+  const alert = (event: string, detail: Record<string, string | number>) =>
+    process.stderr.write(`alert ${event} ${JSON.stringify(detail)}\n`);
+  const payer = selectFeePayer({
+    network: net,
+    channelsApiKey,
+    local,
+    simulationSource,
+    onFallback: (reason) => alert("fee_payer_fallback", { reason }),
+  });
+  out(`fee payer: ${payer.kind}; decider: ${apiKey ? cfg.model : "fixed rule"}`);
   const outcomes = await runKeeper({
     chain,
     cfg,
     agent: agentFromSecret(secret, cfg),
-    feePayer: await feePayer(chain),
+    feePayer: payer,
     anthropic: apiKey ? new Anthropic({ apiKey }) : null,
+    model: cfg.model,
     log: new DecisionLog(values["log-dir"], net),
     reference: referenceFor(net, chain),
     modelCallsLeft: Number(values["model-calls"]),
     buysPerRun: Number(values["buys-per-run"]),
     ...(values.camp ? { only: [requireCamp()] } : {}),
-    alert: (event, detail) => process.stderr.write(`alert ${event} ${JSON.stringify(detail)}\n`),
+    alert,
   });
   for (const o of outcomes) {
     if (o.result === "skipped") out(`${o.camp}  skipped  ${o.reason}`);

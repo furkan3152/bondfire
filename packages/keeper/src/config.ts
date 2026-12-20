@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Chain, NETWORKS, mlDsaFromSeed, readMainnetNav, type MlDsaKeyPair } from "@bondfire/core";
 
+import { DEFAULT_MODEL } from "./constants.ts";
 import type { NavView } from "./decider.ts";
 import type { NetworkConfig } from "./reader.ts";
 
@@ -13,6 +14,8 @@ export type KeeperNetwork = "testnet" | "mainnet";
 
 interface DeploymentFile {
   network: string;
+  deployer?: string;
+  keeper?: { model?: string };
   contracts: Record<string, string | undefined>;
   assets: { usdc: string; ustry: string };
   pool: { address: string; wasmHash: string; usdcIdx: number; ustryIdx: number };
@@ -23,11 +26,23 @@ export type KeeperConfig = NetworkConfig & {
   mldsaVerifier: string;
   lmsVerifier: string;
   agentPublicKey: Uint8Array;
+  /** The deployer's G address: an existing account, used as a simulation source. */
+  deployer: string | null;
+  /** The decider's model ID. */
+  model: string;
 };
+
+/** `KEEPER_MODEL`, else `keeper.model` in the deployment file, else {@link DEFAULT_MODEL}. */
+export function modelFor(fromFile: string | undefined, fromEnv: string | undefined): string {
+  const model = fromEnv?.trim() || fromFile || DEFAULT_MODEL;
+  if (!/^claude-[a-z0-9-]+$/.test(model)) throw new Error(`not a model id: ${model}`);
+  return model;
+}
 
 export function loadConfig(
   network: KeeperNetwork,
   root = new URL("../../../", import.meta.url),
+  env: Record<string, string | undefined> = process.env,
 ): KeeperConfig {
   const file = JSON.parse(
     readFileSync(new URL(`config/${network}.json`, root), "utf8"),
@@ -58,6 +73,8 @@ export function loadConfig(
     ustryIdx: file.pool.ustryIdx,
     agentKeyHash: agent.keyHash,
     agentPublicKey,
+    deployer: file.deployer ?? null,
+    model: modelFor(file.keeper?.model, env["KEEPER_MODEL"]),
   };
 }
 

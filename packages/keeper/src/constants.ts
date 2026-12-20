@@ -19,9 +19,14 @@ export const MAX_MODEL_CALLS = 8;
 export { NAV_MAX_AGE } from "@bondfire/core/entry";
 /** `out_min` is at least the quote less this (0.5%), in basis points. */
 export const QUOTE_SLIPPAGE_BPS = 50n;
-/** Model ID; one model only (SPEC 3.7). */
-export const MODEL = "claude-haiku-5-5";
+/**
+ * The model when neither `KEEPER_MODEL` nor `keeper.model` in
+ * `config/<network>.json` names one; one model only (SPEC 3.7).
+ */
+export const DEFAULT_MODEL = "claude-haiku-5-5";
 /** Tool rounds per decision. */
 export const MAX_TOOL_ROUNDS = 4;
+/** Tool calls answered per round; there are four tools. */
+export const MAX_TOOL_CALLS_PER_ROUND = 4;
 /** Planning value until the first measured call (SPEC 3.7). */
 export const MODEL_TIMEOUT_MS = 30_000;

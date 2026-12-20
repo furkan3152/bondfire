@@ -15,7 +15,11 @@
     "@bondfire/core": "0.1.0",
     "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.8.0",
+    "@openzeppelin/relayer-plugin-channels": "0.21.1",
     "@stellar/stellar-sdk": "17.5.0",
     "tsx": "4.23.16"
+  },
+  "devDependencies": {
+    "fast-check": "4.11.0"
   }
 }

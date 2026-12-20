@@ -11,12 +11,10 @@ import {
   SimulationError,
   agentSigner,
   calls,
-  submitCampCall,
   type CampConfig,
   type MlDsaKeyPair,
   type SorobanResult,
 } from "@bondfire/core";
-import type { Keypair } from "@stellar/stellar-sdk";
 
 import { NAV_MAX_AGE, PERIOD, QUOTE_SLIPPAGE_BPS } from "./constants.ts";
 import {
@@ -26,6 +24,8 @@ import {
   type NavView,
   type PricePoint,
 } from "./decider.ts";
+import type { FeePayer } from "./fee-payer/index.ts";
+import { OutcomeUnknownError } from "./fee-payer/outcome.ts";
 import type { DecisionLog } from "./log.ts";
 import {
   LedgerClock,
@@ -58,21 +58,34 @@ export interface KeeperOptions {
   cfg: NetworkConfig & { mldsaVerifier: string };
   agent: MlDsaKeyPair;
   /** Pays keeper buys (SPEC decision 14). */
-  feePayer: Keypair;
+  feePayer: FeePayer;
   /** `null` runs the fixed rule only (no model configured on this network). */
   anthropic: Anthropic | null;
-  model?: string;
+  /** The decider's model ID, from the network config. */
+  model: string;
   log: DecisionLog;
   /** Reference price for the model and the anomaly flags. */
   reference: () => Promise<NavView>;
   /** Model calls left in this run's token budget. */
   modelCallsLeft: number;
+  /** Called once per model request, whether or not its answer is used. */
+  onModelCall?: () => void;
   /** Buys this run may submit; half is reserved for camps that bought before. */
   buysPerRun: number;
   /** Only these camps (for `run-keeper` on one practice camp). */
   only?: string[];
   alert?: (event: string, detail: Record<string, string | number>) => void;
+  /**
+   * Runs each camp's turn (a fresh read, the decision and any buy) inside
+   * this lock, so a caller can interleave other work between camps. The
+   * shared reads before the turns run outside it.
+   */
+  campLock?: <T>(task: () => Promise<T>) => Promise<T>;
 }
+
+/** The error's class name for an alert: tells a code bug from an RPC failure. */
+const errorKind = (error: unknown) =>
+  error instanceof Error ? error.name || error.constructor.name : typeof error;
 
 export type CampOutcome =
   | { camp: string; result: "skipped"; reason: string }
@@ -102,157 +115,230 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
         continue;
       }
       ready.push({ state, waiting: await campWaiting(chain, cfg, state, clock) });
-    } catch {
+    } catch (error) {
       // An RPC error skips the camp and alerts; it never sets waiting to 0.
-      alert("rpc_error", { camp });
+      alert("rpc_error", { camp, error: errorKind(error) });
       outcomes.push({ camp, result: "skipped", reason: "rpc_error" });
     }
   }
   ready.sort((a, b) => b.waiting - a.waiting);
   if (ready.length === 0) return outcomes;
 
-  const problem = await poolProblem(chain, cfg);
+  const skipAll = (reason: string) => [
+    ...outcomes,
+    ...ready.map(({ state }) => ({ camp: state.camp, result: "skipped" as const, reason })),
+  ];
+  let problem: Awaited<ReturnType<typeof poolProblem>>;
+  let poolReserves: bigint[];
+  try {
+    problem = await poolProblem(chain, cfg);
+    poolReserves = await reserves(chain, cfg);
+  } catch (error) {
+    // The pool reads are shared: without them no camp can be served this run.
+    alert("rpc_error", { pool: cfg.pool, error: errorKind(error) });
+    return skipAll("rpc_error");
+  }
   if (problem !== null) {
     alert(problem, { pool: cfg.pool });
-    return [
-      ...outcomes,
-      ...ready.map(({ state }) => ({
-        camp: state.camp,
-        result: "skipped" as const,
-        reason: problem,
-      })),
-    ];
+    return skipAll(problem);
   }
 
-  let modelCallsLeft = o.modelCallsLeft;
-  let buysLeftNew = Math.floor(o.buysPerRun / 2);
-  let buysLeft = o.buysPerRun;
-  let reference: NavView | null = null;
-  const poolReserves = await reserves(chain, cfg);
-
-  for (const { state, waiting } of ready) {
-    const camp = state.camp;
-    if (buysLeft === 0 || (state.buys === 0 && buysLeftNew === 0)) {
-      outcomes.push({ camp, result: "skipped", reason: "run_budget" });
-      continue;
-    }
-    // Step 2: the price test the chain applies, on a quote for the whole cap.
-    const capQuote = await quote(chain, cfg, state.cap, state.keeper.max_price);
-    if (capQuote.out < capQuote.guardFloor) {
-      alert("price_above_cap", { camp, price: Number(capQuote.price) });
-      outcomes.push({ camp, result: "skipped", reason: "price_above_cap" });
-      continue;
-    }
-
-    let history: SignedRecord[] | null;
+  const budget = {
+    modelCallsLeft: o.modelCallsLeft,
+    buysLeftNew: Math.floor(o.buysPerRun / 2),
+    buysLeft: o.buysPerRun,
+    reference: null as NavView | null,
+  };
+  const lock = o.campLock ?? (<T>(task: () => Promise<T>) => task());
+  for (const { state: early, waiting: earlyWaiting } of ready) {
+    const camp = early.camp;
     try {
-      history = o.log.read(camp);
+      outcomes.push(
+        await lock(async (): Promise<CampOutcome> => {
+          // Inside a lock another task may have served this camp since the read phase.
+          let state = early;
+          let waiting = earlyWaiting;
+          if (o.campLock !== undefined) {
+            const now = await latestLedger(chain);
+            const fresh = await readCamp(chain, cfg, camp, now);
+            if ("skip" in fresh) return { camp, result: "skipped", reason: fresh.skip };
+            state = fresh;
+            waiting = await campWaiting(chain, cfg, fresh, clock);
+          }
+          return serveCamp(
+            o,
+            state,
+            waiting,
+            state.ledger,
+            camps.indexOf(camp),
+            poolReserves,
+            budget,
+          );
+        }),
+      );
+    } catch (error) {
+      // One camp's RPC failure never stops the run for the others.
+      alert("rpc_error", { camp, error: errorKind(error) });
+      outcomes.push({ camp, result: "skipped", reason: "rpc_error" });
+    }
+  }
+  const publish = () => {
+    try {
+      o.log.publish(`keeper run at ledger ${String(ledger)}`);
     } catch {
-      history = null;
+      alert("log_publish_failed", { ledger });
     }
-    const lastModel = history?.filter((r) => r.record.decider === "model").at(-1)?.record;
-    const r = route({
-      modelConfigured: o.anthropic !== null,
-      cap: state.cap,
-      waiting,
-      modelCallsInWindow:
-        history === null
-          ? null
-          : history.filter((h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD)
-              .length,
-      tokenBudgetLeft: modelCallsLeft > 0,
-      recheckAt:
-        lastModel?.recheck_after_hours != null
-          ? lastModel.ledger + (lastModel.recheck_after_hours * 3600) / LEDGER_SECONDS
-          : null,
-      now: ledger,
-    });
-    if (r.path === "skip") {
-      outcomes.push({ camp, result: "skipped", reason: r.reason });
-      continue;
-    }
+    return Promise.resolve();
+  };
+  await lock(publish);
+  return outcomes;
+}
 
-    reference ??= await o.reference();
-    const inputs: DecisionInputs = {
-      fuel: state.fuel,
-      remaining: state.remaining,
-      weekly_limit: state.keeper.weekly_limit,
-      max_price: state.keeper.max_price,
-      cap: state.cap,
-      waiting_hours: Number.isFinite(waiting) ? Math.floor(waiting / 3600) : null,
-      quote_out: capQuote.out,
-      quote_price: capQuote.price,
-      guard_floor: capQuote.guardFloor,
-      nav: reference.nav === null ? null : BigInt(reference.nav),
-      nav_age_seconds: reference.age_seconds,
-      reserves: poolReserves,
-    };
+interface RunBudget {
+  modelCallsLeft: number;
+  buysLeftNew: number;
+  buysLeft: number;
+  reference: NavView | null;
+}
 
-    const decision = await decideFor(
-      o,
-      r,
-      state,
-      waiting,
-      reference,
-      history ?? [],
-      capQuote,
-      poolReserves,
-      camps.indexOf(camp),
-      alert,
-    );
-    if (r.path === "model" && o.anthropic !== null) modelCallsLeft--;
+/** Steps 2 and 4-8 for one camp. Throws only on a read error before any buy. */
+async function serveCamp(
+  o: KeeperOptions,
+  state: CampState,
+  waiting: number,
+  ledger: number,
+  index: number,
+  poolReserves: bigint[],
+  budget: RunBudget,
+): Promise<CampOutcome> {
+  const { chain, cfg } = o;
+  const alert = o.alert ?? (() => undefined);
+  const camp = state.camp;
+  if (budget.buysLeft === 0 || (state.buys === 0 && budget.buysLeftNew === 0)) {
+    return { camp, result: "skipped", reason: "run_budget" };
+  }
+  // Step 2: the price test the chain applies, on a quote for the whole cap.
+  const capQuote = await quote(chain, cfg, state.cap, state.keeper.max_price);
+  if (capQuote.out < capQuote.guardFloor) {
+    alert("price_above_cap", { camp, price: Number(capQuote.price) });
+    return { camp, result: "skipped", reason: "price_above_cap" };
+  }
 
-    if (decision.action === "skip") {
-      // Rule skips go to the run log only.
-      outcomes.push({ camp, result: "skipped", reason: `grace_${decision.cause ?? "rule"}` });
-      continue;
-    }
+  let history: SignedRecord[] | null;
+  try {
+    history = o.log.read(camp);
+  } catch {
+    history = null;
+  }
+  const lastModel = history?.filter((r) => r.record.decider === "model").at(-1)?.record;
+  const r = route({
+    modelConfigured: o.anthropic !== null,
+    cap: state.cap,
+    waiting,
+    modelCallsInWindow:
+      history === null
+        ? null
+        : history.filter((h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD)
+            .length,
+    tokenBudgetLeft: budget.modelCallsLeft > 0,
+    recheckAt:
+      lastModel?.recheck_after_hours != null
+        ? lastModel.ledger + (lastModel.recheck_after_hours * 3600) / LEDGER_SECONDS
+        : null,
+    now: ledger,
+  });
+  if (r.path === "skip") return { camp, result: "skipped", reason: r.reason };
 
-    let hash: string | null = null;
-    if (decision.action === "buy") {
-      try {
-        hash = (await buy(o, state, decision.amount)).hash;
-        buysLeft--;
-        if (state.buys === 0) buysLeftNew--;
-      } catch (error) {
-        alert("buy_failed", {
-          camp,
-          code: error instanceof SimulationError ? (error.contractCode ?? 0) : 0,
-        });
-        outcomes.push({ camp, result: "skipped", reason: "buy_failed" });
-        continue;
+  const reference = (budget.reference ??= await o.reference());
+  const inputs: DecisionInputs = {
+    fuel: state.fuel,
+    remaining: state.remaining,
+    weekly_limit: state.keeper.weekly_limit,
+    max_price: state.keeper.max_price,
+    cap: state.cap,
+    waiting_hours: Number.isFinite(waiting) ? Math.floor(waiting / 3600) : null,
+    quote_out: capQuote.out,
+    quote_price: capQuote.price,
+    guard_floor: capQuote.guardFloor,
+    nav: reference.nav === null ? null : BigInt(reference.nav),
+    nav_age_seconds: reference.age_seconds,
+    reserves: poolReserves,
+  };
+
+  const decision = await decideFor(
+    o,
+    r,
+    state,
+    waiting,
+    reference,
+    history ?? [],
+    capQuote,
+    poolReserves,
+    index,
+    alert,
+    () => {
+      budget.modelCallsLeft--;
+      o.onModelCall?.();
+    },
+  );
+
+  // Rule skips go to the run log only.
+  if (decision.action === "skip") {
+    return { camp, result: "skipped", reason: `grace_${decision.cause ?? "rule"}` };
+  }
+
+  let hash: string | null = null;
+  if (decision.action === "buy") {
+    try {
+      hash = (await buy(o, state, decision.amount)).hash;
+      budget.buysLeft--;
+      if (state.buys === 0) budget.buysLeftNew--;
+    } catch (error) {
+      if (error instanceof OutcomeUnknownError) {
+        // The next run reads the camp's allowance from chain, so a buy that did land is counted.
+        budget.buysLeft--;
+        if (state.buys === 0) budget.buysLeftNew--;
+        alert("buy_outcome_unknown", { camp, hash: error.hash ?? "" });
+        return { camp, result: "skipped", reason: "buy_outcome_unknown" };
       }
+      alert("buy_failed", {
+        camp,
+        code: error instanceof SimulationError ? (error.contractCode ?? 0) : 0,
+        error: errorKind(error),
+      });
+      return { camp, result: "skipped", reason: "buy_failed" };
     }
+  }
 
-    const record: DecisionRecord = {
-      v: 1,
-      network: cfg.network,
-      camp,
-      ledger,
-      inputs,
-      immediate_quote: capQuote.out,
-      action: decision.action,
-      amount: decision.amount,
-      reason_code: decision.reason,
-      note: decision.note,
-      recheck_after_hours: decision.recheck,
-      decider: decision.decider,
-      cause: decision.cause,
-      model_response: decision.response,
-      tx_hash: hash,
-    };
-    const signed = signRecord(record, o.agent);
+  const record: DecisionRecord = {
+    v: 1,
+    network: cfg.network,
+    camp,
+    ledger,
+    inputs,
+    immediate_quote: capQuote.out,
+    action: decision.action,
+    amount: decision.amount,
+    reason_code: decision.reason,
+    note: decision.note,
+    recheck_after_hours: decision.recheck,
+    decider: decision.decider,
+    cause: decision.cause,
+    model_response: decision.response,
+    tx_hash: hash,
+  };
+  const signed = signRecord(record, o.agent);
+  try {
     const refused = o.log.accepts(signed, o.agent.publicKey, ledger);
     if (refused === null) o.log.append(signed);
     else alert("record_refused", { camp, reason: refused });
-    outcomes.push(
-      hash === null
-        ? { camp, result: "waited", record: signed }
-        : { camp, result: "bought", record: signed, hash },
-    );
+  } catch {
+    // A buy that landed is reported as bought even if its record cannot be written.
+    alert("record_refused", { camp, reason: "log_write" });
   }
-  o.log.publish(`keeper run at ledger ${String(ledger)}`);
-  return outcomes;
+  return hash === null
+    ? { camp, result: "waited", record: signed }
+    : { camp, result: "bought", record: signed, hash };
 }
 
 interface Decision {
@@ -297,11 +383,13 @@ async function decideFor(
   poolReserves: bigint[],
   index: number,
   alert: (event: string, detail: Record<string, string | number>) => void,
+  onModelCall: () => void,
 ): Promise<Decision> {
   if (r.path === "rule" || o.anthropic === null) {
     return byRule(r.path === "rule" ? r.cause : "no_model_configured", state, waiting, null);
   }
   const data = deciderData(o, state, waiting, reference, history, capQuote, poolReserves, index);
+  onModelCall();
   const result = await decide(o.anthropic, data, o.model);
   if (result.kind === "failure") {
     alert(result.cause, { camp: state.camp, detail: result.detail });
@@ -325,7 +413,11 @@ async function decideFor(
   };
 }
 
-/** Step 7: `out_min = max(guard floor, quote x 0.995)`, two attempts. */
+/**
+ * Step 7: `out_min = max(guard floor, quote x 0.995)`. A second attempt
+ * follows only a failure that proves nothing landed; an
+ * {@link OutcomeUnknownError} is thrown at once.
+ */
 async function buy(o: KeeperOptions, state: CampState, amount: bigint): Promise<SorobanResult> {
   const campCfg: CampConfig = {
     factory: o.cfg.factory,
@@ -344,14 +436,15 @@ async function buy(o: KeeperOptions, state: CampState, amount: bigint): Promise<
     const fromQuote = (q.out * (10_000n - QUOTE_SLIPPAGE_BPS)) / 10_000n;
     const outMin = fromQuote > q.guardFloor ? fromQuote : q.guardFloor;
     try {
-      return await submitCampCall(
+      return await o.feePayer.submit(
         o.chain,
-        o.feePayer,
         calls.swap(campCfg, state.camp, o.cfg.usdcIdx, o.cfg.ustryIdx, amount, outMin),
         state.camp,
         agentSigner(o.chain, campCfg, o.agent, rules),
       );
     } catch (error) {
+      // A buy that may have landed is never signed a second time.
+      if (error instanceof OutcomeUnknownError) throw error;
       lastError = error;
     }
   }
@@ -484,6 +577,7 @@ export async function previewDecision(o: KeeperOptions, camp: string): Promise<P
     await reserves(chain, cfg),
     0,
     o.alert ?? (() => undefined),
+    () => o.onModelCall?.(),
   );
   return {
     camp,

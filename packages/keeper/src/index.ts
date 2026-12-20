@@ -2,6 +2,7 @@ export * from "./clock.ts";
 export * from "./config.ts";
 export * from "./constants.ts";
 export * from "./decider.ts";
+export * from "./fee-payer/index.ts";
 export * from "./keeper.ts";
 export * from "./log.ts";
 export * from "./reader.ts";

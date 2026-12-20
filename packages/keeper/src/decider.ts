@@ -7,7 +7,12 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 
-import { MAX_TOOL_ROUNDS, MIN_BUY, MODEL, MODEL_TIMEOUT_MS } from "./constants.ts";
+import {
+  MAX_TOOL_CALLS_PER_ROUND,
+  MAX_TOOL_ROUNDS,
+  MIN_BUY,
+  MODEL_TIMEOUT_MS,
+} from "./constants.ts";
 import type { ModelResponseInfo } from "./record.ts";
 import { ANSWER_SCHEMA } from "./validate.ts";
 
@@ -110,6 +115,30 @@ const TOOLS: Anthropic.Tool[] = [
   },
 ];
 
+/**
+ * What a failed tool call tells the model: one of these codes and nothing
+ * else. RPC error text, exception messages and inputs never reach the
+ * prompt (SPEC 3.7, prompt-injection surface).
+ */
+export const TOOL_ERRORS = [
+  "invalid_amount",
+  "unknown_tool",
+  "read_failed",
+  "too_many_calls",
+] as const;
+export type ToolErrorCode = (typeof TOOL_ERRORS)[number];
+
+class ToolError extends Error {
+  constructor(readonly code: ToolErrorCode) {
+    super(code);
+  }
+}
+
+/** The tool_result content for a failed call: a fixed JSON object. */
+export function toolErrorContent(error: unknown): string {
+  return JSON.stringify({ error: error instanceof ToolError ? error.code : "read_failed" });
+}
+
 async function runTool(data: DeciderData, block: Anthropic.ToolUseBlock): Promise<string> {
   const input = block.input as Record<string, unknown>;
   switch (block.name) {
@@ -118,12 +147,10 @@ async function runTool(data: DeciderData, block: Anthropic.ToolUseBlock): Promis
     case "get_quote": {
       const amount = input.amount;
       if (typeof amount !== "number" || !Number.isSafeInteger(amount)) {
-        throw new Error("amount must be an integer");
+        throw new ToolError("invalid_amount");
       }
       const units = BigInt(amount);
-      if (units < MIN_BUY || units > data.cap) {
-        throw new Error(`amount must be between ${MIN_BUY.toString()} and ${data.cap.toString()}`);
-      }
+      if (units < MIN_BUY || units > data.cap) throw new ToolError("invalid_amount");
       return JSON.stringify(await data.quote(units));
     }
     case "get_nav":
@@ -131,7 +158,7 @@ async function runTool(data: DeciderData, block: Anthropic.ToolUseBlock): Promis
     case "get_recent_prices":
       return JSON.stringify(data.recentPrices);
     default:
-      throw new Error("unknown tool");
+      throw new ToolError("unknown_tool");
   }
 }
 
@@ -142,10 +169,11 @@ function info(
   return { id: response.id, model: response.model, stop_reason: response.stop_reason, usage };
 }
 
+/** `model` comes from the network config (`KeeperConfig.model`). */
 export async function decide(
   client: Anthropic,
   data: DeciderData,
-  model: string = MODEL,
+  model: string,
 ): Promise<DeciderResult> {
   const messages: Anthropic.MessageParam[] = [
     {
@@ -202,9 +230,12 @@ export async function decide(
       if (round === MAX_TOOL_ROUNDS) break;
       messages.push({ role: "assistant", content: response.content });
       const results: Anthropic.ToolResultBlockParam[] = [];
+      let calls = 0;
       for (const block of response.content) {
         if (block.type !== "tool_use") continue;
         try {
+          // A flood of calls in one turn is answered, not executed.
+          if (++calls > MAX_TOOL_CALLS_PER_ROUND) throw new ToolError("too_many_calls");
           results.push({
             type: "tool_result",
             tool_use_id: block.id,
@@ -214,7 +245,7 @@ export async function decide(
           results.push({
             type: "tool_result",
             tool_use_id: block.id,
-            content: error instanceof Error ? error.message : "tool failed",
+            content: toolErrorContent(error),
             is_error: true,
           });
         }
