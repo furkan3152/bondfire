@@ -10,7 +10,7 @@ Someone who wants part of their savings in tokenized US Treasuries (USTRY on Ste
 
 ## Try it in 2 minutes
 
-- **Live app: not deployed yet.** The hosted testnet app and practice service are not online; this line will carry the link once they are.
+- **Live app (testnet, play money):** <https://bondfire-practice.onrender.com>. Start a practice camp, sign the keeper's pass, run the keeper, try the rogue keeper, take out.
 - **From a clone** (Node.js 22.12+, network access to Stellar testnet; no key needed):
 
 ```sh
@@ -45,8 +45,8 @@ npm run demo    # the whole flow on testnet with throwaway keys, about a minute
 | Keeper buys                                                         | Real testnet transactions under the on-chain limits. The model decider and its validator are code with tests; without a model key the keeper uses its fixed rule.                                                                                                     |
 | OpenZeppelin Channels fee payer                                     | **Implemented and unit-tested, not yet exercised on chain.** The keeper buys on record were not sent through Channels: each was a plain transaction paid by a fee account, with no fee bump.                                                                          |
 | Decision records                                                    | Signed by the keeper, but **not published** anywhere yet.                                                                                                                                                                                                             |
-| Hosted app and practice service                                     | **Not deployed yet.**                                                                                                                                                                                                                                                 |
-| Web app                                                             | Runs locally (`npm --workspace @bondfire/web run dev`) on testnet. Keeper buys in the app need the practice service, which needs testnet secrets not in the repository; without it use `npm run demo`.                                                                |
+| Hosted app and practice service                                     | Live on Render (testnet): <https://bondfire-practice.onrender.com>. The keeper there runs its fixed rule (no model key set).                                                                                                                                          |
+| Web app                                                             | Runs locally (`npm --workspace @bondfire/web run dev`) on testnet. Run locally, keeper buys in the app need the practice service, which needs testnet secrets not in the repository; use the live app or `npm run demo`.                                              |
 
 ## Stellar tools used
 
@@ -72,7 +72,7 @@ npm run demo    # the whole flow on testnet with throwaway keys, about a minute
 | [`wasm/`](wasm)                          | Release wasm and `SHA256SUMS`, what testnet runs                                                                                                                                                            |
 | [`packages/core`](packages/core)         | Keys, LMS signer, auth digest, transaction pipeline, entry wallet                                                                                                                                           |
 | [`packages/keeper`](packages/keeper)     | The keeper and its fee payers                                                                                                                                                                               |
-| [`packages/practice`](packages/practice) | The testnet service (not deployed yet)                                                                                                                                                                      |
+| [`packages/practice`](packages/practice) | The testnet service                                                                                                                                                                                         |
 | [`apps/web`](apps/web)                   | The web app and the gift page                                                                                                                                                                               |
 | [`scripts/`](scripts)                    | `proof`, `demo`, `exit`, deploy and checks                                                                                                                                                                  |
 | [`docs/`](docs)                          | [Deployments](docs/DEPLOYMENTS.md), [costs](docs/COSTS.md), [threat model](docs/THREAT_MODEL.md), [exit guide](docs/EXIT.md), [design notes](docs/DESIGN.md), [third-party notices](THIRD_PARTY_NOTICES.md) |
