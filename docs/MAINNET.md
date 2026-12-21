@@ -4,12 +4,15 @@ How Bondfire goes to Stellar mainnet: the real assets and pool it uses, how each
 
 The deployment is one reviewed command, `npx tsx scripts/deploy.ts --network mainnet --confirm`, run by the owner with a deployer account the owner funds. Without `--confirm` the same command only checks, estimates and prints the plan.
 
+**What exists after the deploy, and what does not.** The deploy puts six wasm and five contracts on mainnet: the two verifiers, the swap guard, the spending-limit policy and the factory. They can be checked on chain (`npx tsx scripts/check-deployment.ts mainnet`), and a camp's owner could use them through `npm run exit` and the keeper CLI. Nothing else follows from the deploy alone: there is no mainnet build of the web app, no mainnet keeper service, no team camp and no keeper buy on mainnet. Those are listed under "Not prepared yet" below.
+
 ## Honest limits
 
 - **New and not audited.** The contracts have unit and integration tests and a reproducible build, and no external audit. Use small amounts only. On chain, the factory caps every camp's keeper at 100 USDC per week (`max_weekly_limit`); deposit caps per camp (SPEC 4.3) are enforced by the app, not by the contracts.
 - **The issuers can freeze and claw back.** Etherfuse's USTRY issuer has `auth_revocable` and `auth_clawback_enabled` set: Etherfuse can freeze USTRY in any account, a camp included, and take it back. Circle's USDC issuer has `auth_revocable` set (it can freeze) and no clawback. Read from Horizon, below.
 - **The entry wallet is not post-quantum.** Money on its way into or out of a camp passes through the owner's entry wallet, an ordinary Ed25519 Stellar account.
 - **The pool and the feed belong to others.** Aquarius can pause or upgrade its pool (`kill_swap`, `commit_upgrade`); the keeper checks the pool's wasm hash before each buy. RedStone can upgrade its feed; no Bondfire contract reads it (NAV is used off-chain only).
+- **Keeping the contracts alive costs XLM, and nobody is assigned to pay it yet.** See [Upkeep](#upkeep).
 - **No global off switch on chain.** The vault, factory and verifiers have no admin and no upgrade function. Pausing is per camp (revoke the keeper) or by stopping the keeper service; see "Pause and exit".
 
 ## Verified mainnet addresses
@@ -71,7 +74,7 @@ From the dry run of 20 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`),
 | First keeper buy (paid by the keeper's fee payer)                           |      3.6967 | estimate    | testnet transaction `5256b49b…`, rent x 3.120                                                                               |
 | **Team camp and first buy**                                                 |    **6.93** | estimate    |                                                                                                                             |
 
-Accounts also hold XLM that is not spent: the deployer keeps 1 XLM; the team camp's entry wallet keeps 2 XLM of reserve (account plus the USDC and USTRY trustlines) and the 3 XLM fee float of the app; the keeper's fee account keeps its own 1 XLM minimum. The USDC the team camp saves is separate and is not XLM. With about 250 XLM the owner covers the deployment, the team camp and several keeper buys, with room for fee changes.
+Accounts also hold XLM that is not spent: the deployer keeps 1 XLM; the team camp's entry wallet keeps 2 XLM of reserve (account plus the USDC and USTRY trustlines) and the 3 XLM fee float of the app; the keeper's fee account keeps its own 1 XLM minimum. The USDC the team camp saves is separate and is not XLM. Fund each account for its own part only (step 2 below): the deployer gets the day's `needed` figure plus about 5 XLM; the team camp's entry wallet and the keeper's fee account are funded separately, when they exist.
 
 **Method.** Nothing was signed or submitted.
 
@@ -81,7 +84,19 @@ Accounts also hold XLM that is not spent: the deployer keeps 1 XLM; the team cam
 - **Rent bound factor**, measured at run time: `max(1, persistent ratio, temporary ratio) x price ratio`, each ratio mainnet over testnet. The minimum lifetimes of a new entry are read from each network's settings: persistent 2,073,600 ledgers on mainnet and 120,960 on testnet (ratio 17.1), temporary 17,280 and 720 (ratio 24; signature nonces are temporary entries). The rent price ratio is measured on one ledger entry that is identical on both networks: the Aquarius pool code `ba2e2579…`, uploaded with the same hash on mainnet and testnet. On each network an `ExtendFootprintTTL` of that entry is simulated to two lifetimes the same number of ledgers apart; the difference of the two fees is pure rent for the same bytes over the same ledgers. On 20 Dec, for 231,152 extra ledgers: 98,856,374 stroops on mainnet, 760,403,237 on testnet, a price ratio of 0.1300 (it follows each network's state size; temporary entries use the same price with a divisor that is equal on both networks). A new entry pays rent for at most that many times the ledgers it paid on testnet, at that price ratio, so this factor (24 x 0.1300 = 3.120 that day) bounds the mainnet rent from above; for entries a contract keeps alive longer than the network minimum it overstates. All other resource prices are the same on both networks (`stellar network settings` on 20 Dec: only the ledger-cost state-size target, the archival lifetimes and the frozen keys differ). As a cross-check on 20 Dec, the same new wasm (the vault and the LMS verifier, each with a random custom section so the code is new on both networks) simulated as an upload gives a mainnet/testnet fee ratio of 2.228; divided by the persistent lifetime ratio of 17.14 that is 0.1300 again (uploads are almost all rent, and the rest is priced the same on both networks, so this ratio can only be at or below the price ratio).
 - The mainnet Soroban inclusion fee was 200 stroops at the 90th percentile; the deploy script offers that (at most 10,000 stroops). The table counts 100.
 
-Rerun the dry run on the day: rent prices follow the state size of each network, and the script prints the estimate again before it sends anything.
+Rerun the dry run on the day: rent prices follow the state size of each network, and the script prints the estimate again before it sends anything. The five instantiation lines are simulated on testnet; they should read about 0.03 XLM (shared contracts) and 0.21 XLM (factory), as on 20 and 21 Dec. A much higher figure means testnet entries had expired and the simulation priced their restore: run `npm run extend:testnet` and the dry run again (or accept the script's fixed 0.5 XLM fallback). With `--confirm`, each upload is also refused before signing when its fee is more than 25% above its line of the estimate (`feeRefusal` in `scripts/deploy-mainnet.ts`). An instantiation's line is a scaled testnet simulation, so it is refused only when its fee is both more than 25% above its line and above the 0.5 XLM fallback bound; the about 5 XLM over `needed` covers the five at that bound.
+
+## Upkeep
+
+Soroban archives an entry whose time to live runs out. The vault and the factory extend their own code and instance (to 30 days, when below 29) each time they are called. The two verifiers, the swap guard and the spending-limit policy never extend their code or instance, so on mainnet they would end about 120 days after the deploy (the minimum lifetime of a new entry, 2,073,600 ledgers).
+
+| Item                                                                              | Figure                                                                                                                                                                                                             | Who pays                                              |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Keeping the six code entries alive                                                | on the order of 117 XLM per 120 days (the upload lines above, which are almost all rent for that period; an upper bound)                                                                                           | **not decided**; not part of the deployment budget    |
+| Extending them: `npx tsx scripts/extend-ttl.ts --network mainnet`                 | prints each entry's end and the fee of each extension; sends only with `--confirm`, paid by the deployer key                                                                                                       | whoever runs it                                       |
+| If nobody extends: the first transaction that needs an archived entry restores it | the same rent again, paid by that transaction's fee payer (estimate from the upload lines: about 44 XLM for the first keeper buy, about 13 XLM for the first owner action, up to about 66 XLM for an owner's exit) | the keeper's fee account, or the owner's entry wallet |
+
+The owner's entry wallet keeps a 3 XLM fee float, so an owner action that has to restore code is refused before signing (`Add XLM to your entry wallet. Nothing was signed.`) until the owner adds XLM. Nothing is lost. The per-action figures are arithmetic from the upload lines, not simulated restores. On testnet the same script runs daily in the `testnet` workflow (`npm run extend:testnet`); its first run, on 21 Dec 2026, extended 13 entries for 302.45 testnet XLM, to about 17 Feb 2027. Two paths of the script have not been run yet: restoring an archived entry (none was archived) and the mainnet mode (it needs `config/mainnet.json`, which the deploy writes); only their argument parsing and the choice of step are unit-tested.
 
 ## Runbook
 
@@ -108,7 +123,7 @@ mkdir -p ~/.config/bondfire
 
 Alternatively set `BONDFIRE_MAINNET_DEPLOYER_SECRET` in the environment of the one command that deploys. Do not put the key in a file inside the checkout: the script refuses one, and nothing in `.gitignore` would keep it out of a commit. The script never reads `BONDFIRE_DEPLOYER_SECRET` (the testnet key) for mainnet, refuses the testnet deployer's key, refuses a secret file inside the repository or readable by other users, and never creates a mainnet key itself.
 
-Send about 250 XLM to the printed G address from an exchange or wallet. The account is created by that first payment.
+Send the `needed` figure of the day's dry run (step 4; 118.44 XLM on 21 Dec) plus about 5 XLM to the printed G address from an exchange or wallet, and keep the rest elsewhere: whatever is left stays on an account whose key sits in a file. The account is created by that first payment.
 
 ### 3. Make the mainnet agent key
 
@@ -119,7 +134,7 @@ The agent's secret seed belongs only to the mainnet keeper service (SPEC decisio
 npx tsx -e 'import { readFileSync } from "node:fs"; import { mlDsaFromSeed } from "./packages/core/src/keys.ts"; const seed = Buffer.from(readFileSync(process.argv[1], "utf8").trim(), "hex"); process.stdout.write(Buffer.from(mlDsaFromSeed(seed).publicKey).toString("hex") + "\n");' ~/.config/bondfire/mainnet-agent.secret > ~/.config/bondfire/mainnet-agent.pub
 ```
 
-`mainnet-agent.pub` is public (1,952 bytes as hex); it is kept outside the repository only so the checkout stays clean. The seed becomes the keeper service's `AGENT_SECRET`. The agent key can also be added to `config/mainnet.json` later; no keeper's pass can be granted before it is there.
+`mainnet-agent.pub` is public (1,952 bytes as hex); it is kept outside the repository only so the checkout stays clean. The seed becomes the keeper service's `AGENT_SECRET`. Always pass `--agent-public-key` in steps 4 and 5: once `config/mainnet.json` is complete the script refuses any further run, so it cannot add the key later, and no keeper's pass can be granted before it is there.
 
 ### 4. Dry run
 
@@ -147,6 +162,8 @@ The deployer is the account of the key; `--deployer` is not needed, and the scri
 
 `config/mainnet.json` is written after every transaction with `"status": "partial"`. If anything fails half way, run the same command again: uploads already on chain are skipped, and every contract is deployed with a fixed salt, so its address is known in advance and an existing one is checked on chain (its wasm hash) and reused instead of paid for twice. A record with `"status": "complete"` makes the script refuse to deploy again.
 
+If `config/mainnet.json` is unreadable (for example cut short), delete it and run the same command with the same key: everything already on chain is found by its address and checked, and nothing is paid twice. Never change `config/mainnet-inputs.json` between runs: the factory's address depends only on the deployer and a fixed salt, so a factory made from other inputs fails the read-back and cannot be replaced with the same key; that needs a new deployer key and a full new deployment (about 117 XLM again). Commit `config/mainnet.json` right after the deploy.
+
 ### 6. After the deploy
 
 ```sh
@@ -167,5 +184,5 @@ npx tsx scripts/mainnet-check.ts              # the inputs still match
 
 - **Stop one camp's keeper:** the owner revokes the keeper's pass, `revoke_keeper` on the camp, signed 2-of-2 by the owner's post-quantum keys (the app's `Send keeper home`; there is no mainnet build of the app yet, see above). Both keeper rules are removed; the keeper can no longer buy for that camp.
 - **Stop every keeper buy at once:** suspend the mainnet keeper service, or remove its `AGENT_SECRET`. The agent key can then sign nothing. Even while it runs, the keeper can only swap the camp's USDC for USTRY in the pinned pool within the weekly limit and price ceiling; it cannot withdraw.
-- **Owner exit, without the app or any Bondfire server:** `npm run exit -- --network mainnet --words-file ./camp-words.txt` moves every balance from the camp to the owner's entry wallet, then `--to G... --memo ...` sends on to an exchange; see [EXIT.md](EXIT.md). It reads `config/mainnet.json`, which the deploy writes.
+- **Owner exit, without the app or any Bondfire server:** `npm run exit -- --network mainnet --words-file <recovery file> --to G... --memo ...` moves every balance from the camp to the owner's entry wallet, sells the bonds and sends on to an exchange; see [EXIT.md](EXIT.md). It reads `config/mainnet.json`, which the deploy writes. If the shared code has been archived (see Upkeep), the exit's transactions pay its restore first.
 - **The deployer** holds no power over deployed contracts: the factory and the shared contracts have no admin. What XLM is left on the deployer account stays the owner's.

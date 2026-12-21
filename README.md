@@ -25,20 +25,20 @@ npm run proof             # read-only: checks each claim below against testnet
 **Live app** (testnet, play money, no wallet): <https://bondfire-practice.onrender.com>
 
 1. **Practice camp**: save the key file, open that same file (this proves it works), set any 6-digit PIN.
-2. **Get test fuel** (friendbot plays the exchange). When "Lighting the fire…" finishes, **Hold to sign** the keeper's pass.
+2. **Get test wood** (friendbot plays the exchange). When "Lighting the fire…" finishes, **Hold to sign** the keeper's pass.
 3. **Run the keeper now**. If it says "No buy", the USDC is still arriving: press it again.
 4. **Rogue keeper**: five out-of-bounds requests, each refused with its error code.
-5. Close the pass, **Take out**, any number as the memo, **Hold to sign**. The receipt lists what left and where it went.
+5. Close the pass, **Take out**, any number as the memo, **Hold to sign**. Take out moves everything out of the camp; the receipt lists what left and where it went.
 
 `npm run demo` runs this flow from a clone with throwaway keys in about a minute; testnet is shared, so if a transaction fails, run it again.
 
 ## Why
 
-The owner key must stay safe for as long as the savings are held. So a camp needs signatures from two unrelated families, ML-DSA-65 (lattices) and LMS (SHA-256 only), and a break of one does not open it. The key that buys every week must stay online, so it is the likeliest to leak and gets the least power: one swap shape, a weekly limit and a price ceiling, enforced on chain. Whether a model or a rule decides then changes nothing about what can go wrong.
+The owner key must stay safe for as long as the savings are held. So a camp needs signatures from two unrelated families, ML-DSA-65 (lattices) and LMS (SHA-256 only), and a break of the lattice scheme alone, or of LMS alone, does not open it; both rest on SHA-256, which makes the digest they sign. The key that buys every week must stay online, so it is the likeliest to leak and gets the least power: one swap shape, a weekly limit and a price ceiling, enforced on chain. Whether a model or a rule decides then changes nothing about what can go wrong.
 
 ## Who it is for
 
-Savers who want tokenized US Treasuries (USTRY on Stellar) bought weekly and held for years, without giving a server the power to take the money. Etherfuse's Stablebonds "are only available for certain non-U.S. persons in select jurisdictions" ([SDF](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar)), so Bondfire is for savers outside the United States. On 20 Dec 2026 Horizon listed 1,197 accounts with a USTRY trustline and 81 contracts, holding about 11.2 million USTRY. Nobody uses Bondfire yet.
+Savers who want tokenized US Treasuries (USTRY on Stellar) bought weekly and held for years, without giving a server the power to take the money. Buying a fixed amount each week needs a key that is always online; Bondfire gives that key the power to buy and nothing else. Etherfuse's Stablebonds "are only available for certain non-U.S. persons in select jurisdictions" ([SDF](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar)), so Bondfire is for savers outside the United States. On 20 Dec 2026 Horizon listed 1,197 accounts with a USTRY trustline and 81 contracts, holding about 11.2 million USTRY (`accounts.authorized`, `num_contracts`, and `balances.authorized` + `contracts_amount` + `liquidity_pools_amount` below). Nobody uses Bondfire yet.
 
 ```sh
 curl -s 'https://horizon.stellar.org/assets?asset_code=USTRY&asset_issuer=GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC'
@@ -49,7 +49,7 @@ curl -s 'https://horizon.stellar.org/assets?asset_code=USTRY&asset_issuer=GCRYUG
 We found no other Stellar project doing these:
 
 1. **LMS (RFC 8554) checked by a Soroban contract** ([`verifier-lms`](contracts/core/verifier-lms)); the camp keeps the one-time-leaf mark on chain ([`vault`](contracts/core/vault)). [Nebula](https://github.com/skyyycodes/nebulav2) checks XMSS inside a zero-knowledge proof instead.
-2. **An owner rule that needs two post-quantum families** (claim 2). The ML-DSA accounts we found use one post-quantum scheme, alone or beside a classical key (passkey or Ed25519): [brunomlr/mldsa-smart-account-demo](https://github.com/brunomlr/mldsa-smart-account-demo), [OpenZeppelin issue #1014](https://github.com/OpenZeppelin/stellar-contracts/issues/1014). [SCF #40](https://communityfund.stellar.org/submissions/receJ5whfzBRWXFdW) awarded a Falcon verifier.
+2. **An owner rule that needs two post-quantum families** (claim 2). The ML-DSA accounts we found use one post-quantum scheme, alone or beside a classical key (passkey or Ed25519): [brunomlr/mldsa-smart-account-demo](https://github.com/brunomlr/mldsa-smart-account-demo), [OpenZeppelin issue #1014](https://github.com/OpenZeppelin/stellar-contracts/issues/1014). [SCF #40](https://communityfund.stellar.org/submissions/receJ5whfzBRWXFdW) funded a Falcon signature verifier for Soroban (Post-Quantum Secure Wallets for Stellar, $150K, awarded).
 3. **A keeper with a post-quantum key allowed one call shape** (claims 3, 4; [`swap-guard`](contracts/core/swap-guard)). [Agent Card](https://github.com/402md/agentcard) limits an Ed25519 agent key with the same spending-limit policy.
 
 Built on: the Protocol 30 ML-DSA host function ([CAP-87](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0087.md)), OpenZeppelin `stellar-accounts` 0.8 with its spending-limit example (unmodified), Stellar CLI 30.0.1 (the keeper is a `stellar bondfire` plugin), the Stellar Registry (`npm run check:registry`), Stellar Quickstart in CI. OpenZeppelin Channels and Stellar Wallets Kit are wired in, not yet used.
@@ -63,36 +63,37 @@ Built on: the Protocol 30 ML-DSA host function ([CAP-87](https://github.com/stel
 | 3   | The keeper's rules cover only the pool and USDC, under the swap guard and a weekly limit | `npm run proof` §3; guard [`CCQP6PAZ…`](https://stellar.expert/explorer/testnet/contract/CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5), limit [`CBRXJ5WK…`](https://stellar.expert/explorer/testnet/contract/CBRXJ5WKFFVGQRRXYVGEZ7YLBI2ZO5UKUWKG3GMBYKCBBIZSBC2TTYYT)                 |
 | 4   | The keeper cannot withdraw                                                               | `npm run proof` §4; **Rogue keeper** and `npm run demo` (five signed requests, all refused); Rust tests `agent_cannot_use_rule_0`, `agent_cannot_transfer_ustry`                                                                                                                                   |
 | 5   | A keeper buy signed by the keeper's ML-DSA-65 key alone, fee paid by another account     | `npm run proof` §5; [`5256b49b…`](https://stellar.expert/explorer/testnet/tx/5256b49b4c0d9422486e0e9539a53a2818e28843fb67469f7dc4180704733201)                                                                                                                                                     |
-| 6   | The owner takes money out with the two post-quantum signatures                           | `npm run proof` §5; [`7c881c0e…`](https://stellar.expert/explorer/testnet/tx/7c881c0e1256f2ecce81043644045a4696999218b35b26e3a5266a37bf7092e2), fee 0.048 XLM ([all fees](docs/COSTS.md))                                                                                                          |
+| 6   | The owner takes money out with the two post-quantum signatures                           | `npm run proof` §5; [`7c881c0e…`](https://stellar.expert/explorer/testnet/tx/7c881c0e1256f2ecce81043644045a4696999218b35b26e3a5266a37bf7092e2), fee 0.048 XLM; a camp's first keeper buy about 1.3 XLM, a later one 0.28 XLM, paid by the keeper's fee account ([all fees](docs/COSTS.md))         |
 
 §4 simulates seven attempts with a placeholder keeper signature. Six are refused with `#3002` before any signature check; the seventh (USDC under the pay rule) reaches the check and fails on the placeholder (`#5101`). With a real keeper signature it is refused by the spending limit or the swap guard: see **Rogue keeper** and `npm run demo`. Claim 4 does not cover overpaying (below).
 
 ## Real, testnet stand-in, unfinished
 
-| Part                | State                                                                                                                                                                                                                   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Contracts           | Real, on **testnet only**. **Not audited.**                                                                                                                                                                             |
-| Assets              | Circle testnet USDC is real; **pUSTRY is a stand-in** for USTRY, in a pool this project seeded. USTRY's **issuer can freeze or claw back** (Circle can freeze USDC).                                                    |
-| Post-quantum scope  | The camp's authorization only. The **entry wallet**, which money passes through on its way in and out, **is a normal Ed25519 account**; so are fee payers, issuers and consensus.                                       |
-| Keeper              | The model decider is implemented and unit-tested (rogue-model suite). The hosted keeper runs the **fixed rule** (`/healthz`: `"model": false`); no model decision is on chain yet.                                      |
-| A stolen keeper key | Cannot move tokens out, but can make the camp buy at its ceiling and sell back: about 4.8 USDC a week per camp at the factory's maximums (100 USDC, +5%; 2.9 at the app's +3%), more if the market falls after signing. |
-| Owner key lifetime  | 1,024 signatures, no rotation; monthly pass renewals use about 12 a year. The last 32 are kept for take-out and revoke; after the last, the camp accepts no owner signature.                                            |
-| Not yet done        | Gift page: no wallet connection or gift tested. `npm run exit`: no recorded end-to-end run. OpenZeppelin Channels: not used on chain. Decision records: signed, not published.                                          |
+| Part                | State                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contracts           | Real, on **testnet only**. **Not audited.**                                                                                                                                                                                                                                                                                                           |
+| Assets              | Circle testnet USDC is real; **pUSTRY is a stand-in** for USTRY, in a pool this project seeded. USTRY's **issuer can freeze or claw back** (Circle can freeze USDC).                                                                                                                                                                                  |
+| Post-quantum scope  | The camp's authorization only. The **entry wallet**, which money passes through on its way in and out, **is a normal Ed25519 account**; so are fee payers, issuers and consensus. The bonds are not protected either: the USTRY issuer's keys are Ed25519 (3 of 5 sign) and it has clawback, so whoever breaks them could claw bonds out of any camp. |
+| Keeper              | The model decider is implemented and unit-tested (rogue-model suite). The hosted keeper runs the **fixed rule** (`/healthz`: `"model": false`); no model decision is on chain yet. A new pass buys only from a week after the camp's last buy.                                                                                                        |
+| A stolen keeper key | Cannot move tokens out, but can make the camp buy at its ceiling and sell back: about 4.8 USDC a week per camp at the factory's maximums (100 USDC, +5%; 2.9 at the app's +3%), more if the market falls after signing.                                                                                                                               |
+| Owner key lifetime  | 1,024 signatures, no rotation; monthly pass renewals use about 12 a year, and each restore on a new device or `npm run exit` run skips 4 to 15. The last 32 are kept for take-out and revoke. The key file open on two devices at once can sign one leaf twice (ML-DSA-65 is still required): use one at a time.                                      |
+| Upkeep              | The shared contracts' code must be kept alive: on testnet `npm run extend:testnet` runs daily; on mainnet it would cost about 117 XLM per 120 days, and nobody is assigned to pay it yet ([MAINNET.md](docs/MAINNET.md#upkeep)).                                                                                                                      |
+| Not yet done        | Gift page: no wallet connection or gift tested. OpenZeppelin Channels: not used on chain. Decision records: signed, not published. `npm run exit` has one recorded testnet run ([EXIT.md](docs/EXIT.md#tested)).                                                                                                                                      |
 
 The [threat model](docs/THREAT_MODEL.md) gives each limit with its test.
 
 ## Where to look
 
-| Question        | Where                                                                                                                                                                      |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Working product | The live app, `npm run proof`, `npm run demo`, the daily [`testnet` runs](https://github.com/furkan3152/bondfire/actions/workflows/testnet.yml)                            |
-| Innovation      | [What it adds](#what-it-adds-and-what-it-builds-on); [`vault`](contracts/core/vault), [`verifier-lms`](contracts/core/verifier-lms)                                        |
-| Market fit      | [Who it is for](#who-it-is-for); [fees](docs/COSTS.md); getting out with no Bondfire server, [EXIT.md](docs/EXIT.md); [mainnet runbook](docs/MAINNET.md)                   |
-| Code quality    | [AGENTS.md](AGENTS.md) (commands, results, layout); [threat model](docs/THREAT_MODEL.md); [design notes](docs/DESIGN.md); [`contracts/`](contracts), [`scripts/`](scripts) |
+| Question        | Where                                                                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Working product | The live app, `npm run proof`, `npm run demo`, the scheduled [`testnet` runs](https://github.com/furkan3152/bondfire/actions/workflows/testnet.yml?query=event%3Aschedule), one a day (testnet is shared, so a run can fail and is run again) |
+| Innovation      | [What it adds](#what-it-adds-and-what-it-builds-on); [`vault`](contracts/core/vault), [`verifier-lms`](contracts/core/verifier-lms)                                                                                                           |
+| Market fit      | [Who it is for](#who-it-is-for); [fees](docs/COSTS.md); getting out with no Bondfire server, [EXIT.md](docs/EXIT.md); [mainnet runbook](docs/MAINNET.md)                                                                                      |
+| Code quality    | [AGENTS.md](AGENTS.md) (commands, results, layout); [threat model](docs/THREAT_MODEL.md); [design notes](docs/DESIGN.md); [`contracts/`](contracts), [`scripts/`](scripts)                                                                    |
 
 ## After the hackathon
 
-An external audit before more than small amounts (none is booked); the mainnet plan caps every keeper at 100 USDC a week ([runbook](docs/MAINNET.md)). Who runs the mainnet keeper is not decided yet; a pass ends by itself within 31 days, and taking money out needs no Bondfire service.
+An external audit before more than small amounts (none is booked); the mainnet plan caps every keeper at 100 USDC a week ([runbook](docs/MAINNET.md)). Who runs the mainnet keeper is not decided yet: on testnet the project pays the keeper's network fees, and who pays them on mainnet is open. A pass ends by itself within 31 days, and taking money out needs no Bondfire service.
 
 ## Built during the window
 

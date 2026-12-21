@@ -15,6 +15,10 @@ coverage/
 *.pem
 *.key
 *.secret
+# Camp words and recovery files (docs/EXIT.md)
+camp-words.txt
+*words*.txt
+bondfire-camp-*.json
 
 # Stellar CLI local state
 .stellar/
