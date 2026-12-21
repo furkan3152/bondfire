@@ -9,6 +9,8 @@ export class KeyWorker {
   });
   private readonly pending = new Map<number, Pending>();
   private next = 1;
+  /** The worker's script failed to load; no call can be answered. */
+  private failed = false;
   /**
    * Watches owner signatures for the sign sheet: each two-key digest
    * signature, and each transaction the entry key signs (its XDR, for the fee).
@@ -27,10 +29,18 @@ export class KeyWorker {
       if (e.data.ok && e.data.res) p.resolve(e.data.res);
       else p.reject(new Error(e.data.error ?? "worker error"));
     };
+    // The worker's script did not load (offline, a redeploy): every waiting call fails now,
+    // and so does every later one, instead of waiting for an answer that never comes.
+    this.worker.onerror = () => {
+      this.failed = true;
+      for (const p of this.pending.values()) p.reject(new KeyWorkerFailed());
+      this.pending.clear();
+    };
   }
 
   private call(req: Request): Promise<Response> {
     const id = this.next++;
+    if (this.failed) return Promise.reject(new KeyWorkerFailed());
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ id, req });
@@ -78,5 +88,13 @@ export class KeyWorker {
     const r = await this.call({ op: "signTx", xdr, passphrase });
     if (r.op !== "signedTx") throw new Error("unexpected worker reply");
     return r.xdr;
+  }
+}
+
+/** The key worker could not run; no key was made or opened. */
+export class KeyWorkerFailed extends Error {
+  constructor() {
+    super("key worker failed to load");
+    this.name = "KeyWorkerFailed";
   }
 }

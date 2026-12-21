@@ -21,9 +21,22 @@ export type KeeperRoute = "run-keeper" | "buy-by-rule";
 export function readOutcomes(route: KeeperRoute, body: unknown): PracticeOutcome[] {
   const outcomes =
     typeof body === "object" && body !== null && "outcomes" in body ? body.outcomes : undefined;
-  if (!Array.isArray(outcomes)) throw new PracticeFailure(route, "unreadable");
+  // Each element is an outcome object with a known result; anything else is an unreadable reply.
+  if (
+    !Array.isArray(outcomes) ||
+    !outcomes.every(
+      (o: unknown) =>
+        typeof o === "object" &&
+        o !== null &&
+        "result" in o &&
+        typeof o.result === "string" &&
+        OUTCOME_RESULTS.has(o.result),
+    )
+  )
+    throw new PracticeFailure(route, "unreadable");
   return outcomes as PracticeOutcome[];
 }
+const OUTCOME_RESULTS = new Set(["skipped", "waited", "bought"]);
 
 /** One request of the rogue keeper (packages/practice rogue.ts). */
 export interface RogueLine {
@@ -292,14 +305,23 @@ export class PracticeFailure extends Error {
   }
 }
 
-/** Reads the `{ error }` code of a refused reply; anything else is no code. */
+/**
+ * Reads the `{ error }` code of a refused reply; anything else is no code.
+ * A camp without a usable pass for the published keeper is named by its
+ * `reason` when the pass exists but is not in force (`not_yet_valid`,
+ * `expired`), so the sentence says why.
+ */
 export function refusalCode(body: unknown): string | null {
-  return typeof body === "object" &&
-    body !== null &&
-    "error" in body &&
-    typeof body.error === "string"
-    ? body.error
-    : null;
+  if (typeof body !== "object" || body === null || !("error" in body)) return null;
+  if (typeof body.error !== "string") return null;
+  if (
+    body.error === "camp_has_no_published_keeper" &&
+    "reason" in body &&
+    (body.reason === "not_yet_valid" || body.reason === "expired")
+  ) {
+    return body.reason;
+  }
+  return body.error;
 }
 
 /**

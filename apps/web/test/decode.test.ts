@@ -7,7 +7,7 @@ import { StrKey, nativeToScVal } from "@stellar/stellar-sdk";
 import { calls, type ContractCall, type TakeOutPlan } from "@bondfire/core";
 import { describe, expect, it } from "vitest";
 
-import { decodeRequest } from "../src/chain/decode.ts";
+import { decodeRequest, samePassAction } from "../src/chain/decode.ts";
 
 const camp = StrKey.encodeContract(Buffer.alloc(32, 1));
 const other = StrKey.encodeContract(Buffer.alloc(32, 2));
@@ -83,5 +83,35 @@ describe("decodeRequest", () => {
       sale: 8n * UNIT,
       exchange: null,
     });
+  });
+});
+
+describe("samePassAction", () => {
+  // A pending request is stored with base64 XDR arguments, as the entry wallet keeps it.
+  const stored = (call: ContractCall) => ({
+    contract: call.contract,
+    method: call.method,
+    args: call.args.map((a) => a.toXdr("base64")),
+  });
+
+  it("finishes a pending pass of the same weekly amount (the call carries base units)", () => {
+    const grant = stored(calls.grantKeeper(camp, key, 10n * UNIT, 2n * UNIT, 5000));
+    expect(samePassAction(grant, camp, { revoke: false, weekly: 10n })).toBe(true);
+    const update = stored(calls.updateKeeper(camp, 25n * UNIT, UNIT, 9));
+    expect(samePassAction(update, camp, { revoke: false, weekly: 25n })).toBe(true);
+  });
+
+  it("refuses another amount, a revoke for a pass and the reverse", () => {
+    const grant = stored(calls.grantKeeper(camp, key, 10n * UNIT, 2n * UNIT, 5000));
+    expect(samePassAction(grant, camp, { revoke: false, weekly: 5n })).toBe(false);
+    expect(samePassAction(grant, camp, { revoke: true })).toBe(false);
+    const revoke = stored(calls.revokeKeeper(camp));
+    expect(samePassAction(revoke, camp, { revoke: true })).toBe(true);
+    expect(samePassAction(revoke, camp, { revoke: false, weekly: 10n })).toBe(false);
+  });
+
+  it("refuses a pending call to another camp", () => {
+    const grant = stored(calls.grantKeeper(other, key, 10n * UNIT, 2n * UNIT, 5000));
+    expect(samePassAction(grant, camp, { revoke: false, weekly: 10n })).toBe(false);
   });
 });

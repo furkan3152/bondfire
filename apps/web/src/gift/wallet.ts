@@ -22,7 +22,15 @@ import { DEPLOYMENT, IS_TESTNET, NETWORK } from "../env.ts";
 
 let ready = false;
 
-export async function sendGift(camp: string, amount: bigint): Promise<string> {
+/** Where a gift is: the wallet is asked to sign, then the signed transaction is sent. */
+export type GiftStep = "signing" | "sending";
+
+export async function sendGift(
+  camp: string,
+  amount: bigint,
+  /** On "sending", `hash` is the signed transaction's hash, known before it is sent. */
+  onStep: (step: GiftStep, hash?: string) => void,
+): Promise<string> {
   const chain = new Chain(NETWORKS[NETWORK]);
   const passphrase = chain.network.passphrase;
   if (!ready) {
@@ -52,10 +60,13 @@ export async function sendGift(camp: string, amount: bigint): Promise<string> {
   // Simulated and assembled with the instruction margin every Bondfire transaction declares
   // (packages/core assembleWithMargin), so a slightly costlier run on chain does not fail.
   const prepared = await chain.prepare(tx);
+  onStep("signing");
   const { signedTxXdr } = await StellarWalletsKit.signTransaction(prepared.toXdr(), {
     networkPassphrase: passphrase,
     address,
   });
   const signed = TransactionBuilder.fromXdr(signedTxXdr, passphrase);
+  const hash = Array.from(signed.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+  onStep("sending", hash);
   return (await chain.send(signed as Parameters<Chain["send"]>[0])).hash;
 }

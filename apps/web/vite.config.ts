@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 // One build per network (SPEC 3.7): VITE_NETWORK=testnet|mainnet. The
@@ -6,8 +6,34 @@ import react from "@vitejs/plugin-react";
 const network = process.env["VITE_NETWORK"] ?? "testnet";
 if (network !== "testnet" && network !== "mainnet") throw new Error(`VITE_NETWORK=${network}`);
 
+/**
+ * Link previews need absolute addresses: the hosted testnet site's. A
+ * mainnet build has no published address yet, so it gets no image tags.
+ */
+const SITE = network === "testnet" ? "https://bondfire-practice.onrender.com" : null;
+const previewTags = (): Plugin => ({
+  name: "preview-tags",
+  transformIndexHtml: (_html, ctx) => {
+    if (SITE === null) return [];
+    const meta = (attrs: Record<string, string>) => ({
+      tag: "meta",
+      attrs,
+      injectTo: "head" as const,
+    });
+    return [
+      meta({
+        property: "og:url",
+        content: `${SITE}${ctx.path === "/gift.html" ? "/gift.html" : "/"}`,
+      }),
+      meta({ property: "og:image", content: `${SITE}/og.png` }),
+      meta({ property: "og:image:alt", content: "A practice camp in the live testnet app" }),
+      meta({ name: "twitter:card", content: "summary_large_image" }),
+    ];
+  },
+});
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), previewTags()],
   define: { __NETWORK__: JSON.stringify(network) },
   build: {
     outDir: "dist",

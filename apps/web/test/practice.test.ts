@@ -59,6 +59,13 @@ describe("keeper replies", () => {
     expect(() => readOutcomes("buy-by-rule", { bought: true })).toThrow(PracticeFailure);
     expect(() => readOutcomes("buy-by-rule", { outcomes: {} })).toThrow(PracticeFailure);
     expect(() => readOutcomes("run-keeper", null)).toThrow(PracticeFailure);
+    // An element that is not an outcome makes the reply unreadable, not a crash later.
+    expect(() => readOutcomes("run-keeper", { outcomes: [null] })).toThrow(PracticeFailure);
+    expect(() => readOutcomes("run-keeper", { outcomes: [{ result: "maybe" }] })).toThrow(
+      PracticeFailure,
+    );
+    // An empty list is a readable reply (the sheet says the keeper did nothing).
+    expect(readOutcomes("run-keeper", { outcomes: [] })).toEqual([]);
   });
 
   it("reads the rogue keeper's results and refuses any other reply", () => {

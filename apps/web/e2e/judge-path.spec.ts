@@ -68,7 +68,7 @@ test("judge path on testnet", async ({ page }) => {
   const wood = page.getByRole("dialog", { name: "Add wood" });
   await expect(wood).toBeVisible();
   await axe(page, "add wood");
-  await wood.getByRole("button", { name: /Get test fuel/ }).click();
+  await wood.getByRole("button", { name: /Get test wood/ }).click();
   await wood.getByRole("button", { name: "Close" }).click();
 
   // 3. The keeper's pass, then conversion and sweep with no tap.
@@ -116,7 +116,7 @@ test("judge path on testnet", async ({ page }) => {
   expect(camp).toBeTruthy();
   const gift = await page.context().newPage();
   await gift.goto(practice ? `/c/${camp ?? ""}` : `/gift.html?c=${camp ?? ""}`);
-  await expect(gift.getByRole("heading", { name: "Add a log to this fire" })).toBeVisible();
+  await expect(gift.getByRole("heading", { name: "Add wood to this fire" })).toBeVisible();
   await expect(gift.getByText("Gifts can't be undone.")).toBeVisible();
   await expect(gift.getByText(/Not tested by us/).first()).toBeVisible();
   await axe(gift, "gift page");

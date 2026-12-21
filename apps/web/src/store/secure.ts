@@ -61,6 +61,8 @@ export interface StoredCamp {
    */
   lmsCounter: number | null;
   camp: string | null;
+  /** The camp's entry wallet address (public), so a restore can say which camp it replaces. */
+  entry?: string;
   createdAt: number;
   /** The owner entry signed but not yet seen to land, and the expired-unlanded count. */
   pending?: PendingState;
@@ -101,18 +103,72 @@ async function pinHash(pin: string, salt: Uint8Array): Promise<Uint8Array> {
 
 export const isPin = (pin: string) => /^\d{6}$/.test(pin);
 
+/** The PIN field's value: the first six digits of whatever was typed or pasted ("246-810" -> "246810"). */
+export const pinDigits = (input: string) => input.replace(/\D/g, "").slice(0, 6);
+
+/** This browser already holds a different camp; it was not replaced. */
+export class CampExistsError extends Error {
+  constructor(readonly entry: string | null) {
+    super("This browser already holds another camp.");
+  }
+}
+
+/**
+ * The record kept when a seed is stored again: everything of the same
+ * camp, nothing of another one (its leaf counter, address, pending entry
+ * or exit hold would be wrong for the new seed).
+ */
+export function nextRecord(
+  previous: StoredCamp | undefined,
+  same: boolean,
+  fresh: Omit<StoredCamp, "lmsCounter" | "camp" | "createdAt">,
+  restored: boolean,
+  now: number,
+): StoredCamp {
+  if (previous === undefined || !same) {
+    return { ...fresh, lmsCounter: restored ? null : 0, camp: null, createdAt: now };
+  }
+  return {
+    ...previous,
+    ...fresh,
+    lmsCounter: restored ? null : previous.lmsCounter,
+  };
+}
+
+/** Whether the stored record holds `seed` (the seed is opened with the device key, no PIN). */
+export async function storedSeedIs(network: string, seed: Uint8Array): Promise<boolean | null> {
+  const stored = await loadCamp(network);
+  if (!stored) return null;
+  try {
+    const plain = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: new Uint8Array(stored.iv) },
+        await wrapKey(),
+        stored.sealed,
+      ),
+    );
+    return plain.length === seed.length && plain.every((b, i) => b === seed[i]);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Stores the seed under the PIN. `restored` marks a camp opened from its
  * recovery file on this device: its leaf counter is unknown, so the first
- * owner signature uses the restore gap.
+ * owner signature uses the restore gap. A record of another seed is never
+ * replaced unless `replace` says the owner agreed; then nothing of it is kept.
  */
 export async function saveCamp(
   network: string,
   seed: Uint8Array,
   pin: string,
-  restored = false,
+  opts: { restored?: boolean; replace?: boolean; entry?: string } = {},
 ): Promise<void> {
   if (!isPin(pin)) throw new Error("PIN must be 6 digits");
+  const previous = await get<StoredCamp>(key(network));
+  const same = previous === undefined ? true : (await storedSeedIs(network, seed)) === true;
+  if (!same && opts.replace !== true) throw new CampExistsError(previous?.entry ?? null);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
@@ -120,17 +176,23 @@ export async function saveCamp(
     new Uint8Array(seed),
   );
   const pinSalt = crypto.getRandomValues(new Uint8Array(16));
-  const previous = await get<StoredCamp>(key(network));
-  await put(key(network), {
-    network,
-    iv,
-    sealed,
-    pinSalt,
-    pinHash: await pinHash(pin, pinSalt),
-    lmsCounter: restored ? null : (previous?.lmsCounter ?? 0),
-    camp: previous?.camp ?? null,
-    createdAt: previous?.createdAt ?? Date.now(),
-  } satisfies StoredCamp);
+  await put(
+    key(network),
+    nextRecord(
+      previous,
+      same,
+      {
+        network,
+        iv,
+        sealed,
+        pinSalt,
+        pinHash: await pinHash(pin, pinSalt),
+        ...(opts.entry === undefined ? {} : { entry: opts.entry }),
+      },
+      opts.restored === true,
+      Date.now(),
+    ),
+  );
   try {
     await navigator.storage.persist();
   } catch {

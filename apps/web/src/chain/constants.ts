@@ -2,7 +2,16 @@
  * Amounts, timing and view types without the Stellar SDK (loaded before it).
  * The entry-wallet rules live in `@bondfire/core/entry`, which has no SDK import.
  */
-import { fundingMinimum } from "@bondfire/core/entry";
+import {
+  BASE_RESERVE,
+  CAMP_CAP,
+  FEE_FLOAT,
+  TESTNET_CONVERT_MAX,
+  LEDGERS_PER_DAY,
+  entryTrustlineCount,
+  fundingMinimum,
+  type PassState,
+} from "@bondfire/core/entry";
 
 import { NETWORK } from "../env.ts";
 
@@ -14,16 +23,53 @@ export { UNIT, toDecimal, toUnits } from "@bondfire/core/entry";
  */
 export const FUNDING_MIN = fundingMinimum(NETWORK);
 
+/**
+ * What stays in the entry wallet out of N: Stellar's minimum balance (two
+ * base reserves and one per trustline) plus the fee float. The rest of N
+ * pays the camp deploy and the first pass.
+ */
+export const ENTRY_KEEPS = (2n + BigInt(entryTrustlineCount(NETWORK))) * BASE_RESERVE + FEE_FLOAT;
+
+/** The most USDC the app carries into a camp (packages/core `CAMP_CAP`). */
+export const CAMP_LIMIT = CAMP_CAP[NETWORK];
+
+/**
+ * What the app really carries into a camp from the XLM sent. Mainnet: up to
+ * the camp limit, after each deposit. Testnet: one conversion of at most
+ * `TESTNET_CONVERT_MAX`, never again once the camp holds anything.
+ */
+export const CARRY_MAX =
+  NETWORK === "testnet" && TESTNET_CONVERT_MAX < CAMP_LIMIT ? TESTNET_CONVERT_MAX : CAMP_LIMIT;
+
+/** The keeper's spending window and the swap guard's wait after a buy: 7 days (vault `PERIOD`). */
+export const KEEPER_PERIOD = 7 * LEDGERS_PER_DAY;
+
 export interface KeeperPass {
   weeklyLimit: bigint;
   maxPrice: bigint;
   validUntil: number;
   agentKeyHash: string;
+  /** The swap guard refuses a keeper buy before this ledger; null when it has no rule. */
+  notBefore: number | null;
+  state: PassState;
 }
 
 export interface CampView {
   ledger: number;
-  entry: { exists: boolean; xlm: bigint; usdc: bigint | null; ustry: bigint | null };
+  /** The network's time (Unix ms) when `ledger` was read; ledgers turn into dates from it. */
+  ledgerAt: number;
+  /**
+   * The entry wallet. `read` is false when Horizon could not be read: the
+   * amounts are then unknown (shown as such), never zero, and nothing
+   * automatic runs.
+   */
+  entry: {
+    exists: boolean;
+    read: boolean;
+    xlm: bigint;
+    usdc: bigint | null;
+    ustry: bigint | null;
+  };
   camp: string;
   campExists: boolean;
   fuel: bigint;
@@ -34,6 +80,8 @@ export interface CampView {
   reopensAt: number | null;
   nextLeaf: number;
   buys: number;
+  /** The ledger of the keeper's last buy (0 when none). */
+  lastBuyLedger: number;
   nav: { nav7: bigint; timestamp: number } | null;
   /** Spot price of the pool, USDC per USTRY with 7 decimals. */
   poolPrice: bigint | null;

@@ -1,5 +1,6 @@
 {
   "name": "@bondfire/web",
+  "description": "Bondfire owner app and gift page",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",

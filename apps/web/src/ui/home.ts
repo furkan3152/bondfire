@@ -1,0 +1,131 @@
+/**
+ * The home screen's rules without React or the Stellar SDK: the camp value,
+ * the line under the bonds, the wait between automatic steps, and the
+ * recovery file's checks. Loaded with the first paint.
+ */
+import { ledgerDate } from "@bondfire/core/entry";
+
+import type { CampView } from "../chain/constants.ts";
+import { DEPLOYMENT, NETWORK } from "../env.ts";
+import { dayDate } from "./common.tsx";
+import type { T } from "./strings.ts";
+
+/**
+ * The recovery file (SPEC 3.8): the words, the network and the factory, and
+ * the camp's entry address (public) so two files can be told apart.
+ */
+export interface RecoveryFile {
+  app: "bondfire";
+  v: 1;
+  network: string;
+  factory: string;
+  entry?: string;
+  words: string[];
+}
+
+/** Whether a parsed file has the recovery file's shape for this network and deployment. */
+export function recoveryFileProblem(
+  raw: Partial<Record<keyof RecoveryFile, unknown>>,
+): "notAKey" | "otherDeployment" | "damaged" | null {
+  if (raw.app !== "bondfire" || raw.network !== NETWORK) return "notAKey";
+  if (raw.factory !== undefined && raw.factory !== DEPLOYMENT.contracts.factory) {
+    return "otherDeployment";
+  }
+  if (
+    raw.v !== 1 ||
+    !Array.isArray(raw.words) ||
+    raw.words.length !== 24 ||
+    !raw.words.every((w) => typeof w === "string")
+  ) {
+    return "damaged";
+  }
+  return null;
+}
+
+/** Wait before the next automatic step after `failures` failures in a row: 15 s, doubling, at most 5 min. */
+export function autoBackoff(failures: number): number {
+  if (failures <= 0) return 0;
+  return Math.min(15_000 * 2 ** (failures - 1), 300_000);
+}
+
+/**
+ * Camp value: USTRY at the RedStone NAV plus USDC fuel; null when NAV is
+ * unavailable and the camp holds bonds (USDC alone needs no NAV).
+ */
+export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint | null {
+  if (v.bonds === 0n) return v.fuel;
+  if (!v.nav) return null;
+  return (v.bonds * v.nav.nav7) / 10_000_000n + v.fuel;
+}
+
+/**
+ * The line under the bonds, from values the chain or the service report:
+ * `next buy` with the day the spending window reopens when the week's limit
+ * is spent; otherwise, while the service's keeper run is going, that it is
+ * running (a run over every camp takes minutes, so the countdown restarts
+ * long before this camp's turn), else the minutes to its next run when it
+ * says (a run, not a promised buy: the run may still skip the camp), else
+ * no number.
+ */
+export function nextBuy(
+  v: Pick<CampView, "keeper" | "fuel" | "remaining" | "reopensAt" | "ledger" | "ledgerAt">,
+  t: T,
+  nextRun: number | null,
+  running = false,
+): string {
+  if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
+  if (v.keeper.state === "ended") return `${t.nextBuy} · ${t.passEndedShort}`;
+  if (v.keeper.state === "notYet" && v.keeper.notBefore !== null) {
+    return `${t.nextBuy} · ${t.passStartsShort(dayDate(ledgerDate(v.keeper.notBefore, v.ledger, v.ledgerAt)))}`;
+  }
+  if (v.fuel < 10_000_000n) return `${t.nextBuy} · ${t.needWood}`;
+  if (v.remaining !== null && v.remaining < 10_000_000n) {
+    return `${t.nextBuy} · ${v.reopensAt === null ? t.onNextRun : t.limitReopens(dayDate(v.reopensAt))}`;
+  }
+  if (running) return t.keeperRunningNow;
+  if (nextRun !== null && nextRun > Date.now()) {
+    return `${t.nextRun} · ${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;
+  }
+  return `${t.nextBuy} · ${t.onNextRun}`;
+}
+
+/** The smallest arrival announced as a gift: one cent of USDC. */
+export const GIFT_MIN = 100_000n;
+
+/**
+ * Whether USDC that arrived in camp is a gift to announce: at least a cent,
+ * and not within a minute of a move this device made.
+ */
+export function giftArrived(fuelBefore: bigint, fuelNow: bigint, msSinceOwnMove: number): boolean {
+  return fuelNow - fuelBefore >= GIFT_MIN && msSinceOwnMove > 60_000;
+}
+
+/**
+ * Whether the entry wallet holds anything a send to an exchange could move:
+ * any USDC or bonds, or XLM above what it keeps (its reserve and fee float).
+ * `keeps` is the app's `ENTRY_KEEPS`.
+ */
+export function entryHasSpare(
+  entry: Pick<CampView["entry"], "xlm" | "usdc" | "ustry">,
+  keeps: bigint,
+): boolean {
+  return (entry.usdc ?? 0n) > 0n || (entry.ustry ?? 0n) > 0n || entry.xlm > keeps;
+}
+
+/**
+ * What `Add wood` says about the XLM sent. Before the camp exists: the first
+ * `minimum` XLM's split, then what the XLM above it becomes (on testnet the
+ * one conversion of at most `carry`; on mainnet up to the camp limit). Once
+ * the camp exists, only what a new deposit does. Amounts are already formatted.
+ */
+export function woodLines(
+  t: T,
+  a: { testnet: boolean; campExists: boolean; minimum: string; keeps: string; carry: string },
+): string[] {
+  if (a.campExists) return [a.testnet ? t.laterXlmTest : t.laterXlm(a.carry)];
+  return [
+    t.sendAtLeast(a.minimum),
+    t.firstXlm(a.minimum, a.keeps),
+    a.testnet ? t.aboveFirstTest(a.carry) : t.aboveFirst(a.carry),
+  ];
+}

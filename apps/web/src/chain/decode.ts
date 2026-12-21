@@ -11,17 +11,32 @@
  * after first paint.
  */
 import { TransactionBuilder, scValToNative, xdr, type Transaction } from "@stellar/stellar-sdk";
-import type { ContractCall, TakeOutPlan } from "@bondfire/core";
+import type { ContractCall, EncodedCall, TakeOutPlan } from "@bondfire/core";
+import { UNIT } from "@bondfire/core/entry";
 
+/**
+ * A request the owner signs. `notes` are lines the sheet adds under the
+ * decoded ones (what else changes, read from the chain, not from the call).
+ */
 export type SignRequest =
-  | { kind: "pass"; camp: string; call: ContractCall }
+  | { kind: "pass"; camp: string; call: ContractCall; notes?: string[] }
   | {
       kind: "takeout";
       camp: string;
       entry: string;
       plan: TakeOutPlan;
       exchange: { destination: string; memo: string | null } | null;
+      notes?: string[];
     };
+
+/** A stored call (base64 XDR arguments, e.g. a pending signed request) as a contract call. */
+export function fromEncoded(call: EncodedCall): ContractCall {
+  return {
+    contract: call.contract,
+    method: call.method,
+    args: call.args.map((a) => xdr.ScVal.fromXdr(a, "base64")),
+  };
+}
 
 export type Decoded =
   | {
@@ -108,6 +123,22 @@ export function decodeRequest(req: SignRequest): Decoded | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a pending signed owner request is the pass action now asked for:
+ * a revoke for a revoke, or a grant or change whose weekly limit is
+ * `weekly` whole dollars (the call carries base units).
+ */
+export function samePassAction(
+  pending: EncodedCall,
+  camp: string,
+  wanted: { revoke: true } | { revoke: false; weekly: bigint },
+): boolean {
+  const decoded = decodeRequest({ kind: "pass", camp, call: fromEncoded(pending) });
+  if (decoded === null || decoded.kind === "takeout") return false;
+  if (wanted.revoke) return decoded.kind === "revoke";
+  return decoded.kind !== "revoke" && decoded.weekly === wanted.weekly * UNIT;
 }
 
 /** The fee of a transaction the entry wallet is about to sign, in stroops; null if unreadable. */

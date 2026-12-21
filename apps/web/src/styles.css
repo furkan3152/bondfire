@@ -235,6 +235,16 @@ button:disabled {
   text-align: center;
   white-space: nowrap;
   line-height: 1.1;
+  /*
+   * As wide as its longest line up to the screen less the gutters, so a long
+   * line wraps; never wider than twice its centre's distance from the left
+   * edge (the camera moves the numbers left while a side sheet is open).
+   */
+  width: max-content;
+  max-width: min(
+    calc(100vw - 32px),
+    calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cx))) - 32px)
+  );
 }
 .numbers .big {
   font-size: var(--f3);
@@ -246,6 +256,11 @@ button:disabled {
 .numbers .big.na {
   font-size: var(--f2);
 }
+/* "in camp" after the amount: one size down, the same colour. */
+.numbers .big small {
+  font-size: var(--f1);
+  font-weight: 400;
+}
 .numbers .mid {
   font-size: var(--f2);
   color: var(--snow);
@@ -254,11 +269,22 @@ button:disabled {
   font-size: var(--f1);
   color: var(--snL);
   margin-top: var(--u);
+  /* A long line (the day the weekly limit reopens) wraps inside the 16px gutter on a phone. */
+  white-space: normal;
+  max-width: 100%;
 }
 .numbers .link {
   color: var(--snow);
   text-decoration: underline;
   min-height: 48px;
+}
+/* With a side sheet open the numbers also stay left of it. */
+:root.land .stage.sheet-open .numbers {
+  max-width: min(
+    calc(100vw - 32px),
+    calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cx))) - 32px),
+    calc(2 * var(--u) * (var(--px) - var(--nx) + var(--cx)) - 16px)
+  );
 }
 /* On a phone the numbers wait until the camera is home again, so they never cross the badge. */
 :root.port .stage.sheet-open .numbers,
@@ -274,6 +300,11 @@ button:disabled {
 }
 .numbers .bar {
   margin: var(--u) 0;
+}
+.numbers .bars {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .numbers .bar.big {
   height: var(--f3);
@@ -488,6 +519,8 @@ button:disabled {
   padding: var(--u) calc(var(--u) * 2);
   background: var(--field);
   font-weight: 700;
+  /* Scrolled into view with the sheet's bottom padding under it, not flush with the edge. */
+  scroll-margin-bottom: calc(var(--u) * 4);
 }
 /* On a dark plate above the flames; it moves with the camera. */
 .rejected {
@@ -511,6 +544,7 @@ button:disabled {
   border: var(--u) solid #c0331f;
   padding: var(--u) calc(var(--u) * 3);
   color: var(--snow);
+  overflow-wrap: anywhere;
 }
 .link {
   min-height: 48px;
@@ -630,6 +664,7 @@ dialog.sheet :focus-visible {
 .warn {
   color: var(--warn);
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 .sheet .bar {
   background: var(--parchS);
@@ -665,7 +700,8 @@ dialog.sheet :focus-visible {
  */
 .row.two > * {
   flex: 1 1 0;
-  min-width: min(100%, max-content);
+  /* Never narrower than its label (up to the row's width): the second button wraps instead. */
+  min-width: fit-content;
 }
 .row.two > .wb {
   justify-content: center;
@@ -858,6 +894,7 @@ dialog.sheet :focus-visible {
 }
 .proof dt {
   color: var(--ink2);
+  overflow-wrap: anywhere;
 }
 .proof dd {
   font-weight: 700;
@@ -883,6 +920,7 @@ dialog.sheet :focus-visible {
   letter-spacing: 0.3em;
   text-align: center;
   flex: 1;
+  min-width: 0;
 }
 .shields {
   display: flex;
@@ -943,7 +981,8 @@ dialog.sheet :focus-visible {
   margin: 0 auto;
 }
 :root.land .steps ol {
-  grid-template-columns: repeat(3, 1fr);
+  /* Three columns where they fit; on a short narrow screen (or zoomed in) they stack. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--t) * 160)), 1fr));
 }
 /* Number, icon in a fixed column, text: the three text columns start at one x. */
 .steps li {
@@ -996,6 +1035,9 @@ dialog.sheet :focus-visible {
   color: var(--snow);
   border-color: var(--snow);
 }
+.inapp .address {
+  max-width: 100%;
+}
 
 /* ---------- the gift page ---------- */
 .gift-banner {
@@ -1008,6 +1050,20 @@ dialog.sheet :focus-visible {
 :root.land dialog.sheet.gift-panel,
 :root.port dialog.sheet.gift-panel {
   animation: none;
+}
+
+/* High contrast: a chosen chip, tab or menu item keeps a mark, and the hold bar stays visible. */
+@media (forced-colors: active) {
+  .chips [aria-checked="true"],
+  .tabs [aria-selected="true"],
+  .menu [aria-pressed="true"] {
+    outline: var(--u) solid Highlight;
+    outline-offset: calc(var(--u) * -2);
+  }
+  .hold::after {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

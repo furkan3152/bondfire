@@ -17,7 +17,16 @@ import {
   toHex,
   type SorobanResult,
 } from "@bondfire/core";
-import { Address, Keypair, Networks, StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Keypair,
+  MuxedAccount,
+  Networks,
+  StrKey,
+  scValToNative,
+  type xdr,
+} from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/store/secure.ts", () => ({
@@ -25,7 +34,7 @@ vi.mock("../src/store/secure.ts", () => ({
   setCampAddress: () => Promise.resolve(),
 }));
 
-const { CampChain, campConfig } = await import("../src/chain/camp.ts");
+const { CampChain, campConfig, exchangeReceived } = await import("../src/chain/camp.ts");
 const { DEPLOYMENT } = await import("../src/env.ts");
 
 const CAMP = StrKey.encodeContract(Buffer.alloc(32, 3));
@@ -108,5 +117,56 @@ describe("CampChain.deploy", () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
     expect(pops).toHaveLength(1);
+  });
+});
+
+describe("what reached the exchange", () => {
+  it("counts what a path payment delivered, not what it spent, and the plain XLM payment", () => {
+    // The operations of a landed `As XLM` send, as Horizon lists them.
+    const ops = [
+      {
+        type: "path_payment_strict_send",
+        amount: "223.5259795",
+        asset_type: "native",
+        source_amount: "24.9403183",
+        source_asset_code: "USDC",
+      },
+      { type: "payment", amount: "9982.8221210", asset_type: "native" },
+    ];
+    expect(exchangeReceived(ops, DEPLOYMENT.assets.usdcIssuer)).toEqual({
+      xlm: 102_063_481_005n,
+      usdc: 0n,
+    });
+  });
+
+  it("counts USDC of this deployment's issuer only", () => {
+    const usdc = (issuer: string) => ({
+      type: "payment",
+      amount: "5.0000000",
+      asset_type: "credit_alphanum4",
+      asset_code: "USDC",
+      asset_issuer: issuer,
+    });
+    const other = Keypair.random().publicKey();
+    expect(
+      exchangeReceived(
+        [usdc(DEPLOYMENT.assets.usdcIssuer), usdc(other)],
+        DEPLOYMENT.assets.usdcIssuer,
+      ),
+    ).toEqual({ xlm: 0n, usdc: 50_000_000n });
+  });
+});
+
+describe("the exchange address check", () => {
+  it("refuses the entry wallet itself, and its muxed form, before reading anything", async () => {
+    const { chain } = setup([]);
+    vi.spyOn(chain.wallet, "checkExchangeSend").mockResolvedValue({ type: "none" });
+    const load = vi.spyOn(chain.chain.horizon, "loadAccount");
+    await expect(chain.checkExchangeSend(owner.entry, "1", false)).rejects.toThrow(
+      "This is your own entry wallet. Nothing was signed or sent.",
+    );
+    const muxed = new MuxedAccount(new Account(owner.entry, "0"), "7").accountId();
+    await expect(chain.checkExchangeSend(muxed, "", false)).rejects.toThrow(/own entry wallet/);
+    expect(load).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0b1026" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta
       name="description"
       content="Save in US Treasuries on Stellar. The owner key is two post-quantum signatures; the keeper can only buy, inside a limit the chain enforces."
@@ -16,9 +17,36 @@
       content="Save in US Treasuries on Stellar. The owner key is two post-quantum signatures; the keeper can only buy, inside a limit the chain enforces."
     />
     <title>Bondfire</title>
+    <style>
+      /* Shown only when the app has not drawn itself after a few seconds (no script, a failed load). */
+      .boot {
+        opacity: 0;
+        /* A jump, not motion: kept under "reduce motion", which stops every other animation. */
+        animation: boot-show 0s 4s forwards !important;
+        padding: 24px 16px;
+        text-align: center;
+        color: #eef2fa;
+        font-family: system-ui, sans-serif;
+      }
+      @keyframes boot-show {
+        to {
+          opacity: 1;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot">
+        <h1>Bondfire</h1>
+        <p>Save in US Treasuries. Post-quantum keys. A keeper that only buys.</p>
+        <p>The app did not load. Check your connection and reload.</p>
+        <p>Source and proof: github.com/furkan3152/bondfire</p>
+      </div>
+    </div>
+    <noscript>
+      <p style="text-align: center; color: #eef2fa">Bondfire needs JavaScript to run.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -3,7 +3,15 @@
  * are paid by the entry wallet (decision 14); camp actions are signed under
  * rule 0 with both post-quantum keys from the key worker.
  */
-import { Contract, Keypair, TransactionBuilder, xdr, type Transaction } from "@stellar/stellar-sdk";
+import {
+  Contract,
+  Keypair,
+  MuxedAccount,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+  type Transaction,
+} from "@stellar/stellar-sdk";
 import {
   Chain,
   EntryWallet,
@@ -16,22 +24,28 @@ import {
   mlDsaKeyHash,
   popMessage,
   readMainnetNav,
+  readPass,
   sendDeploy,
   u32,
   type CampConfig,
   type ContractCall,
   type DeployProofs,
+  type ExchangeSendAmounts,
+  type ExchangeSendPreview,
+  type PassView,
+  type PendingOwnerCall,
   type SaleOffer,
   type SaleResult,
   type SorobanResult,
   type SweepResult,
   type TakeOutPlan,
   type TakeOutResult,
+  type TakeOutStep,
   type TxSigner,
 } from "@bondfire/core";
 
 import { DEPLOYMENT, IS_TESTNET, NETWORK } from "../env.ts";
-import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
+import { UNIT, toUnits, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
 import { PracticeFailure, PracticeRefusal, refusalCode } from "../ui/practice.ts";
 import type { KeyWorker } from "../worker/client.ts";
@@ -132,7 +146,16 @@ export class CampChain {
 
   async read(camp: string): Promise<CampView> {
     const ledger = (await this.chain.rpc.getLatestLedger()).sequence;
-    const entry = await this.entryBalances();
+    // The network's time, not the device clock, so a pass's dates do not move with the clock.
+    const ledgerAt = (await this.chain.networkNow()) * 1000;
+    // Horizon alone failing hides only the entry wallet, not the camp (its reads go to the RPC).
+    const entry = await this.entryBalances().catch((): CampView["entry"] => ({
+      exists: this.entrySeen,
+      read: false,
+      xlm: 0n,
+      usdc: null,
+      ustry: null,
+    }));
     const campExists = await this.exists(camp);
     let fuel = 0n;
     let bonds = 0n;
@@ -141,28 +164,25 @@ export class CampChain {
     let reopensAt: number | null = null;
     let nextLeaf = 0;
     let buys = 0;
+    let lastBuyLedger = 0;
     if (campExists) {
       fuel = (await this.chain.read(campConfig.usdc, "balance", [addr(camp)])) as bigint;
       bonds = (await this.chain.read(campConfig.ustry, "balance", [addr(camp)])) as bigint;
       nextLeaf = Number(await this.chain.read(camp, "lms_next_leaf"));
-      const k = (await this.chain.read(camp, "keeper")) as {
-        weekly_limit: bigint;
-        max_price: bigint;
-        valid_until: number;
-        pay_rule: number;
-        agent_key_hash: Uint8Array;
-      } | null;
+      const k = await readPass(this.chain, camp, DEPLOYMENT.contracts.swapGuard, ledger);
       if (k) {
         keeper = {
-          weeklyLimit: k.weekly_limit,
-          maxPrice: k.max_price,
-          validUntil: k.valid_until,
-          agentKeyHash: [...k.agent_key_hash].map((b) => b.toString(16).padStart(2, "0")).join(""),
+          weeklyLimit: k.weeklyLimit,
+          maxPrice: k.maxPrice,
+          validUntil: k.validUntil,
+          agentKeyHash: k.agentKeyHash,
+          notBefore: k.notBefore,
+          state: k.state,
         };
         const data = (await this.chain.read(
           DEPLOYMENT.contracts.spendingLimit,
           "get_spending_limit_data",
-          [u32(k.pay_rule), addr(camp)],
+          [u32(k.payRule), addr(camp)],
         )) as {
           spending_limit: bigint;
           period_ledgers: number;
@@ -179,11 +199,12 @@ export class CampChain {
       }
       const stats = (await this.chain.read(DEPLOYMENT.contracts.swapGuard, "stats", [
         addr(camp),
-      ])) as { buys: number };
+      ])) as { buys: number; last_buy_ledger: number };
       buys = stats.buys;
+      lastBuyLedger = stats.last_buy_ledger;
     }
-    // The exit hold: a held sack is never swept (decision 27).
-    const held = campExists ? await this.wallet.held(camp) : false;
+    // The exit hold: a held sack is never swept (decision 27). Unknown counts as held.
+    const held = campExists ? await this.wallet.held(camp).catch(() => true) : false;
     // Shown as "NAV unavailable" when the read fails or is stale, never as 0 (decision 20).
     const nav: CampView["nav"] = await readMainnetNav().then(
       (n) => (freshNav(n, Math.floor(Date.now() / 1000)) === null ? null : n),
@@ -194,6 +215,7 @@ export class CampChain {
     const rb = reserves[campConfig.ustryIdx] ?? 0n;
     return {
       ledger,
+      ledgerAt,
       entry,
       camp,
       campExists,
@@ -204,6 +226,7 @@ export class CampChain {
       reopensAt,
       nextLeaf,
       buys,
+      lastBuyLedger,
       nav,
       poolPrice: rb > 0n ? (ru * UNIT) / rb : null,
       held,
@@ -238,6 +261,12 @@ export class CampChain {
    * shows a deployed camp as missing (which disabled `Hold to sign` and offered the
    * deploy again). Once seen, a camp stays seen: contracts are never removed.
    */
+  /** Whether the camp is on chain now, read again (a deploy may have landed since the last poll). */
+  async isDeployed(camp: string): Promise<boolean> {
+    this.campSeen = false;
+    return this.exists(camp);
+  }
+
   private async exists(contract: string): Promise<boolean> {
     if (this.campSeen) return true;
     const { entries } = await this.chain.rpc.getLedgerEntries(
@@ -248,7 +277,7 @@ export class CampChain {
   }
 
   private async entryBalances(): Promise<CampView["entry"]> {
-    const none = { exists: false, xlm: 0n, usdc: null, ustry: null };
+    const none = { exists: false, read: true, xlm: 0n, usdc: null, ustry: null };
     // Horizon answers 404 for an account that does not exist yet, which the browser logs
     // as a console error on every read; until the entry account has been seen, the RPC,
     // which answers an empty list instead, says whether it exists.
@@ -266,11 +295,9 @@ export class CampChain {
     const usdc =
       acc.trustlines.find((t) => t.code === "USDC" && t.issuer === DEPLOYMENT.assets.usdcIssuer)
         ?.balance ?? null;
-    // pUSTRY is a contract token: its balance is read from the contract.
-    const ustry = (await this.chain.read(campConfig.ustry, "balance", [
-      addr(this.owner.entry),
-    ])) as bigint;
-    return { exists: true, xlm: acc.xlm, usdc, ustry };
+    // Mainnet USTRY is the account's trustline (0 without one); testnet pUSTRY is a contract token.
+    const ustry = await this.wallet.entryBondBalance(acc);
+    return { exists: true, read: true, xlm: acc.xlm, usdc, ustry };
   }
 
   /** Testnet: friendbot plays the exchange. */
@@ -342,6 +369,12 @@ export class CampChain {
         );
   }
 
+  /** The camp's pass as the chain holds it now; null when it has none. */
+  async passNow(camp: string): Promise<PassView | null> {
+    const ledger = (await this.chain.rpc.getLatestLedger()).sequence;
+    return readPass(this.chain, camp, DEPLOYMENT.contracts.swapGuard, ledger);
+  }
+
   revokeCall(camp: string): ContractCall {
     return calls.revokeKeeper(camp);
   }
@@ -359,6 +392,26 @@ export class CampChain {
       last_buy_ledger: number;
     };
     return { buys: s.buys, usdcIn: s.usdc_in, lastBuyLedger: s.last_buy_ledger };
+  }
+
+  /**
+   * The ceiling to sign with, read when the owner holds to sign: on testnet
+   * the practice pool is first moved back to its target (another visitor's
+   * sale or buy can leave it a few percent off, and the hosted keeper
+   * rebalances before it buys), waiting at most 15 s for that.
+   */
+  async signingCeiling(): Promise<bigint> {
+    if (IS_TESTNET) {
+      await Promise.race([
+        fetch("/api/practice/rebalance", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        }).catch(() => null),
+        new Promise((r) => setTimeout(r, 15_000)),
+      ]);
+    }
+    return this.defaultCeiling();
   }
 
   /** The pass's default price ceiling: spot plus 3%, under the vault's spot x 1.05 bound. */
@@ -381,9 +434,41 @@ export class CampChain {
     return this.wallet.quoteTakeOut(camp, asUsdc);
   }
 
-  /** Take out exactly the plan the sheet showed: camp -> entry wallet, then the bound sale. */
-  async takeOut(camp: string, plan: TakeOutPlan): Promise<TakeOutResult> {
-    return this.wallet.takeOut(camp, plan);
+  /**
+   * Take out exactly the plan the sheet showed: camp -> entry wallet, then
+   * the bound sale; `onStep` hears of each landed transaction as it lands.
+   */
+  async takeOut(
+    camp: string,
+    plan: TakeOutPlan,
+    onStep?: (step: TakeOutStep) => void,
+  ): Promise<TakeOutResult> {
+    return this.wallet.takeOut(camp, plan, onStep);
+  }
+
+  /** `Sell now at $X?` for every bond in the entry wallet, from its live balance. */
+  async entryBondOffer(): Promise<SaleOffer | null> {
+    return this.wallet.entryBondOffer();
+  }
+
+  /** `Move back into camp`: every bond in the entry wallet to this camp. */
+  async moveBondsToCamp(camp: string): Promise<{ hash: string; bonds: bigint }> {
+    return this.wallet.moveBondsToCamp(camp);
+  }
+
+  /** What a send to an exchange would move now and what stays in the entry wallet. */
+  async previewExchangeSend(asXlm: boolean): Promise<ExchangeSendPreview> {
+    return this.wallet.previewExchangeSend(asXlm);
+  }
+
+  /** The signed owner request that may still land, or null. */
+  async pendingOwnerCall(camp: string): Promise<PendingOwnerCall | null> {
+    return this.wallet.pendingOwnerCall(camp);
+  }
+
+  /** Sends the pending signed owner request again, as it was signed; null when none is pending. */
+  async finishPendingOwnerCall(camp: string): Promise<SorobanResult | null> {
+    return (await this.wallet.finishPendingOwnerCall(camp))?.result ?? null;
   }
 
   /** `Sell now at $X?`: the explicit tap, for the offer's bonds with $X as the minimum. */
@@ -396,9 +481,44 @@ export class CampChain {
     return this.wallet.resumePendingSale(camp);
   }
 
-  /** Checks an exchange address, memo and SEP-29 before anything moves; throws the one-line error. */
-  async checkExchangeSend(destination: string, memo: string, noMemo: boolean): Promise<void> {
+  /**
+   * Checks an exchange address, memo and SEP-29 before anything moves, and
+   * that the address exists on Stellar and, for `As USDC`, can receive
+   * USDC; throws the one-line error. A take-out calls it before the camp is
+   * emptied, so a wrong address never strands the money halfway.
+   */
+  async checkExchangeSend(
+    destination: string,
+    memo: string,
+    noMemo: boolean,
+    asXlm = true,
+  ): Promise<void> {
     await this.wallet.checkExchangeSend(destination, memo, noMemo);
+    const d = destination.trim();
+    const account = StrKey.isValidMed25519PublicKey(d)
+      ? MuxedAccount.fromAddress(d, "0").baseAccount().accountId()
+      : d;
+    // A send to the entry wallet itself would only convert the USDC and pay it back to itself.
+    if (account === this.owner.entry) throw new ExchangeCheckError("ownEntry");
+    const found = await this.chain.horizon.loadAccount(account).then(
+      (a) => a,
+      (e: unknown) => {
+        if ((e as { response?: { status?: number } }).response?.status === 404) return null;
+        throw e;
+      },
+    );
+    if (found === null) throw new ExchangeCheckError("noAccount");
+    if (!asXlm) {
+      const line = found.balances.find(
+        (b) =>
+          "asset_code" in b &&
+          b.asset_code === "USDC" &&
+          "asset_issuer" in b &&
+          b.asset_issuer === DEPLOYMENT.assets.usdcIssuer,
+      );
+      const authorized = line !== undefined && (!("is_authorized" in line) || line.is_authorized);
+      if (!authorized) throw new ExchangeCheckError("noUsdc");
+    }
   }
 
   /**
@@ -406,8 +526,23 @@ export class CampChain {
    * and fee float) to an exchange, as XLM (default) or USDC, with a memo.
    * Offered in every state, also before the camp exists.
    */
-  async sendToExchange(destination: string, memo: string, noMemo: boolean, asXlm: boolean) {
-    return this.wallet.sendToExchange({ destination, memo, noMemo, asXlm });
+  async sendToExchange(
+    destination: string,
+    memo: string,
+    noMemo: boolean,
+    asXlm: boolean,
+  ): Promise<{ hash: string; sent: ExchangeSendAmounts; received: ExchangeReceived | null }> {
+    const r = await this.wallet.sendToExchange({ destination, memo, noMemo, asXlm });
+    // What the exchange received, from the landed transaction's operations; null if unread.
+    const received = await this.chain.horizon
+      .operations()
+      .forTransaction(r.hash)
+      .call()
+      .then(
+        (page) => exchangeReceived(page.records, DEPLOYMENT.assets.usdcIssuer),
+        () => null,
+      );
+    return { ...r, received };
   }
 
   /** Practice routes of the testnet service (absent from the mainnet build). */
@@ -423,6 +558,51 @@ export class CampChain {
     return (await res.json().catch(() => {
       throw new PracticeFailure(path, "unreadable");
     })) as T;
+  }
+}
+
+/** What reached the exchange in a landed send, base units. */
+export interface ExchangeReceived {
+  xlm: bigint;
+  usdc: bigint;
+}
+
+/**
+ * Sums the payments of a send's operations by the asset that arrived: a
+ * path payment counts what it delivered (`amount`), not what it spent.
+ */
+export function exchangeReceived(
+  records: readonly {
+    type: string;
+    amount?: string;
+    asset_type?: string;
+    asset_code?: string;
+    asset_issuer?: string;
+  }[],
+  usdcIssuer: string,
+): ExchangeReceived {
+  const out = { xlm: 0n, usdc: 0n };
+  for (const op of records) {
+    if (op.amount === undefined) continue;
+    if (op.type !== "payment" && !op.type.startsWith("path_payment")) continue;
+    if (op.asset_type === "native") out.xlm += toUnits(op.amount);
+    else if (op.asset_code === "USDC" && op.asset_issuer === usdcIssuer) {
+      out.usdc += toUnits(op.amount);
+    }
+  }
+  return out;
+}
+
+/** The exchange address cannot take this send; nothing was signed or sent. */
+export class ExchangeCheckError extends Error {
+  constructor(readonly reason: "noAccount" | "noUsdc" | "ownEntry") {
+    super(
+      reason === "noAccount"
+        ? "This exchange address does not exist on Stellar. Nothing was signed or sent."
+        : reason === "ownEntry"
+          ? "This is your own entry wallet. Nothing was signed or sent."
+          : "This exchange address has no USDC trustline: choose As XLM, or another address. Nothing was signed or sent.",
+    );
   }
 }
 

@@ -8,11 +8,12 @@
  * An unreadable request is never signed.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ledgerDate } from "@bondfire/core/entry";
 
 import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/decode.ts";
 import { P } from "../scene/art.ts";
 import type { KeyWorker } from "../worker/client.ts";
-import { PixelIcon, short, usd } from "./common.tsx";
+import { PixelIcon, fullDate, priceCap, short, usd } from "./common.tsx";
 import type { T } from "./strings.ts";
 
 /** A fee in stroops as XLM with four decimals, in integers. */
@@ -26,8 +27,14 @@ const CHAIN = [".ddd.", "dbabd", "dabad", "dbabd", "dabad", ".ddd."] as const;
 const OFF = { d: P.wdD, a: P.snS, b: P.mtn };
 const ON = { d: P.wdD, a: P.snH, b: P.ice };
 
-function lines(d: Decoded, t: T, ledger: number): string[] {
-  if (d.kind === "revoke") return [t.sendHome, t.keeperStops];
+/** The ledger the sign sheet dates from, and the network's time when it was read (Unix ms). */
+export interface LedgerClock {
+  ledger: number;
+  ledgerAt: number;
+}
+
+export function lines(d: Decoded, t: T, clock: LedgerClock): string[] {
+  if (d.kind === "revoke") return [t.sendHomeTitle, t.keeperStops];
   if (d.kind === "takeout") {
     const out: string[] = [];
     if (d.bonds !== null) out.push(t.leavesCamp(usd(d.bonds)));
@@ -37,12 +44,13 @@ function lines(d: Decoded, t: T, ledger: number): string[] {
     if (d.exchange) out.push(t.goesTo(short(d.exchange.destination), d.exchange.memo));
     return out;
   }
-  const until = new Date(Date.now() + (d.validUntil - ledger) * 6000);
+  // The date the chain enforces: ledgers at the contracts' pace from the network's time.
+  const until = ledgerDate(d.validUntil, clock.ledger, clock.ledgerAt);
   return [
     t.keeperMayBuy,
     t.upTo(String(d.weekly / 10_000_000n)),
-    t.paysAtMost(usd(d.maxPrice)),
-    t.until(until.toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" })),
+    t.paysAtMost(priceCap(d.maxPrice)),
+    t.until(fullDate(until)),
     t.cantWithdraw,
   ];
 }
@@ -51,7 +59,7 @@ function SignSheet(props: {
   t: T;
   request: SignRequest;
   signatures: number;
-  ledger: number;
+  clock: LedgerClock;
   worker: KeyWorker;
   task: () => Promise<void>;
   onDone: (error: unknown) => void;
@@ -108,6 +116,10 @@ function SignSheet(props: {
       ref={ref}
       className="sheet parch signsheet"
       aria-label={t.signLines}
+      onKeyDown={(e) => {
+        // A browser lets a dialog's cancel be prevented only once: Escape is stopped here.
+        if (e.key === "Escape" && decoded !== null) e.preventDefault();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         // A signature in flight cannot be stopped; a refused request just closes.
@@ -136,7 +148,7 @@ function SignSheet(props: {
         ) : (
           <>
             <ul className="card lines">
-              {lines(decoded, t, props.ledger).map((l) => (
+              {[...lines(decoded, t, props.clock), ...(props.request.notes ?? [])].map((l) => (
                 <li key={l}>{l}</li>
               ))}
             </ul>
@@ -174,7 +186,7 @@ function SignSheet(props: {
  * task has landed and rejects with its error (or when the request cannot be
  * read, without signing anything).
  */
-export function useSigner(t: T, worker: KeyWorker, ledger: number) {
+export function useSigner(t: T, worker: KeyWorker, clock: LedgerClock) {
   const [job, setJob] = useState<{
     request: SignRequest;
     signatures: number;
@@ -194,7 +206,7 @@ export function useSigner(t: T, worker: KeyWorker, ledger: number) {
       t={t}
       request={job.request}
       signatures={job.signatures}
-      ledger={ledger}
+      clock={clock}
       worker={worker}
       task={job.task}
       onDone={(error) => {

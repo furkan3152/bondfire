@@ -3,28 +3,64 @@
  * run is the only sequence of screens, each a parchment over the fire;
  * everything else is a sheet.
  */
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/core/entry";
 
 import type { CampChain } from "./chain/camp.ts";
-import { FUNDING_MIN, type CampView } from "./chain/constants.ts";
-import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK } from "./env.ts";
+import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT, type CampView } from "./chain/constants.ts";
+import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "./env.ts";
 import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
-import { loadCamp, saveCamp, unlock, isPin } from "./store/secure.ts";
 import {
+  CampExistsError,
+  loadCamp,
+  saveCamp,
+  storedSeedIs,
+  unlock,
+  isPin,
+  pinDigits,
+} from "./store/secure.ts";
+import {
+  CopyButton,
   NetworkBadge,
   PixelIcon,
   Sheet,
   ToastContext,
   ToastLine,
-  oneLine,
+  short,
   usd,
   type Toast,
 } from "./ui/common.tsx";
+import { errorText } from "./ui/errors.ts";
+import {
+  autoBackoff,
+  campValue,
+  entryHasSpare,
+  giftArrived,
+  nextBuy,
+  recoveryFileProblem,
+  type RecoveryFile,
+} from "./ui/home.ts";
+import {
+  addReceipt,
+  browserStorage,
+  loadReceipts,
+  receiptsForCamp,
+  saveReceipts,
+} from "./ui/receipts.ts";
 import { Stage } from "./ui/Stage.tsx";
-import { fetchHealth, readKeeperMode, type KeeperMode } from "./ui/practice.ts";
+import { fetchHealth, readKeeperMode, readLastLoop, type KeeperMode } from "./ui/practice.ts";
 import { STRINGS, type T } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
 import type { OwnerPublicInfo } from "./worker/protocol.ts";
@@ -32,24 +68,43 @@ import type { OwnerPublicInfo } from "./worker/protocol.ts";
 type Phase = "loading" | "welcome" | "risk" | "save" | "open" | "pin" | "locked" | "home";
 type SheetName = "wood" | "pass" | "takeout" | "send" | "menu" | null;
 
-/** The recovery file (SPEC 3.8): the words, the network and the factory. */
-interface RecoveryFile {
-  app: "bondfire";
-  v: 1;
-  network: string;
-  factory: string;
-  words: string[];
-}
-
-// The sheets and the Stellar SDK load after the first paint (SPEC 5.3 budget).
-const sheets = () => import("./ui/sheets.tsx");
-const AddWoodSheet = lazy(() => sheets().then((m) => ({ default: m.AddWoodSheet })));
-const PassSheet = lazy(() => sheets().then((m) => ({ default: m.PassSheet })));
-const TakeOutSheet = lazy(() => sheets().then((m) => ({ default: m.TakeOutSheet })));
-const MenuSheet = lazy(() => sheets().then((m) => ({ default: m.MenuSheet })));
+// The sheets and the Stellar SDK load after the first paint (SPEC 5.3 budget). A failed
+// chunk load is not cached: the next attempt fetches it again.
+let sheetsLoad: Promise<typeof import("./ui/sheets.tsx")> | null = null;
+const sheets = () =>
+  (sheetsLoad ??= import("./ui/sheets.tsx").catch((e: unknown) => {
+    sheetsLoad = null;
+    throw e;
+  }));
+/** React keeps a lazy component's failure, so a retry makes new ones. */
+const lazySheets = () => ({
+  AddWoodSheet: lazy(() => sheets().then((m) => ({ default: m.AddWoodSheet }))),
+  PassSheet: lazy(() => sheets().then((m) => ({ default: m.PassSheet }))),
+  TakeOutSheet: lazy(() => sheets().then((m) => ({ default: m.TakeOutSheet }))),
+  MenuSheet: lazy(() => sheets().then((m) => ({ default: m.MenuSheet }))),
+});
 const RiskList = lazy(() => sheets().then((m) => ({ default: m.RiskList })));
 
+/** A sheet whose code could not load: the scene stays, and the app says so (`onFail`). */
+class LoadBoundary extends Component<
+  { onFail: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override componentDidCatch() {
+    this.props.onFail();
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 const IN_APP = /FBAN|FBAV|Instagram|Line\/|Twitter|TelegramBot|; wv\)/i;
+/** iOS opens no Chrome intent link: the in-app page there offers the address to copy. */
+const IOS = /iPhone|iPad|iPod/;
 const CAMP_ICONS: IconName[] = ["wood", "pass", "sled"];
 const LANDING_ICONS: IconName[] = ["fire", "key"];
 const NO_ICONS: IconName[] = [];
@@ -89,11 +144,15 @@ export function App() {
   const [sheet, setSheet] = useState<SheetName>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [receipts, setReceipts] = useState<Toast[]>([]);
+  const [sheetsSet, setSheetsSet] = useState(lazySheets);
+  const [boundaryKey, setBoundaryKey] = useState(0);
+  const [chainTry, setChainTry] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   // A sheet action (take-out, sale, send, move) is running; the automatic sweep waits.
   const [sheetBusy, setSheetBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sackOpen, setSackOpen] = useState(false);
+  const sackButton = useRef<HTMLButtonElement>(null);
   const [rejected, setRejected] = useState(false);
   const [presents, setPresents] = useState(0);
   const worker = useMemo(() => new KeyWorker(), []);
@@ -106,6 +165,8 @@ export function App() {
   const restored = useRef(false);
   /** Testnet: when the practice service's keeper loop runs next (Unix ms), if it says. */
   const [nextRun, setNextRun] = useState<number | null>(null);
+  /** Testnet: the service's keeper loop is going through the camps now (`lastLoop.running`). */
+  const [loopRunning, setLoopRunning] = useState(false);
   /** A take-out or exchange send ran in this session: nothing is swept back. */
   const tookOut = useRef(false);
   /** The camp whose sweep attempt has ended in this session, however it ended. */
@@ -114,13 +175,25 @@ export function App() {
   useEffect(() => {
     if (!owner) return;
     let live = true;
-    void import("./chain/camp.ts").then((m) => {
-      if (live) setChain(new m.CampChain(worker, owner));
-    });
+    let again = 0;
+    import("./chain/camp.ts").then(
+      (m) => {
+        if (live) setChain(new m.CampChain(worker, owner));
+      },
+      () => {
+        // The chunk did not load (offline, or a redeploy): say so and try again shortly.
+        if (!live) return;
+        setStale((s) => s ?? Date.now());
+        again = window.setTimeout(() => {
+          setChainTry((n) => n + 1);
+        }, 5_000);
+      },
+    );
     return () => {
       live = false;
+      clearTimeout(again);
     };
-  }, [worker, owner]);
+  }, [worker, owner, chainTry]);
 
   useEffect(() => {
     void loadCamp(NETWORK).then((s) => {
@@ -128,16 +201,36 @@ export function App() {
     });
   }, []);
 
-  // A toast stays a few seconds; receipts stay in the menu's proof board.
+  // A toast stays a few seconds; receipts stay in the menu's proof board, and in this
+  // browser's storage per camp (the last 12), so they survive a reload.
   const toastTimer = useRef(0);
-  const say = useCallback((next: Toast) => {
-    setToast(next);
-    clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => {
-      setToast(null);
-    }, 9000);
-    if (next.link) setReceipts((r) => [next, ...r].slice(0, 12));
+  const receiptsFor = useRef<string | null>(null);
+  const addLine = useCallback((line: Toast) => {
+    if (line.link) setReceipts((r) => addReceipt(r, line));
   }, []);
+  const say = useCallback(
+    (next: Toast) => {
+      setToast(next);
+      clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => {
+        setToast(null);
+      }, 9000);
+      addLine(next);
+    },
+    [addLine],
+  );
+  useEffect(() => {
+    if (camp === null) return;
+    const stored = loadReceipts(browserStorage(), camp);
+    const before = receiptsFor.current;
+    receiptsFor.current = camp;
+    setReceipts((r) => receiptsForCamp(r, before, camp, stored));
+  }, [camp]);
+  useEffect(() => {
+    if (camp !== null && receiptsFor.current === camp) {
+      saveReceipts(browserStorage(), camp, receipts);
+    }
+  }, [camp, receipts]);
 
   // One poll every 10 s while visible (SPEC 5.3 budget).
   const refresh = useCallback(async () => {
@@ -154,8 +247,8 @@ export function App() {
       const before = prev.current;
       if (before !== null) {
         if (v.bonds > before.bonds && v.keeper) scene.current?.play("buy");
-        // USDC that arrived while this device moved nothing is a gift.
-        if (v.fuel > before.fuel && Date.now() - lastOwnMove.current > 60_000) {
+        // USDC that arrived while this device moved nothing is a gift; less than a cent is not.
+        if (giftArrived(before.fuel, v.fuel, Date.now() - lastOwnMove.current)) {
           scene.current?.play("gift");
           setPresents((n) => {
             const next = Math.min(5, n + 1);
@@ -179,25 +272,30 @@ export function App() {
   const readNextRun = useCallback(() => {
     fetch("/healthz")
       .then(async (r) => {
-        const h = (await r.json()) as { nextRunAt?: unknown };
-        if (typeof h.nextRunAt !== "number") return null;
+        const h = (await r.json()) as unknown;
+        setLoopRunning(readLastLoop(h)?.running === true);
+        const at =
+          typeof h === "object" && h !== null && "nextRunAt" in h ? h.nextRunAt : undefined;
+        if (typeof at !== "number") return null;
         // The service's time is absolute; it is moved onto this device's clock by the reply's
         // Date header (whole seconds), so a device clock that is off does not change the minutes.
         const served = Date.parse(r.headers.get("date") ?? "");
-        return Number.isNaN(served) ? h.nextRunAt : h.nextRunAt - served + Date.now();
+        return Number.isNaN(served) ? at : at - served + Date.now();
       })
       .then(setNextRun, () => {
         setNextRun(null);
+        setLoopRunning(false);
       });
   }, []);
   useEffect(() => {
     if (phase !== "home" || !IS_TESTNET) return;
     readNextRun();
-    const id = setInterval(readNextRun, 60_000);
+    // While a run is going, read again sooner: its end is when the countdown means something.
+    const id = setInterval(readNextRun, loopRunning ? 20_000 : 60_000);
     return () => {
       clearInterval(id);
     };
-  }, [phase, readNextRun]);
+  }, [phase, readNextRun, loopRunning]);
   useEffect(() => {
     if (phase !== "home" || !IS_TESTNET || nextRun === null || nextRun <= Date.now()) return;
     // Read again just after the announced run starts, so the minutes never sit at zero.
@@ -220,6 +318,23 @@ export function App() {
 
   // Automatic steps (SPEC 5.2, first run 6-7): deploy at N XLM, then convert and
   // sweep top-ups under the camp cap, never while money is held for a take-out.
+  // After a failure the next attempt waits (autoBackoff), so a step that keeps failing
+  // (a wrong device clock, an outage) never repeats in a tight loop.
+  const autoFailures = useRef(0);
+  const [autoRetryAt, setAutoRetryAt] = useState(0);
+  const autoError = useRef<string | null>(null);
+  useEffect(() => {
+    if (autoRetryAt === 0) return;
+    const id = setTimeout(
+      () => {
+        setAutoRetryAt(0);
+      },
+      Math.max(0, autoRetryAt - Date.now()),
+    );
+    return () => {
+      clearTimeout(id);
+    };
+  }, [autoRetryAt]);
   const auto = useRef(false);
   const lastNoop = useRef<SweepAttempt | null>(null);
   // An interrupted take-out sale runs once per unlock, before any sweep (decision 27).
@@ -229,16 +344,29 @@ export function App() {
   const deployedCamp = useRef<string | null>(null);
   useEffect(() => {
     if (!view || !chain || !camp || auto.current || busy || sheetBusy) return;
+    // Nothing automatic runs on amounts that could not be read, or while it waits after a failure.
+    if (!view.entry.read || autoRetryAt !== 0) return;
     const run = async (label: string, task: () => Promise<void>) => {
       auto.current = true;
       setBusy(label);
       try {
         await task();
+        // The step is done: its result (a toast) shows from here, not the step's label.
+        setBusy(null);
+        autoFailures.current = 0;
+        // A step that went through clears the error an earlier attempt left.
+        const stale = autoError.current;
+        autoError.current = null;
+        if (stale !== null) setError((e) => (e === stale ? null : e));
         await refresh();
         // The RPC can lag a ledger behind the transaction; read again shortly.
         setTimeout(() => void refresh(), 6000);
       } catch (e) {
-        setError(oneLine(e, t.cantReach));
+        autoFailures.current += 1;
+        const text = errorText(e, t.errors);
+        autoError.current = text;
+        setError(text);
+        setAutoRetryAt(Date.now() + autoBackoff(autoFailures.current));
       } finally {
         setBusy(null);
         auto.current = false;
@@ -250,7 +378,7 @@ export function App() {
       void run(t.sending, async () => {
         const r = await chain.resumePendingSale(camp);
         if (r?.sold) say({ text: t.soldAtLeast(usd(r.minimum)), link: `${EXPLORER}/tx/${r.hash}` });
-        else if (r) say({ text: t.belowMinimum(BOND) });
+        else if (r) say({ text: t.keptWhere(BOND) });
       });
     } else if (
       deployedCamp.current !== camp &&
@@ -260,9 +388,22 @@ export function App() {
       void run(t.deploying, async () => {
         scene.current?.play("light");
         await chain.addTrustlines();
-        const r = await chain.deploy(camp);
+        // A deploy sent before a reload may have landed since the last read: it is not
+        // signed or sent again, and a deploy that fails because the camp now exists is done.
+        let hash: string | null = null;
+        if (!(await chain.isDeployed(camp))) {
+          try {
+            hash = (await chain.deploy(camp)).hash;
+          } catch (e) {
+            if (!(await chain.isDeployed(camp).catch(() => false))) throw e;
+          }
+        }
         deployedCamp.current = camp;
-        say({ text: t.campMade, link: `${EXPLORER}/tx/${r.hash}` });
+        say(
+          hash === null
+            ? { text: t.campMade }
+            : { text: t.campMade, link: `${EXPLORER}/tx/${hash}` },
+        );
         setSheet("pass");
       });
     } else if (
@@ -304,14 +445,45 @@ export function App() {
         }
       });
     }
-  }, [view, chain, camp, busy, sheetBusy, refresh, say, t]);
+  }, [view, chain, camp, busy, sheetBusy, refresh, say, t, autoRetryAt]);
+
+  // A camp with no pass whose only owner signature so far is the deploy (leaf 0): the pass
+  // sheet opens, as on the first run, also after a reload during or right after the deploy.
+  const passOffered = useRef<string | null>(null);
+  useEffect(() => {
+    if (phase !== "home" || !view?.campExists || camp === null || passOffered.current === camp) {
+      return;
+    }
+    passOffered.current = camp;
+    if (view.keeper === null && view.nextLeaf === 1 && sheet === null) setSheet("pass");
+  }, [phase, view, camp, sheet]);
+
+  // The sheets' code loads right after unlock, so the first tap never waits on the network.
+  useEffect(() => {
+    if (phase === "home") void sheets().catch(() => undefined);
+  }, [phase]);
+
+  /** Opens a sheet; a tap after a failed load tries again, so its error line goes. */
+  function openSheet(name: SheetName) {
+    setError((e) => (e === t.cantLoad ? null : e));
+    setSheet(name);
+  }
 
   async function create() {
     setBusy("…");
     try {
+      // A browser that already holds a camp (another tab made one) opens it instead.
+      if (await loadCamp(NETWORK)) {
+        setError(t.campExists);
+        setPhase("locked");
+        return;
+      }
       setOwner(await worker.open({ op: "create" }));
       setPhase("save");
       scene.current?.play("light");
+    } catch {
+      // The key worker's code did not load: nothing was made; a reload loads it again.
+      setError(t.cantLoad);
     } finally {
       setBusy(null);
     }
@@ -324,12 +496,14 @@ export function App() {
       v: 1,
       network: NETWORK,
       factory: DEPLOYMENT.contracts.factory,
+      ...(owner ? { entry: owner.entry } : {}),
       words,
     };
     const blob = new Blob([JSON.stringify(file, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `bondfire-camp-${NETWORK}.json`;
+    // Named after the camp's entry wallet, so two key files can be told apart.
+    a.download = `bondfire-camp-${NETWORK}${owner ? `-${owner.entry.slice(0, 6)}` : ""}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
     setPhase("open");
@@ -341,15 +515,40 @@ export function App() {
     let parsed: RecoveryFile;
     try {
       const raw = JSON.parse(await file.text()) as Partial<Record<keyof RecoveryFile, unknown>>;
-      if (raw.app !== "bondfire" || !Array.isArray(raw.words) || raw.network !== NETWORK)
-        throw new Error();
+      const problem = recoveryFileProblem(raw);
+      if (problem !== null) {
+        setError(
+          problem === "notAKey"
+            ? t.notAKey
+            : problem === "otherDeployment"
+              ? t.otherDeployment
+              : t.damagedKey,
+        );
+        return;
+      }
       parsed = raw as RecoveryFile;
     } catch {
       setError(t.notAKey);
       return;
     }
     const before = owner;
-    const reopened = await worker.open({ op: "fromWords", words: parsed.words });
+    // The key in use now, to put back if the owner keeps the camp this browser holds.
+    const previousSeed = before ? await worker.seed() : null;
+    let reopened: OwnerPublicInfo;
+    try {
+      reopened = await worker.open({ op: "fromWords", words: parsed.words });
+    } catch {
+      setError(t.damagedKey);
+      return;
+    }
+    const putBack = async () => {
+      if (previousSeed) await worker.open({ op: "load", seed: previousSeed });
+    };
+    if (parsed.entry !== undefined && parsed.entry !== reopened.entry) {
+      await putBack();
+      setError(t.damagedKey);
+      return;
+    }
     if (
       !restore &&
       before &&
@@ -359,18 +558,46 @@ export function App() {
       setError(t.otherCamp);
       return;
     }
+    replacing.current = false;
+    if (restore && (await storedSeedIs(NETWORK, await worker.seed())) === false) {
+      // Another camp is stored here: replace it only when the owner says so, naming both.
+      const stored = (await loadCamp(NETWORK))?.entry;
+      if (!window.confirm(t.replaceCamp(short(reopened.entry), stored ? short(stored) : null))) {
+        await putBack();
+        return;
+      }
+      replacing.current = true;
+    }
     restored.current = restore;
     setSheet(null);
     setOwner(reopened);
     setCamp(null);
     setView(null);
+    // The receipts shown belong to the camp that was open; the next camp loads its own.
+    setReceipts([]);
+    receiptsFor.current = null;
     prev.current = null;
     setPhase("pin");
     if (restore) say({ text: t.keyRestored });
   }
 
+  /** The owner agreed to replace the camp this browser holds with the one being restored. */
+  const replacing = useRef(false);
   async function setPin(pin: string) {
-    await saveCamp(NETWORK, await worker.seed(), pin, restored.current);
+    try {
+      await saveCamp(NETWORK, await worker.seed(), pin, {
+        restored: restored.current,
+        replace: replacing.current,
+        ...(owner ? { entry: owner.entry } : {}),
+      });
+    } catch (e) {
+      if (!(e instanceof CampExistsError)) throw e;
+      // Another tab stored a camp meanwhile: nothing was replaced; open that one.
+      setError(t.campExists);
+      setPhase("locked");
+      return;
+    }
+    replacing.current = false;
     setPhase("home");
     setSheet("wood");
   }
@@ -394,7 +621,9 @@ export function App() {
       if (!el?.closest(".sack-tip, .sack-hit")) setSackOpen(false);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSackOpen(false);
+      if (e.key !== "Escape") return;
+      setSackOpen(false);
+      sackButton.current?.focus();
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", key);
@@ -422,7 +651,7 @@ export function App() {
             : 3,
       logs: view.bonds === 0n ? 0 : Math.min(5, 1 + Math.floor(dollars(view.bonds) / 5)),
       wood: view.fuel === 0n ? 0 : Math.min(5, 1 + Math.floor(dollars(view.fuel) / 5)),
-      sack: view.entry.xlm > 0n || (view.entry.usdc ?? 0n) > 0n,
+      sack: view.entry.xlm > 0n || (view.entry.usdc ?? 0n) > 0n || (view.entry.ustry ?? 0n) > 0n,
       keeper: view.keeper !== null,
       presents,
       cracked: view.nextLeaf >= 900,
@@ -444,6 +673,17 @@ export function App() {
   );
 
   if (IN_APP.test(navigator.userAgent)) {
+    if (IOS.test(navigator.userAgent)) {
+      const here = `${location.origin}${location.pathname}`;
+      return (
+        <main className="inapp">
+          <h1>Bondfire</h1>
+          <p>{t.openInSafari}</p>
+          <p className="address">{here}</p>
+          <CopyButton text={here} label={t.copy} done={t.copied} />
+        </main>
+      );
+    }
     const url = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end`;
     return (
       <main className="inapp">
@@ -463,7 +703,9 @@ export function App() {
     phase === "open" ||
     phase === "pin" ||
     phase === "locked";
-  const sheetOpen = firstRun || (home && sheet !== null);
+  const common0 = chain && camp && view;
+  // Open means on screen: a sheet waiting for its first read hides nothing (the buttons stay).
+  const sheetOpen = firstRun || (home && sheet !== null && (sheet === "menu" || !!common0));
   // Testnet, first pass: the keeper would find no fuel until the first sweep has carried the
   // friendbot USDC into camp (it starts once the pass lands and takes about 15 s), so the
   // pass sheet says so instead of offering a run that can only answer "no buy". A held
@@ -488,10 +730,12 @@ export function App() {
           chain,
           camp,
           view,
+          // A sheet whose action is running cannot be closed (its receipt would be lost).
           onClose: () => {
-            setSheet(null);
+            if (!sheetBusy) setSheet(null);
           },
           onToast,
+          onReceipt: addLine,
           onRefresh: refresh,
           onBusy: (b: boolean) => {
             setSheetBusy(b);
@@ -502,7 +746,12 @@ export function App() {
       : null;
 
   return (
-    <ToastContext.Provider value={sheetOpen ? toast : null}>
+    <ToastContext.Provider
+      value={
+        // In an open sheet the step that runs now comes before a toast from an earlier one.
+        sheetOpen ? (home && busy !== null ? { text: busy } : toast) : null
+      }
+    >
       <main>
         <Stage
           mode={phase === "welcome" || phase === "loading" ? "landing" : "camp"}
@@ -535,32 +784,37 @@ export function App() {
                 t={t}
                 stale={stale}
                 nextRun={nextRun}
-                onRetry={() => void refresh()}
+                loopRunning={loopRunning}
+                onRetry={() => {
+                  setChainTry((n) => n + 1);
+                  void refresh();
+                }}
               />
               <nav className="plank" aria-label={t.menu}>
                 <button
                   type="button"
                   onClick={() => {
-                    setSheet("wood");
+                    openSheet("wood");
                   }}
+                  disabled={!view || sheetBusy}
                 >
                   {t.addWood}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setSheet("pass");
+                    openSheet("pass");
                   }}
-                  disabled={!view?.campExists}
+                  disabled={!view?.campExists || sheetBusy}
                 >
                   {t.pass}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setSheet("takeout");
+                    openSheet("takeout");
                   }}
-                  disabled={!view}
+                  disabled={!view || sheetBusy}
                 >
                   {t.takeOut}
                 </button>
@@ -569,8 +823,9 @@ export function App() {
                 type="button"
                 className="menu-button"
                 aria-label={t.menu}
+                disabled={sheetBusy}
                 onClick={() => {
-                  setSheet("menu");
+                  openSheet("menu");
                 }}
               >
                 <span />
@@ -581,6 +836,7 @@ export function App() {
                 <>
                   <button
                     type="button"
+                    ref={sackButton}
                     className="sack-hit"
                     aria-label={t.entryWallet}
                     aria-expanded={sackOpen}
@@ -596,16 +852,28 @@ export function App() {
                       <p className="amount">
                         {t.inEntryAmount(usd(view.entry.xlm), usd(view.entry.usdc ?? 0n))}
                       </p>
-                      <button
-                        type="button"
-                        className="wb"
-                        onClick={() => {
-                          setSackOpen(false);
-                          setSheet("send");
-                        }}
-                      >
-                        {t.sendToExchange}
-                      </button>
+                      {(view.entry.ustry ?? 0n) > 0n && (
+                        <p className="amount">
+                          {t.entryBonds(usd(view.entry.ustry ?? 0n), BOND_NAME)}
+                        </p>
+                      )}
+                      {toast && <ToastLine toast={toast} className="in-sheet" />}
+                      {/* Only the reserve and fee float left: no send is offered that cannot work. */}
+                      {entryHasSpare(view.entry, ENTRY_KEEPS) ? (
+                        <button
+                          type="button"
+                          className="wb"
+                          disabled={sheetBusy}
+                          onClick={() => {
+                            setSackOpen(false);
+                            setSheet("send");
+                          }}
+                        >
+                          {(view.entry.ustry ?? 0n) > 0n ? t.sackActions : t.sendToExchange}
+                        </button>
+                      ) : (
+                        <p>{t.nothingToSend}</p>
+                      )}
                     </div>
                   )}
                 </>
@@ -624,6 +892,28 @@ export function App() {
               {error && (
                 <p className="error-line" role="alert">
                   {error}{" "}
+                  {error === autoError.current && autoRetryAt !== 0 && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        setAutoRetryAt(0);
+                      }}
+                    >
+                      {t.retry}
+                    </button>
+                  )}{" "}
+                  {error === t.cantLoad && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        location.reload();
+                      }}
+                    >
+                      {t.reload}
+                    </button>
+                  )}{" "}
                   <button
                     type="button"
                     className="link"
@@ -686,34 +976,46 @@ export function App() {
           />
         )}
         {home && (
-          <Suspense fallback={null}>
-            {sheet === "wood" && common && <AddWoodSheet {...common} />}
-            {sheet === "pass" && common && (
-              <PassSheet {...common} scene={scene.current} woodComing={woodComing} />
-            )}
-            {(sheet === "takeout" || sheet === "send") && common && (
-              <TakeOutSheet
-                {...common}
-                scene={scene.current}
-                sendOnly={sheet === "send"}
-                onTakeOut={() => {
-                  tookOut.current = true;
-                }}
-              />
-            )}
-            {sheet === "menu" && (
-              <MenuSheet
-                t={t}
-                view={view}
-                chain={chain}
-                receipts={receipts}
-                onClose={() => {
-                  setSheet(null);
-                }}
-                onRestore={(f) => void openFile(f, true)}
-              />
-            )}
-          </Suspense>
+          <LoadBoundary
+            key={boundaryKey}
+            onFail={() => {
+              // The sheet's code did not load: the scene and buttons stay, the error says so,
+              // and the next tap loads it again.
+              setSheet(null);
+              setError(t.cantLoad);
+              setSheetsSet(lazySheets());
+              setBoundaryKey((k) => k + 1);
+            }}
+          >
+            <Suspense fallback={null}>
+              {sheet === "wood" && common && <sheetsSet.AddWoodSheet {...common} />}
+              {sheet === "pass" && common && (
+                <sheetsSet.PassSheet {...common} scene={scene.current} woodComing={woodComing} />
+              )}
+              {(sheet === "takeout" || sheet === "send") && common && (
+                <sheetsSet.TakeOutSheet
+                  {...common}
+                  scene={scene.current}
+                  sendOnly={sheet === "send"}
+                  onTakeOut={() => {
+                    tookOut.current = true;
+                  }}
+                />
+              )}
+              {sheet === "menu" && (
+                <sheetsSet.MenuSheet
+                  t={t}
+                  view={view}
+                  chain={chain}
+                  receipts={receipts}
+                  onClose={() => {
+                    setSheet(null);
+                  }}
+                  onRestore={(f) => void openFile(f, true)}
+                />
+              )}
+            </Suspense>
+          </LoadBoundary>
         )}
       </main>
     </ToastContext.Provider>
@@ -722,50 +1024,33 @@ export function App() {
 
 const toHexStr = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
-/** Camp value: USTRY at the RedStone NAV plus USDC fuel; null when NAV is unavailable. */
-export function campValue(v: CampView): bigint | null {
-  if (!v.nav) return null;
-  return (v.bonds * v.nav.nav7) / 10_000_000n + v.fuel;
-}
-
-/**
- * The line under the bonds, from values the chain or the service report:
- * `next buy` with the day the spending window reopens when the week's limit
- * is spent; otherwise the minutes to the service's next keeper run when it
- * says (a run, not a promised buy: the run may still skip the camp), else
- * no number.
- */
-function nextBuy(v: CampView, t: T, nextRun: number | null): string {
-  if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
-  if (v.fuel < 10_000_000n) return `${t.nextBuy} · ${t.needWood}`;
-  if (v.remaining !== null && v.remaining < 10_000_000n) {
-    return `${t.nextBuy} · ${
-      v.reopensAt === null
-        ? t.onNextRun
-        : t.limitReopens(new Date(v.reopensAt).toLocaleDateString("en-US", { weekday: "short" }))
-    }`;
-  }
-  if (nextRun !== null && nextRun > Date.now()) {
-    return `${t.nextRun} · ${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;
-  }
-  return `${t.nextBuy} · ${t.onNextRun}`;
-}
-
 function Numbers(props: {
   view: CampView | null;
   t: T;
   stale: number | null;
   nextRun: number | null;
+  loopRunning: boolean;
   onRetry: () => void;
 }) {
   const { view, t } = props;
   if (!view) {
-    // Loading shows grey bars, never 0.
+    // Loading shows grey bars, never 0; a failed first read says so, with a retry.
     return (
-      <div className="numbers" aria-busy="true" role="img" aria-label={t.loading}>
-        <span className="bar big" />
-        <span className="bar mid" />
-        <span className="bar" />
+      <div className="numbers">
+        <div className="bars" aria-busy="true" role="img" aria-label={t.loading}>
+          <span className="bar big" />
+          <span className="bar mid" />
+          <span className="bar" />
+        </div>
+        {props.stale === null && <p className="small">{t.readingCamp}</p>}
+        {props.stale !== null && (
+          <p className="small" role="alert">
+            {t.cantReach}{" "}
+            <button type="button" className="link small" onClick={props.onRetry}>
+              {t.retry}
+            </button>
+          </p>
+        )}
       </div>
     );
   }
@@ -778,15 +1063,21 @@ function Numbers(props: {
         target="_blank"
         rel="noreferrer"
       >
-        {value === null ? t.navUnavailable : `$${usd(value)}`}
+        {value === null ? (
+          t.navUnavailable
+        ) : (
+          <>
+            ${usd(value)} <small>{t.inCamp}</small>
+          </>
+        )}
       </a>
       <span className="mid">
         {usd(view.bonds)} {t.bonds}
       </span>
-      <span className="small">{nextBuy(view, t, props.nextRun)}</span>
+      <span className="small">{nextBuy(view, t, props.nextRun, props.loopRunning)}</span>
       {props.stale !== null && (
         <button type="button" className="link small" onClick={props.onRetry}>
-          {t.updated(Math.max(1, Math.round((Date.now() - props.stale) / 60_000)))}
+          {t.updated(Math.floor((Date.now() - props.stale) / 60_000))}
         </button>
       )}
     </div>
@@ -873,7 +1164,11 @@ function Steps(props: { t: T }) {
       });
   }, []);
   const steps: [string, string, { rows: readonly string[]; map: Record<string, string> }][] = [
-    [t.step1Title, t.step1, { rows: SACK, map: SACK_MAP }],
+    [
+      t.step1Title,
+      IS_TESTNET ? t.step1Test(String(CARRY_MAX / UNIT)) : t.step1(String(CARRY_MAX / UNIT)),
+      { rows: SACK, map: SACK_MAP },
+    ],
     [t.step2Title, t.step2(BOND_NAME), { rows: LANTERNS, map: LANTERN_MAP }],
     [t.step3Title, t.step3(BOND_NAME), ICONS.sled],
   ];
@@ -895,9 +1190,12 @@ function Steps(props: { t: T }) {
         ))}
       </ol>
       <p className="fine">
-        {t.fine}
+        {t.fine} {t.earns}
         {IS_TESTNET && ` ${t.fineTestnet}`}
-        {mode !== null && ` ${t.keeperHere(mode)}`}
+        {mode !== null && ` ${t.keeperHere(mode)}`} {t.source}{" "}
+        <a href={REPOSITORY} target="_blank" rel="noreferrer">
+          {REPOSITORY.replace("https://", "")}
+        </a>
       </p>
     </section>
   );
@@ -911,7 +1209,12 @@ function PinSheet(props: {
   onFile: ((file: File) => void) | null;
 }) {
   const [pin, setPin] = useState("");
+  const [shown, setShown] = useState(false);
   const { t } = props;
+  // A wrong PIN clears the field, so the next try starts empty.
+  useEffect(() => {
+    if (props.error !== null) setPin("");
+  }, [props.error]);
   return (
     <Sheet title={props.title}>
       <form
@@ -923,16 +1226,25 @@ function PinSheet(props: {
       >
         <input
           className="pin"
+          type={shown ? "text" : "password"}
           inputMode="numeric"
           autoComplete="off"
-          pattern="\d{6}"
-          maxLength={6}
           aria-label={props.title}
           value={pin}
           onChange={(e) => {
-            setPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+            setPin(pinDigits(e.target.value));
           }}
         />
+        <button
+          type="button"
+          className="wb"
+          aria-pressed={shown}
+          onClick={() => {
+            setShown(!shown);
+          }}
+        >
+          {shown ? t.hidePin : t.showPin}
+        </button>
         <button type="submit" className="wb primary" disabled={!isPin(pin)}>
           OK
         </button>
@@ -956,7 +1268,7 @@ function PinSheet(props: {
           />
         </label>
       )}
-      {props.onFile && <p className="muted">{t.restoreHint}</p>}
+      {props.onFile && <p className="muted">{t.forgotPin}</p>}
     </Sheet>
   );
 }

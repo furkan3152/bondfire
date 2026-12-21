@@ -11,6 +11,7 @@ import {
 
 import { sprite } from "../scene/art.ts";
 import { IS_TESTNET } from "../env.ts";
+import { isNetworkFailure } from "./errors.ts";
 
 export interface Toast {
   text: string;
@@ -22,8 +23,27 @@ export const ToastContext = createContext<Toast | null>(null);
 
 export function ToastLine(props: { toast: Toast | null; className?: string }) {
   const { toast } = props;
+  const line = useRef<HTMLDivElement>(null);
+  // In a sheet the line sits under everything else: a new one is scrolled into view, and
+  // again when the lines above it grow (a balance line that wraps pushes it down).
+  const inSheet = props.className?.includes("in-sheet") === true;
+  const shown = toast !== null;
+  useEffect(() => {
+    const el = line.current;
+    if (!inSheet || !shown || el === null) return;
+    el.scrollIntoView({ block: "nearest" });
+    const body = el.parentElement;
+    if (body === null || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      el.scrollIntoView({ block: "nearest" });
+    });
+    watch.observe(body);
+    return () => {
+      watch.disconnect();
+    };
+  }, [inSheet, shown, toast?.text, toast?.link]);
   return (
-    <div className={`toast ${props.className ?? ""}`} role="status" aria-live="polite">
+    <div ref={line} className={`toast ${props.className ?? ""}`} role="status" aria-live="polite">
       {toast &&
         (toast.link ? (
           <a href={toast.link} target="_blank" rel="noreferrer">
@@ -48,29 +68,60 @@ export function NetworkBadge(props: { className?: string }) {
 /**
  * A parchment sheet: the side panel on desktop, rising from below on a
  * phone. Modal, so focus stays inside; without `onClose` it cannot be
- * dismissed (the first-run steps).
+ * dismissed (the first-run steps). When it goes, focus returns to what had
+ * it before (the button that opened it).
  */
 export function Sheet(props: {
   title: string;
   onClose?: () => void;
   closeLabel?: string;
   className?: string;
+  /** An action runs: the sheet cannot be closed (X disabled, Escape ignored) until it ends. */
+  busy?: boolean;
+  /**
+   * False: shown without making the rest of the page inert, so a window
+   * another library opens above it (the gift page's wallet picker) can be used.
+   */
+  modal?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const toast = useContext(ToastContext);
+  const modal = props.modal !== false;
   useEffect(() => {
     const d = ref.current;
-    if (d && !d.open) d.showModal();
-  }, []);
+    const opener = document.activeElement;
+    if (d && !d.open) {
+      if (modal) d.showModal();
+      else d.show();
+    }
+    return () => {
+      // The dialog is removed without close(), so the browser does not restore focus itself.
+      // The opener can stay hidden for a moment (the plank shows once the camera is home):
+      // it is tried again for about two seconds.
+      if (!(opener instanceof HTMLElement) || opener === document.body) return;
+      let tries = 0;
+      const give = () => {
+        if (!opener.isConnected || tries++ > 20) return;
+        if (document.activeElement !== null && document.activeElement !== document.body) return;
+        opener.focus();
+        if (document.activeElement !== opener) window.setTimeout(give, 100);
+      };
+      give();
+    };
+  }, [modal]);
   return (
     <dialog
       ref={ref}
       className={`sheet parch ${props.className ?? ""}`}
       aria-label={props.title}
+      onKeyDown={(e) => {
+        // A browser lets a dialog's cancel be prevented only once; Escape is stopped here first.
+        if (e.key === "Escape" && props.busy === true) e.preventDefault();
+      }}
       onCancel={(e) => {
         e.preventDefault();
-        props.onClose?.();
+        if (props.busy !== true) props.onClose?.();
       }}
     >
       <header className="sheet-head">
@@ -81,6 +132,7 @@ export function Sheet(props: {
             type="button"
             className="x"
             aria-label={props.closeLabel ?? "Close"}
+            disabled={props.busy === true}
             onClick={props.onClose}
           >
             ×
@@ -99,11 +151,33 @@ export function Sheet(props: {
  * Hold for 0.8 s to sign (SPEC 5.2). A bright bar grows from left to right
  * along the bottom while it is held; Enter or Space confirms without a hold.
  */
-export function HoldButton(props: { label: string; disabled?: boolean; onHold: () => void }) {
+export function HoldButton(props: {
+  label: string;
+  disabled?: boolean;
+  onHold: () => void;
+  /** Shown for a moment after a press that ended too soon. */
+  hint?: string;
+}) {
   const [progress, setProgress] = useState(0);
+  const [hint, setHint] = useState(false);
   const timer = useRef<number | null>(null);
   const started = useRef(0);
+  const hintTimer = useRef(0);
+  useEffect(
+    () => () => {
+      clearTimeout(hintTimer.current);
+    },
+    [],
+  );
   const stop = () => {
+    if (timer.current !== null) {
+      // Released before the bar was full: say that it needs a hold.
+      setHint(true);
+      clearTimeout(hintTimer.current);
+      hintTimer.current = window.setTimeout(() => {
+        setHint(false);
+      }, 1800);
+    }
     if (timer.current !== null) cancelAnimationFrame(timer.current);
     timer.current = null;
     setProgress(0);
@@ -113,7 +187,9 @@ export function HoldButton(props: { label: string; disabled?: boolean; onHold: (
     // Whole sixteenths, so the bar steps like a pixel bar.
     setProgress(Math.floor(p * 16) / 16);
     if (p >= 1) {
-      stop();
+      if (timer.current !== null) cancelAnimationFrame(timer.current);
+      timer.current = null;
+      setProgress(0);
       props.onHold();
       return;
     }
@@ -141,9 +217,46 @@ export function HoldButton(props: { label: string; disabled?: boolean; onHold: (
         }
       }}
     >
-      <span>{props.label}</span>
+      <span>{hint && props.hint !== undefined ? props.hint : props.label}</span>
     </button>
   );
+}
+
+/**
+ * Arrow keys inside a radio group or tab list: move to the next (or
+ * previous) enabled item, wrapping, and choose it, as those roles promise.
+ */
+export function arrowChoose(e: {
+  key: string;
+  currentTarget: HTMLElement;
+  target: EventTarget;
+  preventDefault: () => void;
+}): void {
+  const step =
+    e.key === "ArrowRight" || e.key === "ArrowDown"
+      ? 1
+      : e.key === "ArrowLeft" || e.key === "ArrowUp"
+        ? -1
+        : 0;
+  if (step === 0) return;
+  const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (b) => !b.disabled,
+  );
+  const next = nextIndex(
+    items.findIndex((b) => b === e.target),
+    step,
+    items.length,
+  );
+  if (next === null) return;
+  e.preventDefault();
+  items[next]?.focus();
+  items[next]?.click();
+}
+
+/** The index an arrow key moves to among `count` items, wrapping; null when there is none. */
+export function nextIndex(current: number, step: 1 | -1, count: number): number | null {
+  if (count === 0 || current < 0) return null;
+  return (current + step + count) % count;
 }
 
 /** A sprite drawn on the scene grid: one canvas pixel is one scene pixel. */
@@ -202,9 +315,27 @@ export const usd = (units: bigint): string => {
   return `${units < 0n ? "-" : ""}${s.slice(0, -7)}.${s.slice(-7, -5)}`;
 };
 
+/**
+ * A price cap with four decimals, rounded up: an "at most" figure on a
+ * signing sheet is never below the limit the chain enforces.
+ */
+export const priceCap = (units: bigint): string => {
+  const up = (units + 999n) / 1000n;
+  const s = up.toString().padStart(5, "0");
+  return `${s.slice(0, -4)}.${s.slice(-4)}`;
+};
+
+/** A day with its date, e.g. "Mon, Dec 28" (never a weekday alone, which reads as today). */
+export const dayDate = (ms: number): string =>
+  new Date(ms).toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" });
+
+/** A full date, e.g. "Jan 18, 2027". */
+export const fullDate = (ms: number): string =>
+  new Date(ms).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
+
 /** The one-line error of SPEC 5.2 for a failure; a network failure reads `Can't reach Stellar.` */
 export function oneLine(e: unknown, cantReach: string): string {
-  if (e instanceof TypeError && /fetch|network|load/i.test(e.message)) return cantReach;
+  if (isNetworkFailure(e)) return cantReach;
   // The RPC client throws a JSON-RPC error as a plain `{ code, message }` object.
   const text =
     e instanceof Error

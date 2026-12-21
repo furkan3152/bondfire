@@ -1,22 +1,43 @@
 /** The sheets: Add wood, Keeper's pass, Take out, and the menu (SPEC 5.2). */
-import type { SaleOffer, TakeOutPlan } from "@bondfire/core/entry";
+import type { ContractCall, ExchangeSendPreview } from "@bondfire/core";
+import {
+  AlreadyLandedError,
+  NothingToSendError,
+  ledgerDate,
+  passValidUntil,
+  type SaleOffer,
+  type TakeOutPlan,
+} from "@bondfire/core/entry";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import wallets from "../../../../config/wallets.json";
 import type { CampChain } from "../chain/camp.ts";
-import { FUNDING_MIN, UNIT, type CampView } from "../chain/constants.ts";
-import { BOND, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "../env.ts";
+import {
+  CARRY_MAX,
+  ENTRY_KEEPS,
+  FUNDING_MIN,
+  KEEPER_PERIOD,
+  UNIT,
+  type CampView,
+} from "../chain/constants.ts";
+import { samePassAction } from "../chain/decode.ts";
+import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "../env.ts";
 import type { Scene } from "../scene/scene.ts";
 import {
   CopyButton,
   HoldButton,
   Sheet,
+  arrowChoose,
+  fullDate,
   groups,
-  oneLine,
+  priceCap,
   short,
   usd,
   type Toast,
 } from "./common.tsx";
+import { errorText, sendNotLanded } from "./errors.ts";
+import { woodLines } from "./home.ts";
+import { memoLabel } from "./receipts.ts";
 import {
   PracticeFailure,
   PracticeRefusal,
@@ -46,6 +67,8 @@ interface Common {
   view: CampView;
   onClose: () => void;
   onToast: (t: Toast) => void;
+  /** A landed transaction for the proof board's receipts (kept per camp across reloads). */
+  onReceipt: (line: Toast) => void;
   onRefresh: () => Promise<void>;
   /** Pauses the app's automatic sweep while a sheet action runs. */
   onBusy: (busy: boolean) => void;
@@ -61,6 +84,7 @@ interface Line {
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
+const account = (id: string) => `${EXPLORER}/account/${id}`;
 const contract = (id: string) => `${EXPLORER}/contract/${id}`;
 
 /** The contract whose check refused a rogue request: the policy, the guard or the camp itself. */
@@ -75,12 +99,25 @@ const controlLink =
           ? contract(camp)
           : undefined;
 
+/** A failure whose message is already the sentence to show. */
+class SheetError extends Error {}
+
+/** Turns a ledger into a short time or date, from the view's network time. */
+const whenOf =
+  (view: Pick<CampView, "ledger" | "ledgerAt">) =>
+  (ledger: number): string => {
+    const ms = ledgerDate(ledger, view.ledger, view.ledgerAt);
+    return ms - view.ledgerAt < 86_400_000
+      ? new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+      : fullDate(ms);
+  };
+
 /**
  * Runs an action with the pending line of SPEC 5.2 and a one-line error. The
  * line names what is going on (`label`); the task moves it on with `step`,
  * so a wait after the receipt (re-reading the camp) is not shown as a send.
  */
-function useAction(t: T, onBusy: (busy: boolean) => void) {
+function useAction(t: T, onBusy: (busy: boolean) => void, when?: (ledger: number) => string) {
   const [pending, setPending] = useState<{ label: string; slow: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = async (label: string, task: (step: (label: string) => void) => Promise<void>) => {
@@ -92,13 +129,15 @@ function useAction(t: T, onBusy: (busy: boolean) => void) {
     }, 20_000);
     try {
       await task((next) => {
-        setPending((p) => p && { ...p, label: next });
+        setPending((p) => p && { label: next, slow: false });
       });
     } catch (e) {
       setError(
-        e instanceof PracticeRefusal || e instanceof PracticeFailure
-          ? practiceErrorText(e, t)
-          : oneLine(e, t.cantReach),
+        e instanceof SheetError
+          ? e.message
+          : e instanceof PracticeRefusal || e instanceof PracticeFailure
+            ? practiceErrorText(e, t)
+            : errorText(e, t.errors, when),
       );
     } finally {
       clearTimeout(slow);
@@ -114,8 +153,14 @@ function Pending(props: {
   pending: { label: string; slow: boolean } | null;
   error: string | null;
 }) {
+  const line = useRef<HTMLDivElement>(null);
+  const label = props.pending === null ? null : props.pending.slow ? "slow" : props.pending.label;
+  // A sheet taller than the screen keeps its status in view: a tap shows something at once.
+  useEffect(() => {
+    if (label !== null || props.error !== null) line.current?.scrollIntoView({ block: "nearest" });
+  }, [label, props.error]);
   return (
-    <div className="pending" role="status" aria-live="polite">
+    <div ref={line} className="pending" role="status" aria-live="polite">
       {props.pending && (props.pending.slow ? props.t.stillWorking : props.pending.label)}
       {props.error && (
         <span className="warn" role="alert">
@@ -162,12 +207,15 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
 export function AddWoodSheet(p: Common) {
   const { t, view } = p;
   const [tab, setTab] = useState<"exchange" | "wallets">("exchange");
+  // Two actions, so each one's progress and error show next to its own button.
+  const fuel = useAction(t, p.onBusy);
   const act = useAction(t, p.onBusy);
+  const busy = fuel.busy || act.busy;
   const entry = p.chain.owner.entry;
   const xlm = view.entry.xlm;
   return (
-    <Sheet title={t.addWood} onClose={p.onClose} closeLabel={t.close}>
-      <div role="tablist" className="tabs" aria-label={t.addWood}>
+    <Sheet title={t.addWood} onClose={p.onClose} closeLabel={t.close} busy={busy}>
+      <div role="tablist" className="tabs" aria-label={t.addWood} onKeyDown={arrowChoose}>
         <button
           type="button"
           role="tab"
@@ -198,11 +246,10 @@ export function AddWoodSheet(p: Common) {
               <button
                 type="button"
                 className="wb"
-                disabled={act.busy}
+                disabled={busy}
                 onClick={() =>
-                  void act.run(t.askingFriendbot, async (step) => {
+                  void fuel.run(t.askingFriendbot, async (step) => {
                     await p.chain.friendbot();
-                    p.onToast({ text: t.friendbot });
                     step(t.readingCamp);
                     await p.onRefresh();
                   })
@@ -211,6 +258,7 @@ export function AddWoodSheet(p: Common) {
                 {t.testFuel}
               </button>
               <p className="muted">{t.friendbot}</p>
+              <Pending t={t} pending={fuel.pending} error={fuel.error} />
             </section>
           )}
           <p className="address">{groups(entry)}</p>
@@ -218,14 +266,26 @@ export function AddWoodSheet(p: Common) {
             <Qr text={entry} label={entry} />
             <CopyButton text={entry} label={t.copy} done={t.copied} />
           </div>
-          <p>{t.sendAtLeast(usd(FUNDING_MIN))}</p>
+          {woodLines(t, {
+            testnet: IS_TESTNET,
+            campExists: view.campExists,
+            minimum: whole(FUNDING_MIN),
+            keeps: usd(ENTRY_KEEPS),
+            carry: whole(CARRY_MAX),
+          }).map((line, i) => (
+            <p key={line} className={i === 0 && !view.campExists ? undefined : "muted"}>
+              {line}
+            </p>
+          ))}
           <p className="muted">{t.entryNotPq}</p>
           <p className="strong" role="status">
-            {!view.entry.exists || xlm === 0n
-              ? t.waitingXlm
-              : xlm < FUNDING_MIN && !view.campExists
-                ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
-                : `${t.inEntry}: ${usd(xlm)} XLM`}
+            {!view.entry.read
+              ? t.cantReach
+              : !view.entry.exists || xlm === 0n
+                ? t.waitingXlm
+                : xlm < FUNDING_MIN && !view.campExists
+                  ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
+                  : `${t.inEntry}: ${usd(xlm)} XLM`}
           </p>
           {view.held && (view.entry.usdc ?? 0n) > 0n && (
             <>
@@ -233,12 +293,13 @@ export function AddWoodSheet(p: Common) {
               <button
                 type="button"
                 className="wb"
-                disabled={act.busy}
+                disabled={busy}
                 onClick={() =>
                   void act.run(t.sending, async (step) => {
                     // The user's explicit confirmation ends the exit hold (decision 27).
                     const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
                     if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
+                    else if (r.skipped === "feeFloat") p.onToast({ text: t.addXlm });
                     else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
                     step(t.readingCamp);
                     await p.onRefresh();
@@ -258,6 +319,7 @@ export function AddWoodSheet(p: Common) {
             <CopyButton text={p.camp} label={t.copy} done={t.copied} />
           </div>
           <p>{t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))}</p>
+          <p className="warn">{t.usdcOnlyHere}</p>
           <p className="muted">{t.varial}</p>
           <a className="wb" href={`/gift.html?c=${p.camp}`} target="_blank" rel="noreferrer">
             {t.connect}
@@ -269,11 +331,18 @@ export function AddWoodSheet(p: Common) {
   );
 }
 
-function describeOutcome(o: PracticeOutcome, t: T, modelId: string | null): Line[] {
+function describeOutcome(
+  o: PracticeOutcome,
+  t: T,
+  modelId: string | null,
+  /** When the pass starts, for a run that found it not in force yet. */
+  startDate: string | null,
+): Line[] {
   if (o.result === "skipped") {
     // Rule skips carry the rule's cause after `grace_`; one sentence covers them.
     const key = o.reason?.startsWith("grace_") ? "grace" : (o.reason ?? "");
-    const why = t.skipReasons[key];
+    const why =
+      key === "not_yet_valid" && startDate !== null ? t.notYetUntil(startDate) : t.skipReasons[key];
     return [{ text: why === undefined ? t.waiting : t.noBuy(why) }];
   }
   const r = o.record?.record;
@@ -287,6 +356,7 @@ function describeOutcome(o: PracticeOutcome, t: T, modelId: string | null): Line
   } else out.push({ text: t.waiting });
   out.push({ text: who });
   if (r?.note) out.push({ text: r.note });
+  if (o.result === "bought") out.push({ text: t.dipNote, note: true });
   return out;
 }
 
@@ -301,6 +371,8 @@ export function PassSheet(
   const pass = view.keeper;
   const [weekly, setWeekly] = useState(pass ? pass.weeklyLimit / UNIT : 10n);
   const [ceiling, setCeiling] = useState<bigint | null>(null);
+  const [ceilingFailed, setCeilingFailed] = useState(false);
+  const [ceilingTry, setCeilingTry] = useState(0);
   const [results, setResults] = useState<Line[]>([]);
   // Testnet: read from the service's health route. Mainnet: nothing is published, so nothing is claimed.
   const [mode, setMode] = useState<KeeperMode | null>(null);
@@ -308,13 +380,32 @@ export function PassSheet(
   // `Buy by rule now`: offered when the service has that route and the model just chose to wait.
   const [ruleRoute, setRuleRoute] = useState(false);
   const [modelWaited, setModelWaited] = useState(false);
-  const act = useAction(t, p.onBusy);
-  const signer = useSigner(t, p.chain.worker, view.ledger);
+  const act = useAction(t, p.onBusy, whenOf(view));
+  const signer = useSigner(t, p.chain.worker, view);
   const published = pass?.agentKeyHash === DEPLOYMENT.agent.keyHash;
 
+  // The figure shown before signing; `sign` reads it again at the moment of the hold.
   useEffect(() => {
-    void p.chain.defaultCeiling().then(setCeiling, () => undefined);
-  }, [p.chain]);
+    let live = true;
+    p.chain.defaultCeiling().then(
+      (c) => {
+        if (!live) return;
+        setCeiling(c);
+        setCeilingFailed(false);
+      },
+      () => {
+        if (live) setCeilingFailed(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [p.chain, ceilingTry]);
+  // A failed read is tried again on the app's next successful poll.
+  useEffect(() => {
+    if (ceilingFailed) setCeilingTry((n) => n + 1);
+    // Only a new poll retries; the flag itself does not.
+  }, [view.readAt]);
   useEffect(() => {
     if (!IS_TESTNET) return;
     // Whether the testnet keeper has a model to call (the service's health route).
@@ -325,27 +416,84 @@ export function PassSheet(
     });
   }, []);
 
-  // A pass runs 28 days (under MAX_GRANT, about 31 days).
-  const days = 28;
-  const until = new Date(Date.now() + days * 864e5);
-  const validUntil = view.ledger + Math.floor((days * 86_400) / 6);
-  // A pass in force shows its own terms; the new terms appear in the sign sheet.
-  const shownUntil = pass ? new Date(Date.now() + (pass.validUntil - view.ledger) * 6000) : until;
+  const date = (ledger: number) => fullDate(ledgerDate(ledger, view.ledger, view.ledgerAt));
+  // A pass runs PASS_DAYS (28) days at the contracts' 5 s a ledger, under MAX_GRANT (31 days).
+  const validUntil = passValidUntil(view.ledger);
   const renewing = pass !== null && weekly === pass.weeklyLimit / UNIT;
+  // A grant after a buy starts a week after that buy (swap guard `not_before`); an update keeps it.
+  const nextStart = view.buys > 0 ? view.lastBuyLedger + KEEPER_PERIOD : 0;
+  const startsLater = nextStart > view.ledger ? date(nextStart) : null;
 
-  const sign = (renew: boolean) =>
+  /**
+   * A pass, a change or a revoke. A request signed earlier that may still land
+   * is finished instead of signing a new one when it is the same action;
+   * otherwise nothing is signed until it expires. After a failure the camp is
+   * read again: when the pass landed after all, that is what is shown.
+   */
+  const ownerPass = (
+    wanted: { revoke: true } | { revoke: false; weekly: bigint; renew: boolean },
+    done: string,
+  ) =>
     act.run(t.signing, async (step) => {
-      if (ceiling === null) throw new Error("Price not read yet.");
-      const call = p.chain.passCall(p.camp, weekly * UNIT, ceiling, validUntil, renew);
+      const pending = await p.chain.pendingOwnerCall(p.camp);
+      if (pending !== null) {
+        if (!samePassAction(pending.call, p.camp, wanted)) {
+          throw new SheetError(t.errors.waiting(whenOf(view)(pending.expiration)));
+        }
+        step(t.sending);
+        const r = await p.chain.finishPendingOwnerCall(p.camp);
+        if (r !== null) p.onToast({ text: done, link: tx(r.hash) });
+        step(t.readingCamp);
+        await p.onRefresh();
+        return;
+      }
+      let call: ContractCall;
+      const notes: string[] = [];
+      if (wanted.revoke) {
+        call = p.chain.revokeCall(p.camp);
+        // Sending the keeper home after a buy: a new pass then waits a week from that buy.
+        if (startsLater !== null) notes.push(t.newPassWaits(startsLater));
+      } else {
+        step(t.readingPrice);
+        // The ceiling of this moment (testnet: after the practice pool is moved back to its target).
+        const fresh = await p.chain.signingCeiling();
+        setCeiling(fresh);
+        call = p.chain.passCall(p.camp, wanted.weekly * UNIT, fresh, validUntil, wanted.renew);
+        if (!wanted.renew && startsLater !== null) notes.push(t.passStarts(startsLater));
+        step(t.signing);
+      }
       let hash = "";
-      await signer.sign({ kind: "pass", camp: p.camp, call }, 1, async () => {
-        p.scene?.play("sign");
-        hash = (await p.chain.ownerCall(p.camp, call)).hash;
-      });
-      p.onToast({ text: t.granted, link: tx(hash) });
+      try {
+        await signer.sign({ kind: "pass", camp: p.camp, call, notes }, 1, async () => {
+          p.scene?.play("sign");
+          hash = (await p.chain.ownerCall(p.camp, call)).hash;
+        });
+      } catch (error) {
+        if (error instanceof AlreadyLandedError || (await passLanded(wanted))) {
+          p.onToast({ text: done });
+          step(t.readingCamp);
+          await p.onRefresh();
+          return;
+        }
+        // The card shows what the chain holds now (another window may have changed the pass).
+        await p.onRefresh().catch(() => undefined);
+        throw error;
+      }
+      p.onToast({ text: done, link: tx(hash) });
       step(t.readingCamp);
       await p.onRefresh();
     });
+
+  /** Whether the chain now shows what was asked (a retried or resubmitted request that landed). */
+  const passLanded = async (
+    wanted: { revoke: true } | { revoke: false; weekly: bigint; renew: boolean },
+  ): Promise<boolean> => {
+    const now = await p.chain.passNow(p.camp).catch(() => undefined);
+    if (now === undefined) return false;
+    if (wanted.revoke) return pass !== null && now === null;
+    if (now === null || now.weeklyLimit !== wanted.weekly * UNIT) return false;
+    return pass === null || now.validUntil > pass.validUntil || now.maxPrice !== pass.maxPrice;
+  };
 
   const practice = async (path: KeeperRoute, step: (label: string) => void) => {
     const body = await p.chain.practice<unknown>(path, {
@@ -354,12 +502,15 @@ export function PassSheet(
       body: JSON.stringify({ camp: p.camp }),
     });
     const outcomes = readOutcomes(path, body);
-    setResults(outcomes.flatMap((o) => describeOutcome(o, t, modelId)));
+    const starts = pass?.notBefore ?? null;
+    const startDate = starts !== null && starts > view.ledger ? date(starts) : null;
+    const lines = outcomes.flatMap((o) => describeOutcome(o, t, modelId, startDate));
+    setResults(lines.length > 0 ? lines : [{ text: t.ranNothing }]);
     setModelWaited(modelChoseToWait(path, outcomes));
     const bought = outcomes.find((o) => o.result === "bought");
     if (bought) {
       p.scene?.play("buy");
-      const line = describeOutcome(bought, t, modelId)[0];
+      const line = describeOutcome(bought, t, modelId, null)[0];
       if (line) p.onToast(line);
     }
     step(t.readingCamp);
@@ -367,12 +518,18 @@ export function PassSheet(
   };
 
   return (
-    <Sheet title={t.pass} onClose={p.onClose} closeLabel={t.close}>
+    <Sheet title={t.pass} onClose={p.onClose} closeLabel={t.close} busy={act.busy}>
       <div className="card pass-card">
+        {pass === null && <span className="strong">{t.noPassInForce}</span>}
         <strong>{t.keeperMayBuy}</strong>
         <div className="row">
           <span>{t.upTo(String(weekly))}</span>
-          <div className="chips" role="radiogroup" aria-label={t.upTo(String(weekly))}>
+          <div
+            className="chips"
+            role="radiogroup"
+            aria-label={t.upTo(String(weekly))}
+            onKeyDown={arrowChoose}
+          >
             {[5n, 10n, 25n].map((w) => (
               <button
                 key={String(w)}
@@ -380,6 +537,7 @@ export function PassSheet(
                 role="radio"
                 aria-checked={weekly === w}
                 aria-label={`$${String(w)}`}
+                disabled={act.busy}
                 onClick={() => {
                   setWeekly(w);
                 }}
@@ -390,21 +548,41 @@ export function PassSheet(
           </div>
         </div>
         <span>
-          {ceiling === null && !pass ? (
-            <span className="bar" role="img" aria-label={t.loading} />
+          {pass !== null ? (
+            t.paysAtMost(priceCap(pass.maxPrice))
+          ) : ceiling !== null ? (
+            t.paysAtMost(priceCap(ceiling))
+          ) : ceilingFailed ? (
+            <>
+              {t.cantReach}{" "}
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  setCeilingTry((n) => n + 1);
+                }}
+              >
+                {t.retry}
+              </button>
+            </>
           ) : (
-            t.paysAtMost(usd(pass?.maxPrice ?? ceiling ?? 0n))
+            <span className="bar" role="img" aria-label={t.loading} />
           )}
         </span>
-        <span>
-          {t.until(
-            shownUntil.toLocaleDateString("en-US", {
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-            }),
-          )}
-        </span>
+        {pass?.state === "ended" ? (
+          <span className="strong">{t.passEnded(date(pass.validUntil))}</span>
+        ) : (
+          <span>{t.until(date(pass ? pass.validUntil : validUntil))}</span>
+        )}
+        {pass?.state === "notYet" && pass.notBefore !== null && (
+          <span className="strong">{t.passStarts(date(pass.notBefore))}</span>
+        )}
+        {pass === null && startsLater !== null && (
+          <span className="strong">{t.passStarts(startsLater)}</span>
+        )}
+        {view.poolPrice !== null && (
+          <span className="muted">{t.bondCosts(usd(view.poolPrice))}</span>
+        )}
         <span>{t.cantWithdraw}</span>
         {IS_TESTNET && (
           // The line's room is kept while the health route answers, so the hold button stays put.
@@ -419,38 +597,29 @@ export function PassSheet(
       {!pass ? (
         <HoldButton
           label={t.holdToSign}
+          hint={t.keepHolding}
           // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
-          disabled={act.busy || ceiling === null || !view.campExists}
-          onHold={() => void sign(false)}
+          disabled={act.busy || !view.campExists}
+          onHold={() => void ownerPass({ revoke: false, weekly, renew: false }, t.granted)}
         />
       ) : (
-        <div className="row two">
-          <HoldButton
-            label={renewing ? t.renew : t.change}
-            disabled={act.busy || ceiling === null}
-            onHold={() => void sign(true)}
-          />
-          <button
-            type="button"
-            className="wb"
-            disabled={act.busy}
-            onClick={() =>
-              void act.run(t.signing, async (step) => {
-                const call = p.chain.revokeCall(p.camp);
-                let hash = "";
-                await signer.sign({ kind: "pass", camp: p.camp, call }, 1, async () => {
-                  p.scene?.play("sign");
-                  hash = (await p.chain.ownerCall(p.camp, call)).hash;
-                });
-                p.onToast({ text: t.sendHome, link: tx(hash) });
-                step(t.readingCamp);
-                await p.onRefresh();
-              })
-            }
-          >
-            {t.sendHome}
-          </button>
-        </div>
+        <>
+          <div className="row two">
+            <HoldButton
+              label={renewing ? t.renew : t.change}
+              hint={t.keepHolding}
+              disabled={act.busy}
+              onHold={() => void ownerPass({ revoke: false, weekly, renew: true }, t.granted)}
+            />
+            <HoldButton
+              label={t.sendHome}
+              hint={t.keepHolding}
+              disabled={act.busy}
+              onHold={() => void ownerPass({ revoke: true }, t.sentHome)}
+            />
+          </div>
+          {startsLater !== null && <p className="muted">{t.newPassWaits(startsLater)}</p>}
+        </>
       )}
       {IS_TESTNET && pass && published && (
         <section className="practice" aria-label={t.practiceLabel}>
@@ -522,6 +691,15 @@ export function PassSheet(
   );
 }
 
+/** Shows XLM amounts (7 decimals) like dollars: two decimals, rounded down. */
+const xlm = usd;
+
+/** Whole units (XLM or dollars) of a whole-unit amount, e.g. 6 or 100. */
+const whole = (units: bigint) => String(units / UNIT);
+
+/** One cent of a 7-decimal token: smaller amounts are dust. */
+const DUST = 100_000n;
+
 export function TakeOutSheet(
   p: Common & {
     scene: Scene | null;
@@ -539,11 +717,17 @@ export function TakeOutSheet(
   const [asUsdc, setAsUsdc] = useState(true);
   // The plan the sheet shows is the plan that is signed (decision 28).
   const [plan, setPlan] = useState<TakeOutPlan | null>(null);
+  const [planFailed, setPlanFailed] = useState(false);
+  const [planTry, setPlanTry] = useState(0);
+  // Bonds in the entry wallet, from its live balance, in any session (also after a reload).
   const [offer, setOffer] = useState<SaleOffer | null>(null);
+  const [preview, setPreview] = useState<ExchangeSendPreview | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
-  const act = useAction(t, p.onBusy);
-  const signer = useSigner(t, p.chain.worker, view.ledger);
-  const inCamp = view.campExists && (view.bonds > 0n || view.fuel > 0n);
+  const act = useAction(t, p.onBusy, whenOf(view));
+  const signer = useSigner(t, p.chain.worker, view);
+  // Less than a cent of each is not worth an owner signature (one of 1,024).
+  const inCamp = view.campExists && (view.bonds >= DUST || view.fuel >= DUST);
+  const entryBonds = view.entry.ustry ?? 0n;
   const { chain, camp } = p;
   const form = useRef<HTMLDivElement>(null);
 
@@ -553,79 +737,195 @@ export function TakeOutSheet(
 
   useEffect(() => {
     setPlan(null);
+    setPlanFailed(false);
     if (!inCamp) return;
     let live = true;
     chain.quoteTakeOut(camp, asUsdc).then(
       (next) => {
         if (live) setPlan(next);
       },
+      () => {
+        if (live) setPlanFailed(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [chain, camp, inCamp, asUsdc, view.bonds, view.fuel, planTry]);
+  // A failed quote is tried again on the app's next successful poll.
+  useEffect(() => {
+    if (planFailed) setPlanTry((n) => n + 1);
+    // Only a new poll retries; the flag itself does not.
+  }, [view.readAt]);
+
+  useEffect(() => {
+    if (entryBonds === 0n) {
+      setOffer(null);
+      return;
+    }
+    let live = true;
+    chain.entryBondOffer().then(
+      (o) => {
+        if (live) setOffer(o);
+      },
       () => undefined,
     );
     return () => {
       live = false;
     };
-  }, [chain, camp, inCamp, asUsdc, view.bonds, view.fuel]);
+  }, [chain, entryBonds, view.readAt]);
+
+  // What a send to the exchange moves and leaves, from the entry wallet's balances now.
+  useEffect(() => {
+    if (!toExchange || !view.entry.read) {
+      setPreview(null);
+      return;
+    }
+    let live = true;
+    chain.previewExchangeSend(asXlm).then(
+      (next) => {
+        if (live) setPreview(next);
+      },
+      () => {
+        if (live) setPreview(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [chain, toExchange, asXlm, view.entry.read, view.entry.xlm, view.entry.usdc]);
+
+  const memoShown = noMemo ? null : memoLabel(memo, t);
+  const sendLines = (forTakeOut: boolean): string[] => {
+    if (preview === null) return [];
+    const out: string[] = [];
+    if (forTakeOut) {
+      if (preview.anything)
+        out.push(t.alsoFromEntry(xlm(preview.sent.xlm), usd(preview.sent.usdc)));
+      out.push(t.plusTakeOut);
+      const usdcComing = plan !== null && (plan.fuel > 0n || plan.sell);
+      if (asXlm && (usdcComing || preview.sent.usdc > 0n)) out.push(t.convertedOnTheWay);
+    } else if (!preview.anything) {
+      return [t.nothingToSend];
+    } else if (asXlm) {
+      out.push(t.reachesXlm(xlm(preview.reaches.xlmAtLeast)));
+    } else {
+      out.push(t.reachesBoth(xlm(preview.reaches.xlmAtLeast), usd(preview.reaches.usdc)));
+    }
+    out.push(t.staysXlm(xlm(preview.stays.xlm)));
+    return out;
+  };
+
+  /** A landed transaction: on the sheet now and in the proof board's receipts. */
+  const landed = (done: Line[], line: Line) => {
+    done.push(line);
+    setLines([...done]);
+    if (line.link !== undefined) p.onReceipt({ text: line.text, link: line.link });
+  };
 
   const send = async (done: Line[]) => {
+    const to = short(dest.trim());
+    // The floor of the route quoted on the sheet, for a receipt whose transaction cannot be read back.
+    const floor = preview?.reaches.xlmAtLeast ?? null;
+    let r: Awaited<ReturnType<CampChain["sendToExchange"]>>;
     try {
-      const r = await chain.sendToExchange(dest, memo, noMemo, asXlm);
-      done.push({
-        text: `${t.sendToExchange} · ${short(dest)}${noMemo ? "" : `, memo ${memo}`}`,
-        link: tx(r.hash),
-      });
+      r = await chain.sendToExchange(dest, memo, noMemo, asXlm);
     } catch (error) {
-      // Whatever moved before stays in the entry wallet. Say where the money is.
-      done.push({ text: t.inEntry });
+      if (error instanceof NothingToSendError) throw error;
+      if (sendNotLanded(error)) {
+        // Stellar refused it or it was stopped before sending: the money is in the entry wallet.
+        done.push({ text: t.inEntry });
+        setLines([...done]);
+        await p.onRefresh();
+        throw new SheetError(`${errorText(error, t.errors)} ${t.sendFailedKept}`, {
+          cause: error,
+        });
+      }
+      // No answer: the send may have landed. The entry wallet says which.
+      await p.onRefresh().catch(() => undefined);
+      const left = await chain.previewExchangeSend(asXlm).catch(() => null);
+      if (left !== null && !left.anything) {
+        landed(done, { text: t.sentNoReply(to, memoShown), link: account(chain.owner.entry) });
+        return;
+      }
       setLines([...done]);
-      await p.onRefresh();
-      throw new Error(`${oneLine(error, t.cantReach)} ${t.sendFailedKept}`, { cause: error });
+      throw new SheetError(t.sendMaybe, { cause: error });
     }
+    const usdcSent = usd(r.sent.usdc);
+    const text = !asXlm
+      ? t.sentToExchange(xlm(r.sent.xlm), usdcSent, to, memoShown)
+      : r.sent.usdc === 0n
+        ? t.sentToExchange(xlm(r.sent.xlm), usdcSent, to, memoShown)
+        : r.received !== null
+          ? t.sentAsXlm(xlm(r.received.xlm), usdcSent, to, memoShown)
+          : t.sentAsXlmAtLeast(xlm(floor ?? r.sent.xlm), usdcSent, to, memoShown);
+    landed(done, { text, link: tx(r.hash) });
   };
 
   const go = () =>
     act.run(t.signing, async (step) => {
       if (plan === null) return;
+      // The address and memo, and that the address exists and can take the send, are
+      // checked before anything leaves the camp.
+      if (toExchange) await chain.checkExchangeSend(dest, memo, noMemo, asXlm);
+      // The sale minimum of this moment: when the price fell since the sheet was read, the
+      // new figure is shown and nothing is signed until the owner holds again.
+      if (plan.sell && plan.atLeast !== null) {
+        const fresh = await chain.quoteTakeOut(camp, true);
+        if (fresh.atLeast !== null && fresh.atLeast < plan.atLeast) {
+          setPlan(fresh);
+          throw new SheetError(t.priceChanged(usd(fresh.atLeast)));
+        }
+      }
       p.onTakeOut();
-      // The address and memo are checked before anything leaves the camp.
-      if (toExchange) await chain.checkExchangeSend(dest, memo, noMemo);
-      const box: { out?: Awaited<ReturnType<CampChain["takeOut"]>> } = {};
-      await signer.sign(
-        {
-          kind: "takeout",
-          camp,
-          entry: chain.owner.entry,
-          plan,
-          exchange: toExchange ? { destination: dest, memo: noMemo ? null : memo } : null,
-        },
-        plan.signatures,
-        async () => {
-          p.scene?.play("sign");
-          box.out = await chain.takeOut(camp, plan);
-        },
-      );
-      const result = box.out;
-      if (result === undefined) return;
+      const notes = toExchange ? sendLines(true) : [];
+      const done: Line[] = [];
+      let finished = false;
+      try {
+        await signer.sign(
+          {
+            kind: "takeout",
+            camp,
+            entry: chain.owner.entry,
+            plan,
+            exchange: toExchange ? { destination: dest, memo: memoShown } : null,
+            notes,
+          },
+          plan.signatures,
+          async () => {
+            p.scene?.play("sign");
+            await chain.takeOut(camp, plan, (s) => {
+              if (s.step !== "sale") {
+                landed(done, {
+                  text:
+                    s.step === "bonds"
+                      ? t.leavesCamp(usd(plan.bonds))
+                      : t.fuelLeaves(usd(plan.fuel)),
+                  link: tx(s.hash),
+                });
+              } else if (s.sale.sold) {
+                landed(done, { text: t.soldAtLeast(usd(s.sale.minimum)), link: tx(s.sale.hash) });
+              } else {
+                landed(done, {
+                  text: s.sale.reason === "unknown" ? t.saleUnknown : t.keptWhere(BOND),
+                });
+              }
+            });
+          },
+        );
+        finished = true;
+      } finally {
+        // A step that failed after others landed: the lines above say what moved.
+        if (!finished && done.length > 0) {
+          setLines([...done, { text: t.partlyDone, note: true }]);
+          await p.onRefresh();
+        }
+      }
       step(t.sending);
       p.scene?.play("sled");
-      const done: Line[] = [];
-      if (result.bondsOut)
-        done.push({ text: t.leavesCamp(usd(plan.bonds)), link: tx(result.bondsOut) });
-      if (result.sale?.sold) {
-        done.push({ text: t.soldAtLeast(usd(result.sale.minimum)), link: tx(result.sale.hash) });
-      } else if (result.sale) {
-        setOffer(result.sale.offer);
-        done.push({ text: t.belowMinimum(BOND) });
-      }
-      if (result.fuelOut)
-        done.push({ text: t.fuelLeaves(usd(plan.fuel)), link: tx(result.fuelOut) });
-      setLines([...done]);
       if (toExchange) await send(done);
       else done.push({ text: t.inEntry });
-      // An unsold sale leaves "Sell now" open, so the take-out is not done yet.
-      if (result.sale?.sold === false) {
-        setLines([...done]);
-        step(t.readingCamp);
-      } else finish(done, step);
+      finish(done, step);
       await p.onRefresh();
     });
 
@@ -639,8 +939,8 @@ export function TakeOutSheet(
 
   const sendOnly = () =>
     act.run(t.sending, async (step) => {
+      await chain.checkExchangeSend(dest, memo, noMemo, asXlm);
       p.onTakeOut();
-      await chain.checkExchangeSend(dest, memo, noMemo);
       const done: Line[] = [];
       await send(done);
       finish(done, step);
@@ -650,27 +950,66 @@ export function TakeOutSheet(
   const sellNow = (at: SaleOffer) =>
     act.run(t.sending, async (step) => {
       const r = await chain.sellNow(at);
-      if (r.sold) {
-        setOffer(null);
-        setLines([{ text: t.soldAtLeast(usd(r.minimum)), link: tx(r.hash) }]);
-      } else {
-        setOffer(r.offer);
-        setLines([{ text: t.belowMinimum(BOND) }]);
-      }
+      const done: Line[] = [];
+      if (r.sold) landed(done, { text: t.soldAtLeast(usd(r.minimum)), link: tx(r.hash) });
+      else if (r.reason === "unknown") landed(done, { text: t.saleUnknown });
+      else if (r.reason === "price") landed(done, { text: t.belowMinimum(BOND) });
+      else throw new SheetError(errorText(r.error ?? new Error("failed"), t.errors));
       step(t.readingCamp);
       await p.onRefresh();
     });
 
+  const moveBack = () =>
+    act.run(t.sending, async (step) => {
+      const r = await chain.moveBondsToCamp(camp);
+      landed([], { text: t.movedBack(usd(r.bonds)), link: tx(r.hash) });
+      step(t.readingCamp);
+      await p.onRefresh();
+    });
+
+  const showTakeOut = inCamp && p.sendOnly !== true;
   return (
-    <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close}>
-      {inCamp && (
+    <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close} busy={act.busy}>
+      {entryBonds > 0n && (
+        <div className="card">
+          <strong>{t.entryBonds(usd(entryBonds), BOND_NAME)}</strong>
+          <span className="muted">{t.entryNotPq}</span>
+          <div className="row two">
+            <button
+              type="button"
+              className="wb"
+              disabled={act.busy || offer === null}
+              onClick={() => offer && void sellNow(offer)}
+            >
+              {offer === null ? t.sellNowAt("…") : t.sellNowAt(usd(offer.atLeast))}
+            </button>
+            {view.campExists && (
+              <button
+                type="button"
+                className="wb"
+                disabled={act.busy}
+                onClick={() => void moveBack()}
+              >
+                {t.moveBack}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {showTakeOut && (
         <div className="card">
           <h3 id="leaves-as">{t.leavesAs}</h3>
-          <div className="chips" role="radiogroup" aria-labelledby="leaves-as">
+          <div
+            className="chips"
+            role="radiogroup"
+            aria-labelledby="leaves-as"
+            onKeyDown={arrowChoose}
+          >
             <button
               type="button"
               role="radio"
               aria-checked={asUsdc}
+              disabled={act.busy}
               onClick={() => {
                 setAsUsdc(true);
               }}
@@ -681,6 +1020,7 @@ export function TakeOutSheet(
               type="button"
               role="radio"
               aria-checked={!asUsdc}
+              disabled={act.busy}
               onClick={() => {
                 setAsUsdc(false);
               }}
@@ -688,32 +1028,58 @@ export function TakeOutSheet(
               {t.asBond(BOND)}
             </button>
           </div>
-          {plan === null && <span className="bar" role="img" aria-label={t.loading} />}
+          {plan === null &&
+            (planFailed ? (
+              <span>
+                {t.cantReach}{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setPlanTry((n) => n + 1);
+                  }}
+                >
+                  {t.retry}
+                </button>
+              </span>
+            ) : (
+              <span className="bar" role="img" aria-label={t.loading} />
+            ))}
           {plan !== null && plan.bonds > 0n && <span>{t.leavesCamp(usd(plan.bonds))}</span>}
           {plan?.sell && plan.atLeast !== null && <span>{t.soldAtLeast(usd(plan.atLeast))}</span>}
           {plan?.sell && plan.atLeast === null && (
             <span className="muted">{t.noSaleWithoutTap}</span>
           )}
+          {plan !== null && plan.bonds > 0n && !asUsdc && (
+            <span className="muted">{t.bondsStay}</span>
+          )}
           {plan !== null && plan.fuel > 0n && <span>{t.fuelLeaves(usd(plan.fuel))}</span>}
           {plan !== null && plan.signatures > 1 && <span className="muted">{t.twoSignatures}</span>}
         </div>
       )}
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={toExchange}
-          onChange={(e) => {
-            setToExchange(e.target.checked);
-          }}
-        />
-        {t.toExchange}
-      </label>
+      {view.campExists && !inCamp && p.sendOnly !== true && entryBonds === 0n && (
+        <p className="strong">{t.nothingToTakeOut}</p>
+      )}
+      {p.sendOnly !== true && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={toExchange}
+            disabled={act.busy}
+            onChange={(e) => {
+              setToExchange(e.target.checked);
+            }}
+          />
+          {t.toExchange}
+        </label>
+      )}
       {toExchange && (
         <div className="form" ref={form}>
           <label>
             {t.exchangeAddress}
             <input
               value={dest}
+              disabled={act.busy}
               onChange={(e) => {
                 setDest(e.target.value);
               }}
@@ -728,7 +1094,7 @@ export function TakeOutSheet(
             {t.memo}
             <input
               value={memo}
-              disabled={noMemo}
+              disabled={noMemo || act.busy}
               onChange={(e) => {
                 setMemo(e.target.value);
               }}
@@ -739,6 +1105,7 @@ export function TakeOutSheet(
             <input
               type="checkbox"
               checked={noMemo}
+              disabled={act.busy}
               onChange={(e) => {
                 setNoMemo(e.target.checked);
               }}
@@ -747,11 +1114,17 @@ export function TakeOutSheet(
           </label>
           <p className="muted">{t.memoWarn}</p>
           <h3 id="reaches-as">{t.reachesAs}</h3>
-          <div className="chips" role="radiogroup" aria-labelledby="reaches-as">
+          <div
+            className="chips"
+            role="radiogroup"
+            aria-labelledby="reaches-as"
+            onKeyDown={arrowChoose}
+          >
             <button
               type="button"
               role="radio"
               aria-checked={asXlm}
+              disabled={act.busy}
               onClick={() => {
                 setAsXlm(true);
               }}
@@ -762,6 +1135,7 @@ export function TakeOutSheet(
               type="button"
               role="radio"
               aria-checked={!asXlm}
+              disabled={act.busy}
               onClick={() => {
                 setAsXlm(false);
               }}
@@ -770,35 +1144,31 @@ export function TakeOutSheet(
             </button>
           </div>
           {!asXlm && <p className="muted">{t.usdcOnly}</p>}
+          <ul className="card lines">
+            {sendLines(showTakeOut).map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
         </div>
       )}
       <p className="muted">{t.viaEntry}</p>
-      {inCamp && (
+      {showTakeOut ? (
         <HoldButton
           label={t.holdToSign}
+          hint={t.keepHolding}
           disabled={act.busy || plan === null || (toExchange && dest.trim() === "")}
           onHold={() => void go()}
         />
-      )}
-      {toExchange && (
-        <button
-          type="button"
-          className="wb"
-          disabled={act.busy || dest.trim() === ""}
-          onClick={() => void sendOnly()}
-        >
-          {t.sendToExchange}
-        </button>
-      )}
-      {offer !== null && (
-        <button
-          type="button"
-          className="wb"
-          disabled={act.busy}
-          onClick={() => void sellNow(offer)}
-        >
-          {t.sellNowAt(usd(offer.atLeast))}
-        </button>
+      ) : (
+        toExchange && (
+          // A send moves money away: a hold, like every other money movement, with its amounts above.
+          <HoldButton
+            label={t.holdToSend}
+            hint={t.keepHolding}
+            disabled={act.busy || dest.trim() === "" || preview === null || !preview.anything}
+            onHold={() => void sendOnly()}
+          />
+        )
       )}
       <Results lines={lines} follow />
       <Pending t={t} pending={act.pending} error={act.error} />
@@ -960,7 +1330,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           {view?.keeper && (
             <Row k={t.passInForce}>
               {t.upTo(String(view.keeper.weeklyLimit / UNIT))} ·{" "}
-              {t.paysAtMost(usd(view.keeper.maxPrice))}
+              {t.paysAtMost(priceCap(view.keeper.maxPrice))}
             </Row>
           )}
           {view?.campExists && (
