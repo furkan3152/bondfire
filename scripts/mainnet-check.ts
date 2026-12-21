@@ -22,8 +22,8 @@
  * - Aquarius pool: its wasm hash, type, fee and token order (pinned
  *   `usdcIdx`/`ustryIdx`); the Aquarius router lists it for the pair; both
  *   reserves and both SAC balances held by the pool are above zero.
- * - RedStone feed: its wasm hash and a USTRY price no older than
- *   `NAV_MAX_AGE`.
+ * - RedStone feed: its wasm hash and a USTRY price; a price older than
+ *   `NAV_MAX_AGE` is a warning (only the apps read the feed).
  */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -295,7 +295,9 @@ export async function checkMainnet(
   expect(feedHash === navFeed.wasmHash, `feed wasm hash is ${feedHash}`);
   const { nav7, timestamp } = await readMainnetNav(chain);
   const age = Math.floor(Date.now() / 1000) - timestamp;
-  expect(nav7 > 0n && age >= 0 && age <= NAV_MAX_AGE, `USTRY NAV ${nav7} is ${age} s old`);
+  expect(nav7 > 0n, `USTRY NAV is ${nav7}`);
+  // No contract reads the feed, so an old price does not stop a deployment.
+  if (age > NAV_MAX_AGE) warn(`USTRY NAV is ${age} s old, over ${NAV_MAX_AGE}; not required`);
   log(
     `RedStone feed ${navFeed.address}: wasm ${feedHash}, USTRY NAV ${toDecimal(nav7)}, ${age} s old`,
   );

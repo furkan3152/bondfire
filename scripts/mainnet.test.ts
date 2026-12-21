@@ -9,13 +9,14 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { Networks } from "@stellar/stellar-sdk";
+import { Keypair, Networks } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { contractAddress, feeRefusal } from "./deploy-mainnet.ts";
-import { USAGE, parseDeployArgs } from "./deploy.ts";
+import { contractAddress, feeRefusal, stepBounds } from "./deploy-steps.ts";
+import { NEEDS_AGENT, USAGE, parseDeployArgs } from "./deploy.ts";
 import { tomlCurrencies } from "./mainnet-check.ts";
-import { MAINNET_WASM } from "./mainnet-estimate.ts";
+import { FALLBACK_INSTANTIATION, MAINNET_WASM, rentFeePerKb } from "./mainnet-estimate.ts";
+import { USAGE as RETURN_USAGE, parseReturnArgs } from "./return-xlm.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -29,13 +30,23 @@ describe("parseDeployArgs", () => {
   it("routes a mainnet dry run and a confirmed mainnet deploy", () => {
     expect(parseDeployArgs(["--network", "mainnet", "--deployer", "GABC"])).toEqual({
       network: "mainnet",
-      options: { confirm: false, deployer: "GABC", agentPublicKeyFile: undefined },
+      options: {
+        confirm: false,
+        deployer: "GABC",
+        agentPublicKeyFile: undefined,
+        rpcUrl: undefined,
+      },
     });
     expect(
       parseDeployArgs(["--network", "mainnet", "--confirm", "--agent-public-key", "a.pub"]),
     ).toEqual({
       network: "mainnet",
-      options: { confirm: true, deployer: undefined, agentPublicKeyFile: "a.pub" },
+      options: {
+        confirm: true,
+        deployer: undefined,
+        agentPublicKeyFile: "a.pub",
+        rpcUrl: undefined,
+      },
     });
   });
 
@@ -48,10 +59,17 @@ describe("parseDeployArgs", () => {
       ["--network", "testnet", "--confirm"],
       ["testnet", "--deployer", "GABC"],
       ["testnet", "--agent-public-key", "a.pub"],
+      ["testnet", "--rpc", "https://rpc.example"],
       ["--network", "testnet", "testnet"],
       ["--network", "public"],
     ]) {
       expect(() => parseDeployArgs(argv), argv.join(" ")).toThrow(USAGE);
+    }
+  });
+
+  it("refuses a paid deploy without the agent's public key", () => {
+    for (const argv of [["--confirm"], ["--confirm", "--agent-public-key", ""]]) {
+      expect(() => parseDeployArgs(["--network", "mainnet", ...argv])).toThrow(NEEDS_AGENT);
     }
   });
 
@@ -177,5 +195,74 @@ describe("feeRefusal", () => {
     expect(feeRefusal("instantiate f", 5_000_001n, 319_000n, 5_000_000n)).toMatch(
       /^instantiate f: .*and above 0\.5.*nothing was signed/,
     );
+  });
+});
+
+describe("stepBounds", () => {
+  const line = { stroops: 1_000, kind: "bound", method: "" } as const;
+  const bounds = stepBounds(
+    [
+      { ...line, step: "upload a", payer: "deployer" },
+      { ...line, step: "instantiate a", payer: "deployer" },
+      { ...line, step: "camp", payer: "camp" },
+    ],
+    300,
+  );
+
+  it("adds the inclusion fee above the 100 stroops a line counts", () => {
+    expect(bounds("upload a")).toEqual({ step: "upload a", stroops: 1_200n, floor: 0n });
+  });
+
+  it("gives only an instantiation the fallback bound as a floor", () => {
+    expect(bounds("instantiate a")?.floor).toBe(BigInt(FALLBACK_INSTANTIATION) + 200n);
+  });
+
+  it("has no bound for a step the deployer does not pay or the estimate does not list", () => {
+    expect(bounds("camp")).toBeNull();
+    expect(bounds("upload b")).toBeNull();
+  });
+});
+
+describe("rentFeePerKb", () => {
+  // The settings of both networks on 21 Dec 2026.
+  const settings = { low: -17_000n, high: 10_000n, growth: 5_000n };
+
+  it("is the protocol's floor at mainnet's state size", () => {
+    const price = { ...settings, stateSize: 1_735_000_000n, target: 3_000_000_000n };
+    expect(rentFeePerKb(price)).toBe(1_000n);
+  });
+
+  it("follows the state size below the target, as on testnet", () => {
+    const price = { ...settings, stateSize: 6_823_500_000n, target: 7_000_000_000n };
+    expect(rentFeePerKb(price)).toBe(9_320n);
+  });
+
+  it("rises steeply above the target", () => {
+    const price = { ...settings, stateSize: 3_003_000_000n, target: 3_000_000_000n };
+    expect(rentFeePerKb(price)).toBe(145_000n);
+  });
+});
+
+describe("parseReturnArgs", () => {
+  const to = Keypair.random().publicKey();
+
+  it("needs a memo or an explicit --no-memo, and only sends with --confirm", () => {
+    expect(parseReturnArgs(["--to", to, "--memo", "42"])).toEqual({
+      to,
+      memo: { type: "id", value: "42" },
+      confirm: false,
+    });
+    expect(parseReturnArgs(["--to", to, "--no-memo", "--confirm"])).toEqual({
+      to,
+      memo: { type: "none" },
+      confirm: true,
+    });
+    expect(() => parseReturnArgs(["--to", to])).toThrow(/memo/i);
+  });
+
+  it("refuses a missing or wrong address and contradictory memo flags", () => {
+    expect(() => parseReturnArgs(["--memo", "42"])).toThrow(RETURN_USAGE);
+    expect(() => parseReturnArgs(["--to", to.slice(0, -1), "--memo", "4"])).toThrow(/valid/);
+    expect(() => parseReturnArgs(["--to", to, "--memo", "4", "--no-memo"])).toThrow(RETURN_USAGE);
   });
 });

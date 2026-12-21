@@ -4,12 +4,12 @@ How Bondfire goes to Stellar mainnet: the real assets and pool it uses, how each
 
 The deployment is one reviewed command, `npx tsx scripts/deploy.ts --network mainnet --confirm`, run by the owner with a deployer account the owner funds. Without `--confirm` the same command only checks, estimates and prints the plan.
 
-**What exists after the deploy, and what does not.** The deploy puts six wasm and five contracts on mainnet: the two verifiers, the swap guard, the spending-limit policy and the factory. They can be checked on chain (`npx tsx scripts/check-deployment.ts mainnet`), and a camp's owner could use them through `npm run exit` and the keeper CLI. Nothing else follows from the deploy alone: there is no mainnet build of the web app, no mainnet keeper service, no team camp and no keeper buy on mainnet. Those are listed under "Not prepared yet" below.
+**What exists after the deploy, and what does not.** The deploy puts six wasm and five contracts on mainnet: the two verifiers, the swap guard, the spending-limit policy and the factory. The mainnet web app and the keeper service are in this repository ([`render.mainnet.yaml`](../render.mainnet.yaml)) and open only once `config/mainnet.json` is committed. A camp and a keeper buy on mainnet are later steps of the runbook. The whole path was [rehearsed on testnet](#rehearsal) against the mainnet pool's code.
 
 ## Honest limits
 
 - **New and not audited.** The contracts have unit and integration tests and a reproducible build, and no external audit. Use small amounts only. On chain, the factory caps every camp's keeper at 100 USDC per week (`max_weekly_limit`); deposit caps per camp (SPEC 4.3) are enforced by the app, not by the contracts.
-- **The issuers can freeze and claw back.** Etherfuse's USTRY issuer has `auth_revocable` and `auth_clawback_enabled` set: Etherfuse can freeze USTRY in any account, a camp included, and take it back. Circle's USDC issuer has `auth_revocable` set (it can freeze) and no clawback. Read from Horizon, below.
+- **The issuers can freeze and claw back.** Etherfuse's USTRY issuer has `auth_revocable` and `auth_clawback_enabled` set: Etherfuse can freeze USTRY in any account, a camp included, and take it back. While the bonds are frozen the camp stays readable and its USDC can still be taken out ([rehearsed](#rehearsal)). Circle's USDC issuer has `auth_revocable` set (it can freeze) and no clawback. Read from Horizon, below.
 - **The entry wallet is not post-quantum.** Money on its way into or out of a camp passes through the owner's entry wallet, an ordinary Ed25519 Stellar account.
 - **The pool and the feed belong to others.** Aquarius can pause or upgrade its pool (`kill_swap`, `commit_upgrade`); the keeper checks the pool's wasm hash before each buy. RedStone can upgrade its feed; no Bondfire contract reads it (NAV is used off-chain only).
 - **Keeping the contracts alive costs XLM, and nobody is assigned to pay it yet.** See [Upkeep](#upkeep).
@@ -27,7 +27,7 @@ Pinned in [`config/mainnet-inputs.json`](../config/mainnet-inputs.json). `npx ts
 | USTRY SAC                    | `CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR`       | Derived from `code:issuer`; the same contract in the asset list                                                                                                                                                                                                                                                                                                                                      | `name()` = `USTRY:GCRY…MYWC`, `decimals()` = 7                                                                                                                                                                                                                            |
 | Aquarius USTRY/USDC pool     | `CCX2TYR4AQTPPMTZOIMP3YIBHAYLLSTXVP47PAGTL753PCQFSKV32MIA`       | Listed by the Aquarius router for the pair (`get_pools`)                                                                                                                                                                                                                                                                                                                                             | wasm `ba2e2579b70bb3bf1df0ce47908b4c490bb17a926d3836fd5fc033e598b556b5`; `pool_type` `constant_product`; fee 30 (0.30%); swaps not killed; `get_tokens` = [USTRY SAC, USDC SAC], so `ustry_idx` 0 and `usdc_idx` 1; both reserves and both SAC `balance(pool)` above zero |
 | Aquarius router              | `CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK`       | Aquarius [addresses and networks](https://docs.aqua.network/developers/reference/addresses-and-networks) ("AMM router", mainnet); the testnet router listed on the same page is the one `config/testnet.json` uses                                                                                                                                                                                   | `get_pools([USTRY SAC, USDC SAC])` returns the pool above (one pool for the pair)                                                                                                                                                                                         |
-| RedStone USTRY feed (SEP-40) | `CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF`       | RedStone's repository, [`redstone_sep_40-id.mainnet`](https://github.com/redstone-finance/redstone-oracles-monorepo/blob/main/packages/stellar-connector/deployments/stellarMultiFeed/redstone_sep_40-id.mainnet) and the `USTRY` entry of its Stellar relayer manifest; Stellar's [oracle providers page](https://github.com/stellar/stellar-docs/blob/main/docs/data/oracles/oracle-providers.mdx) | wasm `5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a`; `lastprice(Stellar(USTRY SAC))` fresh (younger than `NAV_MAX_AGE`, 36 h)                                                                                                                         |
+| RedStone USTRY feed (SEP-40) | `CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF`       | RedStone's repository, [`redstone_sep_40-id.mainnet`](https://github.com/redstone-finance/redstone-oracles-monorepo/blob/main/packages/stellar-connector/deployments/stellarMultiFeed/redstone_sep_40-id.mainnet) and the `USTRY` entry of its Stellar relayer manifest; Stellar's [oracle providers page](https://github.com/stellar/stellar-docs/blob/main/docs/data/oracles/oracle-providers.mdx) | wasm `5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a`; `lastprice(Stellar(USTRY SAC))` positive; older than `NAV_MAX_AGE` (36 h) is a warning                                                                                                           |
 
 The sources were read on 20 Dec 2026 (the RedStone and Stellar docs files from their `main` branches, the Aquarius page as served that day). The pool and feed wasm hashes are the ones pinned before the build (SPEC 3.9) and re-read on 15 Dec ([DESIGN.md](DESIGN.md), "Mainnet state").
 
@@ -53,88 +53,171 @@ ok  RedStone feed CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF: wasm
 all mainnet inputs match config/mainnet-inputs.json
 ```
 
+## Prices and services the app and the keeper read
+
+Read on 21 Dec 2026, read-only.
+
+- **NAV feed.** RedStone updates the USTRY price every 12 hours, weekends included: `resolution()` is 43,200 s and `prices()` shows one update every 12 h from Fri 18 to Mon 21 Dec, so an age of 29,000 s is normal. The code refuses a price older than 36 h (`NAV_MAX_AGE`): three missed updates, not a weekend or a holiday. A refused or unreadable price does not block a take-out (the bonds and the USDC still leave the camp; only the automatic sale waits, and the owner can still tap `Sell now`), does not block the keeper's fixed rule, and is a warning, not a stop, in the deploy script.
+- **Selling the bonds back.** 23 USTRY was quoted 24.8318 USDC by the Aquarius pool and 24.9333 by the classic DEX; the automatic sale's minimum, NAV less 0.5%, was 24.8142. The pool passes that minimum by only 0.07% (its 0.30% fee and a price 0.13% under the NAV use the rest), so if the pool's price falls a little more the sale depends on the DEX route, which is tried first. When both are below the minimum nothing is sold and the owner is offered the current price.
+- **Buying.** The pool quotes 1 USDC and 25 USDC at the same price to four decimals (1.0862, 0.17% above the NAV). The keeper's smallest buy is 1 USDC.
+- **Fees.** Soroban inclusion fee: 200 stroops at the 90th percentile and at the 99th. Classic: 100 and 200; the app offers 1,000.
+- **RPC.** `https://mainnet.sorobanrpc.com` allows browser requests from any origin and answered 150 requests at ten at once and 72 pool quotes at six at once without a refusal. The second choice is `https://soroban-rpc.mainnet.stellar.gateway.fm`, run by someone else, also listed in the Stellar docs, which passed the same two tests; it states a limit per IP address. The deploy script takes it with `--rpc`, and so does `npm run exit`. The web app uses only the first.
+
 ## Cost estimate
 
-From the dry run of 20 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`), in XLM. The deployment figures are upper bounds of what each transaction can be charged; the team camp and keeper buy figures are estimates (see the method).
+From the dry run of 21 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`), in XLM.
 
-| Step                                                                        |      Figure | Kind        | How it was obtained                                                                                                         |
-| --------------------------------------------------------------------------- | ----------: | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Upload `bondfire_verifier_ml_dsa_65` (2,462 bytes)                          |      3.0269 | upper bound | mainnet simulation                                                                                                          |
-| Upload `bondfire_verifier_lms` (6,701 bytes)                                |      9.9982 | upper bound | mainnet simulation                                                                                                          |
-| Upload `bondfire_swap_guard` (21,437 bytes)                                 |     24.9165 | upper bound | mainnet simulation                                                                                                          |
-| Upload `multisig_spending_limit_policy_example` (16,363 bytes)              |     15.8291 | upper bound | mainnet simulation                                                                                                          |
-| Upload `bondfire_vault` (44,221 bytes)                                      |     53.0718 | upper bound | mainnet simulation                                                                                                          |
-| Upload `bondfire_factory` (6,871 bytes)                                     |     10.2596 | upper bound | mainnet simulation                                                                                                          |
-| Instantiate the two verifiers, the swap guard and the spending-limit policy | 0.0322 each | upper bound | testnet simulation x 3.120                                                                                                  |
-| Instantiate the factory                                                     |      0.2080 | upper bound | testnet simulation x 3.120                                                                                                  |
-| **Deployment total (paid by the deployer)**                                 |  **117.44** | upper bound | plus the deployer's 1 XLM minimum balance and about 0.0011 XLM of extra inclusion fees: the script refuses below **118.44** |
-| Team camp: deploy the camp                                                  |      0.5328 | estimate    | testnet transaction `042414dc…`, rent x 3.120                                                                               |
-| Team camp: first USDC sweep into the camp                                   |      0.2164 | estimate    | testnet transaction `bd158555…`, rent x 3.120                                                                               |
-| Team camp: grant the keeper's pass                                          |      2.4854 | estimate    | testnet transaction `c4840645…`, rent x 3.120                                                                               |
-| First keeper buy (paid by the keeper's fee payer)                           |      3.6967 | estimate    | testnet transaction `5256b49b…`, rent x 3.120                                                                               |
-| **Team camp and first buy**                                                 |    **6.93** | estimate    |                                                                                                                             |
+| Step                                                                        | Most it can be charged | How it was obtained                                                                                                         |
+| --------------------------------------------------------------------------- | ---------------------: | --------------------------------------------------------------------------------------------------------------------------- |
+| Upload `bondfire_verifier_ml_dsa_65` (2,462 bytes)                          |                 3.0269 | mainnet simulation                                                                                                          |
+| Upload `bondfire_verifier_lms` (6,701 bytes)                                |                 9.9982 | mainnet simulation                                                                                                          |
+| Upload `bondfire_swap_guard` (21,437 bytes)                                 |                24.9165 | mainnet simulation                                                                                                          |
+| Upload `multisig_spending_limit_policy_example` (16,363 bytes)              |                15.8291 | mainnet simulation                                                                                                          |
+| Upload `bondfire_vault` (44,221 bytes)                                      |                53.0718 | mainnet simulation                                                                                                          |
+| Upload `bondfire_factory` (6,871 bytes)                                     |                10.2596 | mainnet simulation                                                                                                          |
+| Instantiate the two verifiers, the swap guard and the spending-limit policy |            0.0314 each | testnet simulation x 2.578                                                                                                  |
+| Instantiate the factory                                                     |                 0.2071 | testnet simulation x 2.578                                                                                                  |
+| **Deployment total (paid by the deployer)**                                 |             **117.43** | plus the deployer's 1 XLM minimum balance and about 0.0011 XLM of extra inclusion fees: the script refuses below **118.44** |
 
-Accounts also hold XLM that is not spent: the deployer keeps 1 XLM; the team camp's entry wallet keeps 2 XLM of reserve (account plus the USDC and USTRY trustlines) and the 3 XLM fee float of the app; the keeper's fee account keeps its own 1 XLM minimum. The USDC the team camp saves is separate and is not XLM. Fund each account for its own part only (step 2 below): the deployer gets the day's `needed` figure plus about 5 XLM; the team camp's entry wallet and the keeper's fee account are funded separately, when they exist.
+**What will really be charged: about 102 XLM.** The simulation adds a margin to the rent, and the network gives back what is not used when the transaction lands. In the rehearsal every upload and instantiation was charged 81 to 87% of its maximum (uploads 87%). The account still has to hold the maximum while it signs.
 
-**Method.** Nothing was signed or submitted.
+| Step of the team camp                                         | Expected charge | New ledger entries |
+| ------------------------------------------------------------- | --------------: | -----------------: |
+| Deploy the camp (entry wallet pays)                           |          0.3968 |        2,356 bytes |
+| Grant the keeper's pass (entry wallet pays)                   |          0.4937 |        3,000 bytes |
+| First USDC sweep into the camp (entry wallet pays)            |          0.0381 |          224 bytes |
+| First keeper buy (the keeper's fee account pays)              |          0.0787 |          520 bytes |
+| Take out one asset, revoke the pass (entry wallet pays), each |  0.003 to 0.005 |           72 bytes |
+| Trustlines, conversion, sale on the DEX, send to an exchange  |  0.0001 or less |                  - |
 
-- Uploads (upper bound) are simulated on mainnet with the release wasm, from a source account that does not exist on mainnet, and assembled the way the deploy script assembles them (the simulated resources plus the instruction margin of `assembleWithMargin`). The figure is the inclusion fee plus the declared resource fee: the most the network can charge. Almost all of it is rent for the code entry, paid up front for mainnet's minimum lifetime of a new entry (2,073,600 ledgers, about 120 days); rent is not refunded, so the charge will be close to this figure.
-- Contract instantiations (upper bound) cannot be simulated on mainnet before their wasm is uploaded there, so they are simulated on testnet against the same wasm (uploaded there by the testnet deployment, with the hashes of `wasm/SHA256SUMS`), and the whole fee is multiplied by the rent bound factor. If testnet cannot be read on the day (an outage or a testnet reset), the script uses a fixed bound of 0.5 XLM per instantiation instead (2.5 XLM for the five, about 16 times the measured figure of a shared contract and 2.5 times that of the factory), prints why, and leaves out the team camp lines; a testnet problem never blocks the mainnet deployment.
-- The team camp and the keeper buy (estimate, not a bound) use the fees of real testnet transactions ([COSTS.md](COSTS.md), read from the chain), with their rent part multiplied by the rent bound factor. Those transactions ran against the testnet pool code (`bc9664e6…`) and the practice token contract; on mainnet the pool runs `ba2e2579…` and USTRY is the asset contract of a classic asset, so the footprint and the non-rent resources differ. Treat these lines as the expected size, and keep the margin the 250 XLM leaves.
-- **Rent bound factor**, measured at run time: `max(1, persistent ratio, temporary ratio) x price ratio`, each ratio mainnet over testnet. The minimum lifetimes of a new entry are read from each network's settings: persistent 2,073,600 ledgers on mainnet and 120,960 on testnet (ratio 17.1), temporary 17,280 and 720 (ratio 24; signature nonces are temporary entries). The rent price ratio is measured on one ledger entry that is identical on both networks: the Aquarius pool code `ba2e2579…`, uploaded with the same hash on mainnet and testnet. On each network an `ExtendFootprintTTL` of that entry is simulated to two lifetimes the same number of ledgers apart; the difference of the two fees is pure rent for the same bytes over the same ledgers. On 20 Dec, for 231,152 extra ledgers: 98,856,374 stroops on mainnet, 760,403,237 on testnet, a price ratio of 0.1300 (it follows each network's state size; temporary entries use the same price with a divisor that is equal on both networks). A new entry pays rent for at most that many times the ledgers it paid on testnet, at that price ratio, so this factor (24 x 0.1300 = 3.120 that day) bounds the mainnet rent from above; for entries a contract keeps alive longer than the network minimum it overstates. All other resource prices are the same on both networks (`stellar network settings` on 20 Dec: only the ledger-cost state-size target, the archival lifetimes and the frozen keys differ). As a cross-check on 20 Dec, the same new wasm (the vault and the LMS verifier, each with a random custom section so the code is new on both networks) simulated as an upload gives a mainnet/testnet fee ratio of 2.228; divided by the persistent lifetime ratio of 17.14 that is 0.1300 again (uploads are almost all rent, and the rest is priced the same on both networks, so this ratio can only be at or below the price ratio).
-- The mainnet Soroban inclusion fee was 200 stroops at the 90th percentile; the deploy script offers that (at most 10,000 stroops). The table counts 100.
+These are estimates, not bounds; a mainnet camp has never been made. They replace the figures of 20 Dec (0.53, 2.49, 0.22 and 3.70 XLM), which scaled the whole testnet rent by a bound and were up to 47 times too high.
 
-Rerun the dry run on the day: rent prices follow the state size of each network, and the script prints the estimate again before it sends anything. The five instantiation lines are simulated on testnet; they should read about 0.03 XLM (shared contracts) and 0.21 XLM (factory), as on 20 and 21 Dec. A much higher figure means testnet entries had expired and the simulation priced their restore: run `npm run extend:testnet` and the dry run again (or accept the script's fixed 0.5 XLM fallback). With `--confirm`, each upload is also refused before signing when its fee is more than 25% above its line of the estimate (`feeRefusal` in `scripts/deploy-mainnet.ts`). An instantiation's line is a scaled testnet simulation, so it is refused only when its fee is both more than 25% above its line and above the 0.5 XLM fallback bound; the about 5 XLM over `needed` covers the five at that bound.
+**Method.** Nothing was signed or submitted on mainnet.
+
+- **Uploads** are simulated on mainnet with the release wasm, from a source account that does not exist, and assembled the way the deploy script assembles them. Almost all of the figure is rent for the code entry, paid up front for mainnet's minimum lifetime of a new entry (2,073,600 ledgers, about 120 days).
+- **Contract instantiations** cannot be simulated on mainnet before their wasm is there, so they are simulated on testnet against the same wasm, and the whole fee is multiplied by the rent bound factor. If testnet cannot be read on the day, the script uses 0.5 XLM per instantiation instead, prints why, and goes on.
+- **Rent bound factor**, measured at run time: `max(1, persistent ratio, temporary ratio) x price ratio`, each mainnet over testnet. The minimum lifetimes are 2,073,600 and 120,960 ledgers for persistent entries (ratio 17.1) and 17,280 and 720 for temporary ones (ratio 24). The price ratio is measured on one ledger entry that is identical on both networks, the Aquarius pool code `ba2e2579…`: 0.1300 on 20 Dec, 0.1074 on 21 Dec (testnet's rent price rises with its state size).
+- **The team camp and the keeper buy** come from real transactions of the [rehearsal](#rehearsal): what each was charged that is not rent, plus rent at mainnet's price for the bytes of the entries it created. The rent price is read from mainnet's settings: 1,000 stroops per KB, its floor, at mainnet's state size of 1.74 GB; over the network's rent rate denominator of 1,215, so one stroop keeps 1,244 bytes for one ledger. Two checks: the same formula gives the rent the testnet transactions were charged within 3%, and a mainnet simulation of 1 USDC sent to a new contract address asks for at most 0.0550 XLM, close to the formula's rent for that entry plus the extension of the sender's, with the simulation's 15% margin.
+- The rent of a new mainnet camp is cheaper than testnet's by more than the price: testnet's new entries live 7 days and the contracts extend them to 30 or 90 at once, while mainnet's start with 120 and need no extension.
+
+Rerun the dry run on the day. The uploads should read as above to the second decimal; the instantiation lines about 0.03 and 0.21. With `--confirm`, each upload is refused before signing when its fee is more than 25% above its line, and an instantiation when it is also above 0.5 XLM (`feeRefusal` in `scripts/deploy-steps.ts`).
+
+## Rehearsal
+
+On 21 Dec 2026 the mainnet paths were run on testnet against the mainnet pool's code, with `scripts/rehearsal.ts` (throwaway accounts, no secret needed; `npx tsx scripts/rehearsal.ts setup --dir <new directory outside the repository>`, then the other stages in the order of its header).
+
+What was the same as mainnet: the pool's wasm (`ba2e2579…`, uploaded on testnet by others with the same hash), the deploy steps (`scripts/deploy-steps.ts`, the code the mainnet deploy runs), Circle's testnet USDC, a classic bond asset with the USTRY issuer's flags (revocable, clawback enabled) behind its asset contract, the entry wallet and the keeper with their mainnet configuration, and the real mainnet NAV feed. What was not: the bond is `RHRSL`, a worthless token made for this; the pool was set up directly, because Aquarius' testnet router creates pools from other code; rent prices and lifetimes are testnet's.
+
+| Contract               | Address on testnet                                                                                                                                                      |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool, mainnet code     | [`CCGC6477K2FE4MR4R37TSLSYBPDWDI2CUUMULPHX4D4N6I7CIR43OFVU`](https://stellar.expert/explorer/testnet/contract/CCGC6477K2FE4MR4R37TSLSYBPDWDI2CUUMULPHX4D4N6I7CIR43OFVU) |
+| `RHRSL` asset contract | [`CCBJNM6CD5ZOGERAPJ27DFHPNZND2E6UWB3URWM5236SKRUVLLY62ANQ`](https://stellar.expert/explorer/testnet/contract/CCBJNM6CD5ZOGERAPJ27DFHPNZND2E6UWB3URWM5236SKRUVLLY62ANQ) |
+| Factory over that pool | [`CBCHVNBWWMNWLWXKL3B26X35TH36OQGKZ6AKO633DJ3AZSP4SDYZG7HQ`](https://stellar.expert/explorer/testnet/contract/CBCHVNBWWMNWLWXKL3B26X35TH36OQGKZ6AKO633DJ3AZSP4SDYZG7HQ) |
+
+**The deploy, killed twice.** Each wasm got a random custom section, so the uploads were new and really paid for. The process was killed 4.5 s after the second upload and 3.5 s after the third contract; both times the next transaction had already landed without being recorded. Each rerun found it on chain, paid nothing twice and went on; the third run finished and read the factory back. Before that, estimates at half the real fee were refused before signing. In all, 11 transactions, 55.25 testnet XLM.
+
+| Step (testnet transaction)                                                                                                                                                | Charged, XLM |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| Upload the vault [`363983ad…`](https://stellar.expert/explorer/testnet/tx/363983ad74509469ab7fe81ef9fef85f0f120737b0c1786cf66da5f8077c55fe)                               |      24.9719 |
+| Deploy a factory [`18803aff…`](https://stellar.expert/explorer/testnet/tx/18803affa718d3c6e8199406b4602afc064aef51e5a6ea2ea73a5d5e244e5359)                               |       0.0689 |
+| Send the deployer's leftover back, with a memo [`531b5dcb…`](https://stellar.expert/explorer/testnet/tx/531b5dcb65ff1e53ad8b298c3c1831eb6738aa2136ed1c80cbb965222ba32699) |       0.0000 |
+
+**A camp from start to end.** One camp, with the mainnet configuration; its entry wallet `GAEG…F4J5` was funded with 8 XLM, what the app asked for before these fees were known (now 7).
+
+| Step (testnet transaction)                                                                                                                                                       | Charged, XLM |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| Trustlines for USDC and the bond [`0ba2fe2e…`](https://stellar.expert/explorer/testnet/tx/0ba2fe2e063c14e5a6cb815ac067d419f8cefae4771dcf64a217bc6a5761bc7c)                      |       0.0000 |
+| Deploy the camp [`abbb6a39…`](https://stellar.expert/explorer/testnet/tx/abbb6a39f0ed5687e504cc49ccebbfb04cf5326d031ff7dfbd146e6ebd5a165a)                                       |       0.2177 |
+| Grant the keeper's pass [`461f9e7f…`](https://stellar.expert/explorer/testnet/tx/461f9e7fc18cba5fb37c9758b5b992244de6bc7f8df286348c49ebba0dda4a2c)                               |       1.0081 |
+| Sweep USDC into the camp [`48f5ef5c…`](https://stellar.expert/explorer/testnet/tx/48f5ef5c9da361b12e412157b5c0feaf5a50acc72baa83b19f854b3c40b3d8c6)                              |       0.0875 |
+| Keeper buys 20 USDC of bonds in the mainnet pool code [`babcd2a1…`](https://stellar.expert/explorer/testnet/tx/babcd2a12e4ddfc9f15013dcb26f56a25566d5f58eb7fdfe92f04c49ce92e27c) |       1.5710 |
+| Revoke the pass [`3fcb44aa…`](https://stellar.expert/explorer/testnet/tx/3fcb44aad4a8602659662942fb4ee18a4b599bd87420f12aa29e112524312cc4)                                       |       0.0051 |
+| Take out as bonds [`2cc2e23a…`](https://stellar.expert/explorer/testnet/tx/2cc2e23a89e5bf3d5f7dd0e2b848a0e533eb426e3ef2771fdd3658cfe0b5e162)                                     |       0.0035 |
+| Take out as USDC [`0df2dbe9…`](https://stellar.expert/explorer/testnet/tx/0df2dbe9a9dcf8af6bdcfa86efdc700074a8026a8b06a03020cad88bb92fe34b)                                      |       0.0035 |
+| … sold on the classic DEX [`48ceb7c5…`](https://stellar.expert/explorer/testnet/tx/48ceb7c5c66297802aa04687c5d3841f519c16b3448e365e58cb168cc45b02d9)                             |       0.0000 |
+| … sent to an account that needs a memo [`0665b137…`](https://stellar.expert/explorer/testnet/tx/0665b1377a8d8c19a375a1f9768c72cab53a0e68298a12f21e9d1d6395844a51)                |       0.0000 |
+
+**`npm run exit` on a second camp.** This camp's keys and network name were the testnet ones, because the script reads the rehearsal's record as a testnet deployment; the pool, the bond and the contracts were the same. Its entry wallet is `GBUN…P7C4`.
+
+| Step (testnet transaction)                                                                                                                                | Charged, XLM |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| Deploy the camp [`b9e19a8f…`](https://stellar.expert/explorer/testnet/tx/b9e19a8fcc41f1fc89851a7d67bc03c6d7516deed1f532be80276cf62147bae8)                |       0.2182 |
+| Grant the keeper's pass [`fa7cfd7e…`](https://stellar.expert/explorer/testnet/tx/fa7cfd7e1761d2bee93937c3f2bb0b4103e6423e455683ab8d3145c323b02513)        |       1.0104 |
+| Sweep USDC into the camp [`2f3312fe…`](https://stellar.expert/explorer/testnet/tx/2f3312fea69d63b1746e1a34ce48d4d2c75427d97bde493e0ffbf05bd313309d)       |       0.0877 |
+| Keeper buys 20 USDC of bonds [`785791c2…`](https://stellar.expert/explorer/testnet/tx/785791c23cfc9b190c4de010e145d0a3daaf47f4ff0f0026a28a3dde1fcd70b9)   |       1.5745 |
+| Exit: the bonds leave the camp [`9fb8426c…`](https://stellar.expert/explorer/testnet/tx/9fb8426cd44adc9f3444bbc52c7223373b61c84941e829f8c0c5668e949201c1) |       0.0035 |
+| … sold [`e502ab28…`](https://stellar.expert/explorer/testnet/tx/e502ab281b3d50bbd01bd128a3d570a2a5ef3e3553beaeee6c50c413d630cd0b)                         |       0.0000 |
+| … sent with a memo [`2dd8bf2e…`](https://stellar.expert/explorer/testnet/tx/2dd8bf2e8a3fcd470b0cb90d8712081513ef1b8db7c0ddbd5f4f6c5bc58987bb)             |       0.0000 |
+
+Refused, as they must be: with the pool's price more than 5% higher the keeper skipped the camp (`price_above_cap`), and the same buy sent without the keeper's own check was refused by the swap guard (contract error 5205); a send without a memo to an account that requires one; a buy after the pass was revoked.
+
+**The issuer freezes or claws back.** With the camp's bonds frozen ([`e7492d06…`](https://stellar.expert/explorer/testnet/tx/e7492d06ff27417056019dc3a04c0f837cd4409c995188eefafaf49c83bef086)):
+
+- the camp stays readable and shows its bonds;
+- the bonds cannot leave (asset contract error 11) and the keeper cannot buy more; its attempt fails in simulation and costs nothing;
+- the owner can still revoke the keeper and take the USDC out ([`5011bd30…`](https://stellar.expert/explorer/testnet/tx/5011bd30a8e05075eb2fee5c9f301397ad65085c3f3263054f978ced4236197f); with `npm run exit`, [`b4157ce6…`](https://stellar.expert/explorer/testnet/tx/b4157ce6a95b0d6f1f6fb8d20ddb11596ee44fd2e3dc917b02268de6fb96d114)). The rehearsal found that the app and the exit script stopped at the frozen bonds and left the USDC behind; both now take out what is not frozen and say what stays. A camp that holds only frozen bonds gets the sentence `The issuer has frozen this money. It cannot be moved now.` in the app, and the sheet offers the take-out again by itself once the freeze is lifted (seen in a browser, on testnet);
+- after the issuer lifts the freeze everything works again.
+
+A clawback of 5 bonds from the camp ([`cc72a499…`](https://stellar.expert/explorer/testnet/tx/cc72a499f4fb9bb5cb86c1690a5806eff38951dff1d34724318aee373dfd327d)) needed no signature of the owner and lowered the camp's balance by exactly 5; the rest could be taken out ([`816a9e4d…`](https://stellar.expert/explorer/testnet/tx/816a9e4d457ba45b7a9dada7ad66dddec4114820d620a66a55531eee536fd6b1)).
 
 ## Upkeep
 
-Soroban archives an entry whose time to live runs out. The vault and the factory extend their own code and instance (to 30 days, when below 29) each time they are called. The two verifiers, the swap guard and the spending-limit policy never extend their code or instance, so on mainnet they would end about 120 days after the deploy (the minimum lifetime of a new entry, 2,073,600 ledgers).
+Soroban archives an entry whose time to live runs out. The vault and the factory extend their own code and instance (to 30 days, when below 29) each time they are called. The two verifiers, the swap guard and the spending-limit policy never extend their code or instance, so on mainnet they would end about 120 days after the deploy (the minimum lifetime of a new entry, 2,073,600 ledgers): for a deploy on 22 Dec 2026, about 21 Apr 2027.
 
 | Item                                                                              | Figure                                                                                                                                                                                                             | Who pays                                              |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| Keeping the six code entries alive                                                | on the order of 117 XLM per 120 days (the upload lines above, which are almost all rent for that period; an upper bound)                                                                                           | **not decided**; not part of the deployment budget    |
+| Keeping the six code entries alive                                                | on the order of 100 XLM per 120 days (what the uploads should be charged, almost all of it rent for that period)                                                                                                   | **not decided**; not part of the deployment budget    |
 | Extending them: `npx tsx scripts/extend-ttl.ts --network mainnet`                 | prints each entry's end and the fee of each extension; sends only with `--confirm`, paid by the deployer key                                                                                                       | whoever runs it                                       |
 | If nobody extends: the first transaction that needs an archived entry restores it | the same rent again, paid by that transaction's fee payer (estimate from the upload lines: about 44 XLM for the first keeper buy, about 13 XLM for the first owner action, up to about 66 XLM for an owner's exit) | the keeper's fee account, or the owner's entry wallet |
 
-The owner's entry wallet keeps a 3 XLM fee float, so an owner action that has to restore code is refused before signing (`Add XLM to your entry wallet. Nothing was signed.`) until the owner adds XLM. Nothing is lost. The per-action figures are arithmetic from the upload lines, not simulated restores. On testnet the same script runs daily in the `testnet` workflow (`npm run extend:testnet`); its first run, on 21 Dec 2026, extended 13 entries for 302.45 testnet XLM, to about 17 Feb 2027. Two paths of the script have not been run yet: restoring an archived entry (none was archived) and the mainnet mode (it needs `config/mainnet.json`, which the deploy writes); only their argument parsing and the choice of step are unit-tested.
+The owner's entry wallet keeps a 3 XLM fee float, so an owner action that has to restore code is refused before signing (`Add at least … XLM to your entry wallet. Nothing was signed.`) until the owner adds XLM. Nothing is lost. The per-action figures are arithmetic from the upload lines, not simulated restores. On testnet the same script runs daily in the `testnet` workflow (`npm run extend:testnet`); its first run, on 21 Dec 2026, extended 13 entries for 302.45 testnet XLM, to about 17 Feb 2027. Two paths of the script have not been run yet: restoring an archived entry (none was archived) and the mainnet mode (it needs `config/mainnet.json`, which the deploy writes); only their argument parsing and the choice of step are unit-tested.
 
 ## Runbook
 
-Run from a clean checkout of the reviewed commit, on the owner's machine. No secret is ever written into the repository.
+Run from a clean checkout of the reviewed commit. No secret is ever written into the repository.
+
+| Account                                | Send                  | What it pays                                                                                                                                                                                                                                        |
+| -------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployer (step 3)                      | `needed` + 5 XLM: 124 | the deploy; about 102 are spent and about 21 go back to the owner in step 9                                                                                                                                                                         |
+| Keeper's fee account (step 7)          | 5 XLM                 | about 0.1 XLM per camp's first buy; it stops at a floor of 2 XLM                                                                                                                                                                                    |
+| Entry wallet of the team camp (step 8) | 7 XLM + savings       | 7 XLM is what the app asks for: 2 XLM of reserve, a 3 XLM fee float that stays, the camp and the pass. What is sent on top is converted: on 21 Dec 10 XLM gave 1.11 USDC, so 5 USDC of savings is about 45 XLM. The camp limit is 25 USD on mainnet |
+
+**Stop points.** Nothing costs anything before step 5 sends XLM to the deployer, and nothing is on chain for good before `--confirm` in step 6. Stop and look, do not work around it, when: a check line is not `ok` (a `warn` line is for reading); `needed` is above 130 XLM; the plan names another pool, asset or limit than this page; an upload is refused for its fee.
 
 ### 1. Check the build
 
 ```sh
 npm ci --ignore-scripts
 scripts/build-contracts.sh --check    # expected: wasm/ matches a fresh build
-npm run check:testnet                 # expected: deployment on testnet matches the reproducible build
 npx tsx scripts/mainnet-check.ts      # expected: all mainnet inputs match config/mainnet-inputs.json
-npx vitest run scripts                # expected: unit tests of the deploy scripts pass
+npx vitest run scripts                # expected: every test passes
 ```
 
-### 2. Make the mainnet deployer key
+If the check says `pool wasm hash is …`, Aquarius has upgraded its pool (it upgraded the testnet pool Bondfire uses between 15 and 21 Dec 2026). Do not deploy: read the new code first.
 
-It lives only in the owner's home, readable by the owner alone. The command prints the public key and refuses to overwrite an existing file.
+### 2. Start the mainnet service and take its agent key
+
+The service of [`render.mainnet.yaml`](../render.mainnet.yaml) makes its own keys and publishes the public halves before any contract exists ([how](../packages/practice/README.md)). Create it from that blueprint, leave `KEEPER_BUYS` empty, then:
 
 ```sh
 mkdir -p ~/.config/bondfire
+curl -sSf https://<service>/agent.pub > ~/.config/bondfire/mainnet-agent.pub
+curl -sSf https://<service>/healthz    # expected: "deployment":"none", agent.keyHash, feePayer.address
+```
+
+The deploy needs this file: `--confirm` refuses to start without it, because a finished `config/mainnet.json` cannot be deployed again to add the key.
+
+### 3. Make the deployer key
+
+It lives only in the home directory of the machine that deploys, readable by its user alone. The command prints the public key and refuses to overwrite an existing file.
+
+```sh
 (umask 077; npx tsx -e 'import { Keypair } from "@stellar/stellar-sdk"; import { writeFileSync } from "node:fs"; const k = Keypair.random(); writeFileSync(process.argv[1], k.secret() + "\n", { mode: 0o600, flag: "wx" }); console.log(k.publicKey());' ~/.config/bondfire/mainnet-deployer.secret)
 ```
 
-Alternatively set `BONDFIRE_MAINNET_DEPLOYER_SECRET` in the environment of the one command that deploys. Do not put the key in a file inside the checkout: the script refuses one, and nothing in `.gitignore` would keep it out of a commit. The script never reads `BONDFIRE_DEPLOYER_SECRET` (the testnet key) for mainnet, refuses the testnet deployer's key, refuses a secret file inside the repository or readable by other users, and never creates a mainnet key itself.
+The script refuses a secret file inside the checkout or readable by other users, refuses the testnet deployer's key, and never makes a mainnet key itself. `BONDFIRE_MAINNET_DEPLOYER_SECRET` in the environment of the one command is the alternative.
 
-Send the `needed` figure of the day's dry run (step 4; 118.44 XLM on 21 Dec) plus about 5 XLM to the printed G address from an exchange or wallet, and keep the rest elsewhere: whatever is left stays on an account whose key sits in a file. The account is created by that first payment.
-
-### 3. Make the mainnet agent key
-
-The agent's secret seed belongs only to the mainnet keeper service (SPEC decision 13, I17). Make it where that service's secrets are kept, never in the repository, and give the deploy script only the public key:
-
-```sh
-(umask 077; node -e 'require("fs").writeFileSync(process.argv[1], require("crypto").randomBytes(32).toString("hex") + "\n", { mode: 0o600, flag: "wx" })' ~/.config/bondfire/mainnet-agent.secret)
-npx tsx -e 'import { readFileSync } from "node:fs"; import { mlDsaFromSeed } from "./packages/core/src/keys.ts"; const seed = Buffer.from(readFileSync(process.argv[1], "utf8").trim(), "hex"); process.stdout.write(Buffer.from(mlDsaFromSeed(seed).publicKey).toString("hex") + "\n");' ~/.config/bondfire/mainnet-agent.secret > ~/.config/bondfire/mainnet-agent.pub
-```
-
-`mainnet-agent.pub` is public (1,952 bytes as hex); it is kept outside the repository only so the checkout stays clean. The seed becomes the keeper service's `AGENT_SECRET`. Always pass `--agent-public-key` in steps 4 and 5: once `config/mainnet.json` is complete the script refuses any further run, so it cannot add the key later, and no keeper's pass can be granted before it is there.
+**If this machine is lost** (a cloud container that is reclaimed, for example), the key is lost with it. That costs what XLM is on the account and nothing else: the deployer has no power over the contracts, uploaded code is found by its hash whoever paid for it, and a new key only pays the five instantiations again (about 0.3 XLM). So nothing more elaborate than this is needed: fund the account right before step 6, keep `config/mainnet.json` as soon as it is written, and send the leftover back right after.
 
 ### 4. Dry run
 
@@ -145,44 +228,64 @@ npx tsx scripts/deploy.ts --network mainnet --deployer G... --agent-public-key ~
 Reads no secret and sends nothing. Expected output, in order:
 
 1. `wasm: every file matches wasm/SHA256SUMS`
-2. the `ok` lines of the mainnet check, as above (a `warn` line about the asset list does not stop the deployment; read it);
+2. the `ok` lines of the mainnet check, as above;
 3. the cost estimate, as above;
-4. the plan: network and endpoints, the deployer, its balance (`account not found` until it is funded), `needed` (118.44 XLM on 20 Dec), the inclusion fee, the six uploads with their hashes, the four shared contracts, the factory's configuration (pool `CCX2…MIA`, `usdc_idx 1`, `ustry_idx 0`, USDC and USTRY SACs, `max_weekly_limit 1000000000`), and the agent key's sha256;
+4. the plan: the deployer, its balance (`account not found` until it is funded), `needed` (118.43 XLM on 21 Dec), the six uploads with their hashes, the four shared contracts, the factory's configuration (pool `CCX2…MIA`, `usdc_idx 1`, `ustry_idx 0`, `max_weekly_limit 1000000000`), and the agent key's sha256, which must equal `agent.keyHash` of step 2;
 5. `dry run: nothing was signed or sent. Add --confirm to deploy.`
 
-Check the plan against this page before step 5.
+If the default RPC server does not answer, add `--rpc https://soroban-rpc.mainnet.stellar.gateway.fm` here and in step 6.
 
-### 5. Deploy
+### 5. Fund the deployer
+
+Send `needed` plus 5 XLM, in one payment, to the address of step 3. The payment creates the account; no memo. Run step 4 again: `balance` must now show it.
+
+### 6. Deploy
 
 ```sh
 npx tsx scripts/deploy.ts --network mainnet --confirm --agent-public-key ~/.config/bondfire/mainnet-agent.pub
 ```
 
-The deployer is the account of the key; `--deployer` is not needed, and the script refuses it if it names another account. The script repeats steps 1 to 4 of the dry run with the real deployer, refuses if its balance is below `needed`, prints `sending real mainnet transactions in 10 s; press Ctrl-C to stop`, then sends eleven transactions: six uploads (each prints `uploaded <name> <hash> in <tx>`; the hash must equal `wasm/SHA256SUMS` or the script stops), four `deployed <contract> <C…> in <tx>` and the factory. It then reads the factory's vault hash and configuration back from the chain and compares them field by field with the plan (`factory C…: vault wasm and configuration read back and match`); a factory reused from an earlier run that does not match stops the script before the record is marked complete. It ends with `wrote config/mainnet.json (factory C…)` and `spent … XLM; balance now … XLM`.
+It repeats the checks, prints `sending real mainnet transactions in 10 s; press Ctrl-C to stop`, then sends eleven transactions: six `uploaded <name> <hash> in <tx>`, four `deployed <contract> <C…> in <tx>`, and the factory. It reads the factory back (`vault wasm and configuration read back and match`) and ends with `wrote config/mainnet.json (factory C…)` and `spent … XLM; balance now … XLM` (expected: about 102 spent, about 21 left). The eleven transactions of the rehearsal took 50 seconds, two restarts included.
 
-`config/mainnet.json` is written after every transaction with `"status": "partial"`. If anything fails half way, run the same command again: uploads already on chain are skipped, and every contract is deployed with a fixed salt, so its address is known in advance and an existing one is checked on chain (its wasm hash) and reused instead of paid for twice. A record with `"status": "complete"` makes the script refuse to deploy again.
+**If it stops half way**, for any reason, run the same command again. Uploads already on chain are skipped, every contract has an address known in advance and an existing one is checked and reused, and `needed` falls with what is done. This was rehearsed by killing the process. A transaction whose result the first run never saw is found, but its hash is then missing from `transactions` in the record; take it from the deployer's account page on the explorer.
 
-If `config/mainnet.json` is unreadable (for example cut short), delete it and run the same command with the same key: everything already on chain is found by its address and checked, and nothing is paid twice. Never change `config/mainnet-inputs.json` between runs: the factory's address depends only on the deployer and a fixed salt, so a factory made from other inputs fails the read-back and cannot be replaced with the same key; that needs a new deployer key and a full new deployment (about 117 XLM again). Commit `config/mainnet.json` right after the deploy.
+- `config/mainnet.json` unreadable: delete it and run again with the same key.
+- Key lost: delete the partial record, make a new key (step 3), fund it with the `needed` of a new dry run, run again.
+- Never change `config/mainnet-inputs.json` between runs: the factory's address depends only on the deployer and a fixed salt, so one made from other inputs fails the read-back and needs a new deployer key.
 
-### 6. After the deploy
+**Rolling back.** Contracts cannot be removed from mainnet. Until `config/mainnet.json` is committed no app, keeper or script uses them, so not committing it is the rollback; the uploads stay paid for and are found again by a later deploy.
+
+### 7. Check, commit, open
 
 ```sh
-npx tsx scripts/check-deployment.ts mainnet   # expected: deployment on mainnet matches the reproducible build
-npx tsx scripts/mainnet-check.ts              # the inputs still match
+npx tsx scripts/check-deployment.ts mainnet              # expected: deployment on mainnet matches the reproducible build
+npx tsx scripts/extend-ttl.ts --network mainnet          # read-only: when each shared contract ends
 ```
 
-`check-deployment.ts mainnet` downloads each deployed contract's wasm and compares it with `wasm/SHA256SUMS`, and reads the factory's vault hash and configuration back. Then open each contract and transaction of `config/mainnet.json` on `https://stellar.expert/explorer/public`, and commit `config/mainnet.json` with the Mainnet section of [DEPLOYMENTS.md](DEPLOYMENTS.md) filled from it (and a link from there to this page).
+Commit `config/mainnet.json` at once, with the Mainnet section of [DEPLOYMENTS.md](DEPLOYMENTS.md) filled from it. The service rebuilds: `/healthz` must say `"deployment":"ready"`, `"open":true` and `"notBuying":"switched_off"`. Send 5 XLM to `feePayer.address`.
 
-**Not prepared yet** (separate work, after the deploy):
+### 8. The team camp and the first buy
 
-- the mainnet build of the web app: `apps/web/src/env.ts` has only the testnet record;
-- the mainnet keeper cron service in `render.yaml` (its comment says it is added with the mainnet deployment), with the mainnet `AGENT_SECRET`, its fee account and, if used, the Channels key;
-- the Stellar Registry entries on mainnet (SPEC decision 23); their cost is not in the estimate;
-- the team camp and its first keeper buy, which need the two items above.
+1. Open the site, create a camp, save its 24 words, send the XLM of the table above to its entry wallet.
+2. Hire the keeper with a small weekly limit. A pass can be signed at any time; a new pass after a buy starts a week after that buy.
+3. Check that the camp shows the USDC, then set `KEEPER_BUYS` to `on` in the service's environment. The next loop (every 15 minutes) buys; `/healthz` counts it in `lastLoop`.
+4. Take a small amount out and send it to an exchange, with the memo, before telling anyone else to use it.
+
+### 9. Send the leftover back
+
+```sh
+npx tsx scripts/return-xlm.ts --to <your address> --memo <memo>             # prints the amount, sends nothing
+npx tsx scripts/return-xlm.ts --to <your address> --memo <memo> --confirm
+```
+
+`--no-memo` instead of `--memo` for a wallet of your own. One XLM stays on the account (its minimum balance). Keep the key only if this account is to pay the upkeep in April.
+
+**Not prepared:** the Stellar Registry entries on mainnet (SPEC decision 23); their cost is not in the estimate.
 
 ## Pause and exit
 
-- **Stop one camp's keeper:** the owner revokes the keeper's pass, `revoke_keeper` on the camp, signed 2-of-2 by the owner's post-quantum keys (the app's `Send keeper home`; there is no mainnet build of the app yet, see above). Both keeper rules are removed; the keeper can no longer buy for that camp.
-- **Stop every keeper buy at once:** suspend the mainnet keeper service, or remove its `AGENT_SECRET`. The agent key can then sign nothing. Even while it runs, the keeper can only swap the camp's USDC for USTRY in the pinned pool within the weekly limit and price ceiling; it cannot withdraw.
+- **Stop one camp's keeper:** the owner revokes the keeper's pass, `revoke_keeper` on the camp, signed 2-of-2 by the owner's post-quantum keys (the app's `Send keeper home`). Both keeper rules are removed; the keeper can no longer buy for that camp.
+- **Stop every keeper buy at once:** remove `KEEPER_BUYS` from the mainnet service, or suspend it. Even while it runs, the keeper can only swap the camp's USDC for USTRY in the pinned pool within the weekly limit and price ceiling; it cannot withdraw.
+- **It stops by itself** when Aquarius changes the pool's code (`pool_wasm_changed`): nothing is bought until someone has read the new code and changed `pool.wasmHash` in `config/mainnet.json`. Take-outs do not depend on it.
 - **Owner exit, without the app or any Bondfire server:** `npm run exit -- --network mainnet --words-file <recovery file> --to G... --memo ...` moves every balance from the camp to the owner's entry wallet, sells the bonds and sends on to an exchange; see [EXIT.md](EXIT.md). It reads `config/mainnet.json`, which the deploy writes. If the shared code has been archived (see Upkeep), the exit's transactions pay its restore first.
-- **The deployer** holds no power over deployed contracts: the factory and the shared contracts have no admin. What XLM is left on the deployer account stays the owner's.
+- **The deployer** holds no power over deployed contracts: the factory and the shared contracts have no admin.

@@ -3,8 +3,8 @@
 How to get your money out of a Bondfire camp without the app and without any
 Bondfire server. All you need is the recovery file the app saved (it holds
 your 24 camp words), Node.js 22 and this repository. It targets testnet and,
-once `config/mainnet.json` exists, mainnet (`--network mainnet`). One recorded
-testnet run, from camp to exchange with a bond sale on the way, is under
+once `config/mainnet.json` exists, mainnet (`--network mainnet`). Two recorded
+testnet runs, from camp to exchange with a bond sale on the way, are under
 [Tested](#tested).
 
 On testnet the bonds are pUSTRY, a stand-in for USTRY, and the script names
@@ -38,7 +38,7 @@ Without `--to` it stops after step 4, with the money in your entry wallet.
 2. Derives your keys from the words: the camp's two post-quantum keys
    (ML-DSA-65 and LMS) and your entry wallet (a normal Stellar G account, not
    post-quantum).
-3. Reads the camp's balances (bonds, USDC fuel, native XLM) and its LMS mark
+3. Reads the camp's balances (bonds, USDC, native XLM) and its LMS mark
    (`lms_next_leaf`), and prints a plain summary.
 4. Moves every balance from the camp to your own entry wallet, one rule-0
    signature (one LMS leaf) per asset. Before each signature it simulates the
@@ -50,6 +50,10 @@ Without `--to` it stops after step 4, with the money in your entry wallet.
    unlanded run signed unlikely (1 in 12 per earlier run at the same mark),
    not impossible; each owner action still needs the ML-DSA-65 signature too.
    Every transaction is printed with an explorer link.
+
+If an issuer has frozen one of the assets, that asset stays in the camp (the
+script prints `stays in camp`) and the others still leave. Run the command
+again when the freeze is lifted.
 
 The money is then in your entry wallet. The app never sweeps it back into the
 camp: it reads the camp-to-entry transfer from the chain and holds the wallet
@@ -177,7 +181,7 @@ done.
 
 ## Tested
 
-One recorded run on testnet, 21 Dec 2026, of the usual command on a camp
+The first recorded run on testnet, 21 Dec 2026, of the usual command on a camp
 made by `npm run demo -- --words-file <file>`, with pUSTRY both in the camp
 and already in the entry wallet (the case where an earlier run left bonds
 behind; the entry wallet bought them on the pool,
@@ -194,6 +198,19 @@ LMS mark 3:
 | 55.6630228 USDC camp -> entry wallet, LMS leaf 10                                             | [`ad1e736a…`](https://stellar.expert/explorer/testnet/tx/ad1e736adc833332ee06e08e0d4140114f97255ac99b9b540aa3eb0fd9a85e0a) |
 | 9.0936114 pUSTRY sold for 9.7806091 USDC (minimum 9.7317060)                                  | [`cda35202…`](https://stellar.expert/explorer/testnet/tx/cda35202af7377153b6a5d4ee484d3c84abd60a49aee511e60eeb22b3d94b236) |
 | 65.4436319 USDC as XLM, plus the XLM above the float, memo ID 515151 to the practice exchange | [`69edbd76…`](https://stellar.expert/explorer/testnet/tx/69edbd7626bcfe53422d35832414c7182cd4f1d06863799d1300f060e55ea8d0) |
+
+The second, the same day, ran against the code of the mainnet pool with a
+classic bond asset (`--record` names that deployment): the bonds left the camp
+([`9fb8426c…`](https://stellar.expert/explorer/testnet/tx/9fb8426cd44adc9f3444bbc52c7223373b61c84941e829f8c0c5668e949201c1)),
+were sold
+([`e502ab28…`](https://stellar.expert/explorer/testnet/tx/e502ab281b3d50bbd01bd128a3d570a2a5ef3e3553beaeee6c50c413d630cd0b))
+and the money was sent with a memo
+([`2dd8bf2e…`](https://stellar.expert/explorer/testnet/tx/2dd8bf2e8a3fcd470b0cb90d8712081513ef1b8db7c0ddbd5f4f6c5bc58987bb)).
+With its bonds frozen by the issuer, a camp's USDC still left
+([`b4157ce6…`](https://stellar.expert/explorer/testnet/tx/b4157ce6a95b0d6f1f6fb8d20ddb11596ee44fd2e3dc917b02268de6fb96d114)).
+Both are in [MAINNET.md](MAINNET.md#rehearsal).
+
+Other checks:
 
 - `exit_script_exchange_send_requires_memo` in
   `packages/core/test/entry/exit.test.ts`: a send to the labelled practice

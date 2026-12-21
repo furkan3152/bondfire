@@ -18,7 +18,7 @@
  * calls.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { Asset, Keypair, StrKey } from "@stellar/stellar-sdk";
+import { Asset, Keypair, StrKey, type Horizon } from "@stellar/stellar-sdk";
 
 import {
   Chain,
@@ -70,7 +70,9 @@ interface DeploymentRecord {
     usdc: string;
     usdcIssuer: string;
     ustry: string;
+    /** Set when the bond is a classic asset (mainnet, or a rehearsal on testnet). */
     ustryIssuer?: string;
+    ustryCode?: string;
     ustryLabel?: string;
   };
   pool: { address: string; usdcIdx: number; ustryIdx: number };
@@ -79,12 +81,12 @@ interface DeploymentRecord {
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const amount = (units: bigint) => toDecimal(units);
 
-function loadDeployment(network: string): DeploymentRecord {
-  const file = new URL(`../config/${network}.json`, import.meta.url);
+function loadDeployment(network: string, record: string | null): DeploymentRecord {
+  const file = record ?? new URL(`../config/${network}.json`, import.meta.url);
   try {
     return JSON.parse(readFileSync(file, "utf8")) as DeploymentRecord;
   } catch {
-    throw new ExitUsageError(`No deployment record config/${network}.json.`);
+    throw new ExitUsageError(`No deployment record ${record ?? `config/${network}.json`}.`);
   }
 }
 
@@ -136,17 +138,28 @@ async function main(): Promise<void> {
   ) {
     throw new ExitUsageError("--to is not a valid Stellar address. Nothing was sent.");
   }
-  const deployment = loadDeployment(o.network);
+  const deployment = loadDeployment(o.network, o.record);
   const chain = new Chain({
     ...NETWORKS[o.network],
     ...(o.rpcUrl === null ? {} : { rpcUrl: o.rpcUrl }),
     ...(o.horizonUrl === null ? {} : { horizonUrl: o.horizonUrl }),
   });
-  // SEP-29 before anything is read or signed: --no-memo to an account that
-  // requires a memo is refused here, not after the camp transfers.
-  if (o.to !== null && o.memo?.type === "none" && !isMuxedAddress(o.to)) {
-    const account = await chain.horizon.loadAccount(o.to).catch(() => null);
-    checkMemoRequired(o.memo, false, memoRequiredFromData(account?.data_attr));
+  // The exchange address before anything is read or signed, not after the camp
+  // transfers: it exists, it can receive what --as-usdc sends, and with
+  // --no-memo it does not ask for a memo (SEP-29).
+  if (o.to !== null && !isMuxedAddress(o.to)) {
+    const account = await chain.horizon.loadAccount(o.to).catch((error: unknown) => {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      throw error;
+    });
+    if (o.memo?.type === "none") {
+      checkMemoRequired(o.memo, false, memoRequiredFromData(account?.data_attr));
+    }
+    const asset = o.asUsdc ? { code: "USDC", issuer: deployment.assets.usdcIssuer } : null;
+    const problem = directTransferProblem(o.to, trustedAssets(account), [
+      { name: o.asUsdc ? "USDC" : "XLM", asset, amount: 1n },
+    ]);
+    if (problem !== null) throw new ExitUsageError(problem);
   }
 
   const { words, feeKey } = await readSecrets(o);
@@ -184,9 +197,9 @@ async function main(): Promise<void> {
     throw new Error("the mainnet deployment record has no USTRY issuer");
   }
   const ustry: TrustAsset | null =
-    o.network === "testnet" || ustryIssuer === undefined
+    ustryIssuer === undefined
       ? null
-      : { code: "USTRY", issuer: ustryIssuer };
+      : { code: deployment.assets.ustryCode ?? "USTRY", issuer: ustryIssuer };
 
   const keys = { mldsa: ownerMlDsa(seed, o.network), lms: ownerLms(seed, o.network) };
   const salt = campSalt(seed, o.network);
@@ -324,6 +337,16 @@ async function main(): Promise<void> {
   }
 }
 
+/** The classic assets an account trusts; null when it does not exist. */
+function trustedAssets(account: Horizon.AccountResponse | null): ClassicAsset[] | null {
+  if (account === null) return null;
+  return account.balances.flatMap((b) =>
+    "asset_code" in b && "asset_issuer" in b
+      ? [{ code: b.asset_code, issuer: b.asset_issuer }]
+      : [],
+  );
+}
+
 async function poolQuote(chain: Chain, cfg: CampConfig, bonds: bigint): Promise<bigint | null> {
   try {
     return (await chain.read(cfg.pool, "estimate_swap", [
@@ -385,17 +408,9 @@ async function campOut(
   out(`goes to        ${destination}${o.direct === null ? " (your entry wallet)" : ""}`);
   if (o.direct !== null) {
     // Before any signature: the address must exist and trust each classic asset it receives.
-    const trusted: ClassicAsset[] | null =
-      direct === null
-        ? null
-        : direct.balances.flatMap((b) =>
-            "asset_code" in b && "asset_issuer" in b
-              ? [{ code: b.asset_code, issuer: b.asset_issuer }]
-              : [],
-          );
     const problem = directTransferProblem(
       o.direct,
-      trusted,
+      trustedAssets(direct),
       balances.map((b) => ({
         name: b.name,
         amount: b.amount,
@@ -404,15 +419,26 @@ async function campOut(
     );
     if (problem !== null) throw new ExitUsageError(problem);
   }
+  // An asset its issuer froze cannot move; it must not hold back the others.
+  const stopped = await wallet.frozenAssets(camp, o.direct === null);
+  const isFrozen = (b: { token: string }) =>
+    (b.token === cfg.ustry && stopped.bonds) || (b.token === cfg.usdc && stopped.fuel);
+  for (const b of balances) {
+    if (b.amount > 0n && isFrozen(b)) {
+      out(`stays in camp  ${amount(b.amount)} ${b.name}: its issuer has frozen it`);
+    }
+  }
   if (o.dryRun) {
-    const planned = (token: string) =>
-      o.direct === null ? (balances.find((b) => b.token === token)?.amount ?? 0n) : 0n;
+    const planned = (token: string) => {
+      const b = balances.find((x) => x.token === token);
+      return o.direct !== null || b === undefined || isFrozen(b) ? 0n : b.amount;
+    };
     return { bonds: planned(cfg.ustry), usdc: planned(cfg.usdc), xlm: planned(xlmSac) };
   }
 
   let movedBonds = 0n;
   for (const b of balances) {
-    if (b.amount === 0n) continue;
+    if (b.amount === 0n || isFrozen(b)) continue;
     try {
       const r = await wallet.ownerCall(
         camp,

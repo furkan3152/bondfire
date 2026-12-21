@@ -17,12 +17,15 @@
  *   factor below. When testnet cannot be read, a fixed bound is used instead
  *   (`FALLBACK_INSTANTIATION`), so a testnet outage does not block a mainnet
  *   deployment.
- * - Team camp and first keeper buy (estimate, not a bound): the fees charged
- *   to the real testnet transactions in docs/COSTS.md, with their rent part
- *   scaled by the rent bound factor. Those transactions ran against the
- *   testnet pool code and the practice token contract; mainnet uses another
- *   pool wasm and the USTRY asset contract, so the footprint and the
- *   non-rent resources differ.
+ * - Team camp and first keeper buy (estimate, not a bound): calculated from
+ *   real testnet transactions of the rehearsal against the mainnet pool's
+ *   code and a classic bond asset (docs/MAINNET.md, "Rehearsal"). What is
+ *   not rent is priced the same on both networks and is taken as charged.
+ *   The rent is priced anew with mainnet's own settings: the bytes of each
+ *   entry the transaction creates, for mainnet's minimum lifetime of a new
+ *   entry. The extensions a testnet transaction also pays for do not happen
+ *   on a new mainnet camp: its entries start with about 120 days, more than
+ *   the contracts extend them to.
  *
  * Rent bound factor. Most of a Soroban fee is rent for new ledger entries.
  * Two network settings that matter differ between testnet and mainnet: the
@@ -60,6 +63,7 @@ import {
 } from "@stellar/stellar-sdk";
 
 import { Chain, NETWORKS, assembleWithMargin } from "../packages/core/src/chain.ts";
+import { ceilDiv, maxBig } from "../packages/core/src/entry/units.ts";
 import { fromHex } from "../packages/core/src/hex.ts";
 import { addr, bytes, i128, struct, u32 } from "../packages/core/src/scval.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
@@ -78,35 +82,68 @@ export const MAINNET_WASM = [
 ] as const;
 
 /**
- * Real testnet transactions (docs/COSTS.md, read from the chain on
- * 20 Dec 2026): stroops charged and the rent part of them.
+ * Transactions of the rehearsal of 21 Dec 2026 (one camp, read from the
+ * chain): the stroops charged that are not rent, and the bytes of the
+ * persistent and temporary ledger entries each created.
  */
-const TESTNET_REFERENCE = [
+const REHEARSAL = [
   {
     step: "team camp: deploy the camp (owner's entry wallet pays)",
-    tx: "042414dc4da3ff9cfc31cba39f4c40a2aaeb0457537f2b6c78cb209ec06dca17",
-    charged: 1_735_231,
-    rent: 1_694_643,
-  },
-  {
-    step: "team camp: first USDC sweep into the camp (entry wallet pays)",
-    tx: "bd1585555862d72febc8441a86f32ef5fcfa8ee75ec63ce2dc38352174910392",
-    charged: 698_628,
-    rent: 691_193,
+    tx: "b9e19a8fcc41f1fc89851a7d67bc03c6d7516deed1f532be80276cf62147bae8",
+    other: 41_076,
+    persistent: 2_356,
+    temporary: 0,
   },
   {
     step: "team camp: grant the keeper's pass (entry wallet pays)",
-    tx: "c4840645f2cada2cd8644359bbde86a6b315d694afa625be253444034c51bf14",
-    charged: 8_003_399,
-    rent: 7_947_717,
+    tx: "fa7cfd7e1761d2bee93937c3f2bb0b4103e6423e455683ab8d3145c323b02513",
+    other: 56_058,
+    persistent: 2_928,
+    temporary: 72,
+  },
+  {
+    step: "team camp: first USDC sweep into the camp (entry wallet pays)",
+    tx: "2f3312fea69d63b1746e1a34ce48d4d2c75427d97bde493e0ffbf05bd313309d",
+    other: 7_890,
+    persistent: 224,
+    temporary: 0,
   },
   {
     step: "first keeper buy (the keeper's fee payer pays)",
-    tx: "5256b49b4c0d9422486e0e9539a53a2818e28843fb67469f7dc4180704733201",
-    charged: 11_874_411,
-    rent: 11_835_402,
+    tx: "785791c23cfc9b190c4de010e145d0a3daaf47f4ff0f0026a28a3dde1fcd70b9",
+    other: 40_213,
+    persistent: 448,
+    temporary: 72,
   },
 ] as const;
+
+/** The network settings the rent price follows. */
+export interface RentPrice {
+  /** Average size of the live Soroban state and its target, bytes. */
+  stateSize: bigint;
+  target: bigint;
+  low: bigint;
+  high: bigint;
+  growth: bigint;
+}
+
+/** The protocol's floor of the rent price, stroops per KB. */
+const MIN_RENT_FEE_PER_KB = 1_000n;
+
+/**
+ * The network's rent price in stroops per KB (before the rent rate
+ * denominators): it grows in a line with the state size up to the target
+ * and `growth` times faster above it, and is never below 1,000 (soroban-env-host,
+ * `compute_rent_write_fee_per_1kb`).
+ */
+export function rentFeePerKb(p: RentPrice): bigint {
+  const slope = p.high - p.low;
+  const fee =
+    p.stateSize < p.target
+      ? ceilDiv(slope * p.stateSize, p.target) + p.low
+      : ceilDiv(slope * (p.stateSize - p.target) * p.growth, p.target) + p.high;
+  return maxBig(fee, MIN_RENT_FEE_PER_KB);
+}
 
 export interface CostLine {
   step: string;
@@ -139,7 +176,8 @@ export interface Estimate {
 
 /**
  * Aquarius pool wasm uploaded with the same hash on mainnet and on testnet
- * (the mainnet pool's code and the testnet pool's code): identical code
+ * (the mainnet pool's code and the code Bondfire's testnet pool started
+ * with): identical code
  * entries to measure the rent price ratio on.
  */
 export const SHARED_CODE = [
@@ -160,22 +198,67 @@ interface Archival {
   minPersistentTtl: number;
   minTemporaryTtl: number;
   maxEntryTtl: number;
+  persistentRentRateDenominator: bigint;
+  tempRentRateDenominator: bigint;
+}
+
+/** One network setting of `chain`. */
+async function setting(chain: Chain, configSettingId: xdr.ConfigSettingId) {
+  const key = xdr.LedgerKey.configSetting(new xdr.LedgerKeyConfigSetting({ configSettingId }));
+  const entry = (await chain.rpc.getLedgerEntries(key)).entries[0];
+  return entry?.val.type === "configSetting" ? entry.val.configSetting : undefined;
+}
+
+/** The rent price settings of `chain`. */
+async function rentPrice(chain: Chain): Promise<RentPrice> {
+  const id = xdr.ConfigSettingId;
+  const [cost, window] = await Promise.all([
+    setting(chain, id.configSettingContractLedgerCostV0),
+    setting(chain, id.configSettingLiveSorobanStateSizeWindow),
+  ]);
+  if (
+    cost?.type !== "configSettingContractLedgerCostV0" ||
+    window?.type !== "configSettingLiveSorobanStateSizeWindow"
+  ) {
+    throw new Error(`no rent price settings on ${chain.network.name}`);
+  }
+  const c = cost.contractLedgerCost;
+  const sizes = window.liveSorobanStateSizeWindow;
+  return {
+    stateSize: sizes.reduce((a, b) => a + b, 0n) / BigInt(sizes.length),
+    target: c.sorobanStateTargetSizeBytes,
+    low: c.rentFee1KbSorobanStateSizeLow,
+    high: c.rentFee1KbSorobanStateSizeHigh,
+    growth: BigInt(c.sorobanStateRentFeeGrowthFactor),
+  };
+}
+
+/** The team camp and first buy lines (see the header), at `perKb` stroops per KB of rent. */
+function campLines(perKb: bigint, ttl: Archival): CostLine[] {
+  return REHEARSAL.map((r) => {
+    const persistent =
+      (BigInt(r.persistent) * BigInt(ttl.minPersistentTtl) * perKb) /
+      (1024n * ttl.persistentRentRateDenominator);
+    const temporary =
+      (BigInt(r.temporary) * BigInt(ttl.minTemporaryTtl) * perKb) /
+      (1024n * ttl.tempRentRateDenominator);
+    return {
+      step: r.step,
+      stroops: r.other + Number(persistent + temporary),
+      kind: "estimate",
+      method: `${r.persistent + r.temporary} new bytes at ${perKb} stroops/KB; testnet tx ${r.tx.slice(0, 8)}`,
+      payer: "camp",
+    };
+  });
 }
 
 /** The state archival settings of `chain`. */
 async function archival(chain: Chain): Promise<Archival> {
-  const key = xdr.LedgerKey.configSetting(
-    new xdr.LedgerKeyConfigSetting({
-      configSettingId: xdr.ConfigSettingId.configSettingStateArchival,
-    }),
-  );
-  const res = await chain.rpc.getLedgerEntries(key);
-  const entry = res.entries[0];
-  const setting = entry?.val.type === "configSetting" ? entry.val.configSetting : undefined;
-  if (setting?.type !== "configSettingStateArchival") {
+  const archivalSetting = await setting(chain, xdr.ConfigSettingId.configSettingStateArchival);
+  if (archivalSetting?.type !== "configSettingStateArchival") {
     throw new Error(`no state archival setting on ${chain.network.name}`);
   }
-  return setting.stateArchivalSettings;
+  return archivalSetting.stateArchivalSettings;
 }
 
 /** Ledgers left before the code entry `hash` expires on `chain`, or null if it is not there. */
@@ -250,7 +333,11 @@ async function rentPriceRatio(
   };
 }
 
-async function simulateFee(chain: Chain, source: string, op: xdr.Operation): Promise<number> {
+export async function simulateFee(
+  chain: Chain,
+  source: string,
+  op: xdr.Operation,
+): Promise<number> {
   const account = await chain.rpc.getAccount(source).catch(() => new Account(source, "0"));
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
@@ -288,8 +375,7 @@ const INSTANTIATED = [
 ] as const;
 
 /**
- * The rent bound and the instantiation and team camp lines, all of which
- * need testnet. Throws when testnet cannot be read.
+ * The rent bound and the instantiation lines, which need testnet. Throws when testnet cannot be read.
  */
 async function testnetPart(
   mainnet: Chain,
@@ -367,15 +453,6 @@ async function testnetPart(
     });
   }
 
-  for (const r of TESTNET_REFERENCE) {
-    lines.push({
-      step: r.step,
-      stroops: Math.ceil(r.charged - r.rent + r.rent * factor),
-      kind: "estimate",
-      method: `testnet tx ${r.tx.slice(0, 8)}: ${r.charged - r.rent} + rent ${r.rent} x ${factor.toFixed(3)}`,
-      payer: "camp",
-    });
-  }
   return {
     rent: { minTtlMainnet, minTtlTestnet, probe, priceRatio: probe.ratio, factor },
     lines,
@@ -385,20 +462,20 @@ async function testnetPart(
 /**
  * The estimate. `deployer` is the mainnet deployer's public key when known
  * (uploads are then simulated with it as source); otherwise a random,
- * nonexistent account is used. Testnet is read for the instantiations, the
- * rent bound and the team camp lines; if that fails, the instantiations get
- * the fixed bound and the team camp lines are left out.
+ * nonexistent account is used. Testnet is read for the instantiations and
+ * the rent bound; if that fails, the instantiations get the fixed bound.
  */
 export async function estimateMainnetCost(
+  mainnet: Chain,
   deployer?: string,
   testnet = new Chain(NETWORKS.testnet),
 ): Promise<Estimate> {
   const expectedHashes = readWasmSums();
   const wasm = checkedWasm(MAINNET_WASM);
-  const mainnet = new Chain(NETWORKS.mainnet);
-  const [mainnetArchival, feeStats] = await Promise.all([
+  const [mainnetArchival, feeStats, price] = await Promise.all([
     archival(mainnet),
     mainnet.rpc.getFeeStats(),
+    rentPrice(mainnet),
   ]);
   const lines: CostLine[] = [];
   const source = deployer ?? Keypair.random().publicKey();
@@ -436,6 +513,7 @@ export async function estimateMainnetCost(
       });
     }
   }
+  lines.push(...campLines(rentFeePerKb(price), mainnetArchival));
   return { lines, rent, testnetError, inclusionFeeP90: feeStats.sorobanInclusionFee.p90 };
 }
 
@@ -444,9 +522,7 @@ export function printEstimate(e: Estimate, out: (line: string) => void): void {
   const r = e.rent;
   if (r === null) {
     out(`testnet could not be read (${e.testnetError ?? "unknown error"}):`);
-    out(
-      `  instantiations use the fixed bound of ${xlm(FALLBACK_INSTANTIATION)} XLM each; no team camp estimate`,
-    );
+    out(`  instantiations use the fixed bound of ${xlm(FALLBACK_INSTANTIATION)} XLM each`);
   } else {
     out(
       `rent: min TTL persistent/temporary ${r.minTtlMainnet.join("/")} ledgers on mainnet, ` +
@@ -473,8 +549,8 @@ export function printEstimate(e: Estimate, out: (line: string) => void): void {
   }
   if (e.lines.some((l) => l.kind === "estimate")) {
     out(
-      "  (estimates: scaled from testnet transactions against the testnet pool code and the " +
-        "practice token; the mainnet pool wasm and the USTRY asset contract differ)",
+      "  (estimates: the entries each step created in the testnet rehearsal, against the mainnet " +
+        "pool's code and a classic bond, at mainnet's rent price)",
     );
   }
 }

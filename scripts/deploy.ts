@@ -4,7 +4,10 @@
  *
  *   npx tsx scripts/deploy.ts testnet
  *   npx tsx scripts/deploy.ts --network mainnet [--deployer G...]   (dry run)
- *   npx tsx scripts/deploy.ts --network mainnet --confirm [--agent-public-key FILE]
+ *   npx tsx scripts/deploy.ts --network mainnet --confirm --agent-public-key FILE
+ *
+ * Both mainnet forms take `--rpc URL`, for a day when the default public RPC
+ * is down (the network passphrase it answers is checked).
  *
  * On both networks every wasm file is checked against `wasm/SHA256SUMS`
  * before anything is sent, and every upload's on-chain hash is compared with
@@ -298,13 +301,18 @@ async function deployTestnet(): Promise<void> {
 export type DeployCommand =
   { network: "testnet" } | { network: "mainnet"; options: MainnetOptions };
 
+/** A finished record without the agent key opens no app and cannot be deployed again. */
+export const NEEDS_AGENT =
+  "--confirm needs --agent-public-key FILE (docs/MAINNET.md, step 2). Nothing was sent.";
+
 export const USAGE =
-  "usage: tsx scripts/deploy.ts testnet | --network mainnet [--deployer G...] | --network mainnet --confirm [--agent-public-key FILE]";
+  "usage: tsx scripts/deploy.ts testnet | --network mainnet [--deployer G...] | --network mainnet --confirm --agent-public-key FILE; the dry run takes [--agent-public-key FILE] too, both take [--rpc URL]";
 
 /**
  * Command line: `testnet` or `--network testnet`, or `--network mainnet
  * [...]`. Mainnet is never selected by a bare positional, and mainnet flags
- * are refused for testnet. Throws the usage on anything else.
+ * are refused for testnet; `--confirm` without the agent key is refused.
+ * Throws the usage on anything else.
  */
 export function parseDeployArgs(argv: string[]): DeployCommand {
   const { values, positionals } = parseArgs({
@@ -315,21 +323,27 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
       confirm: { type: "boolean", default: false },
       deployer: { type: "string" },
       "agent-public-key": { type: "string" },
+      rpc: { type: "string" },
     },
   });
   const mainnetFlags =
-    values.confirm || values.deployer !== undefined || values["agent-public-key"] !== undefined;
+    values.confirm ||
+    values.deployer !== undefined ||
+    values["agent-public-key"] !== undefined ||
+    values.rpc !== undefined;
   const testnet =
     (values.network === "testnet" && positionals.length === 0) ||
     (values.network === undefined && positionals.length === 1 && positionals[0] === "testnet");
   if (testnet && !mainnetFlags) return { network: "testnet" };
   if (values.network === "mainnet" && positionals.length === 0) {
+    if (values.confirm && !values["agent-public-key"]) throw new Error(NEEDS_AGENT);
     return {
       network: "mainnet",
       options: {
         confirm: values.confirm,
         deployer: values.deployer,
         agentPublicKeyFile: values["agent-public-key"],
+        rpcUrl: values.rpc,
       },
     };
   }

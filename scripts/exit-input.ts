@@ -9,10 +9,12 @@ export const EXIT_USAGE = `usage: npm run exit -- [--network testnet|mainnet] [-
                      [--to <exchange G or M> (--memo <memo> | --no-memo)] [--as-usdc]
                      [--entry-only] [--fee-source <G> [--fee-source-key-file <file>]]
                      [--direct-soroban-transfer <G>] [--rpc <url>] [--horizon <url>] [--dry-run]
+                     [--record <file>]
        npm run exit -- --write-entry-key <new file> [--network ...] [--words-file <file>]
 
 --words-file takes the recovery file the app saved (bondfire-camp-*.json) or a
 text file with the 24 words. Without it the words are read from standard input.
+--record names another testnet deployment record than config/testnet.json.
 The guide is docs/EXIT.md.`;
 
 /**
@@ -56,8 +58,8 @@ export interface ClassicAsset {
 }
 
 /**
- * Why `--direct-soroban-transfer` to an account cannot take the balances,
- * or null when it can: the account must exist, and it must already trust
+ * Why an account cannot take what `--direct-soroban-transfer` or `--to`
+ * would send it, or null when it can: the account must exist, and it must already trust
  * every classic asset (USDC, and USTRY on mainnet) of which a non-zero
  * amount moves. `trusted` lists the account's trustlines; null when the
  * account does not exist.

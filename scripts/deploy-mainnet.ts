@@ -13,29 +13,14 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  Address,
-  BASE_FEE,
-  Keypair,
-  Operation,
-  StrKey,
-  TransactionBuilder,
-  hash,
-  scValToNative,
-  xdr,
-} from "@stellar/stellar-sdk";
+import { BASE_FEE, Keypair, StrKey } from "@stellar/stellar-sdk";
 
-import { Chain, NETWORKS, type SorobanResult } from "../packages/core/src/chain.ts";
-import { toDecimal, toUnits } from "../packages/core/src/entry/units.ts";
-import { fromHex, toHex } from "../packages/core/src/hex.ts";
-import { addr, bytes, i128, struct, u32 } from "../packages/core/src/scval.ts";
-import { checkMainnet, contractWasmHash, instanceKey } from "./mainnet-check.ts";
-import {
-  FALLBACK_INSTANTIATION,
-  MAINNET_WASM,
-  estimateMainnetCost,
-  printEstimate,
-} from "./mainnet-estimate.ts";
+import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { toUnits } from "../packages/core/src/entry/units.ts";
+import { fromHex } from "../packages/core/src/hex.ts";
+import { SHARED, runDeploySteps, stepBounds, xlm, type DeployRecord } from "./deploy-steps.ts";
+import { checkMainnet } from "./mainnet-check.ts";
+import { MAINNET_WASM, estimateMainnetCost, printEstimate } from "./mainnet-estimate.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = realpathSync(new URL("..", import.meta.url).pathname);
@@ -59,33 +44,11 @@ export interface MainnetOptions {
   deployer: string | undefined;
   /** File with the hex ML-DSA-65 public key of the mainnet agent (public, not a secret). */
   agentPublicKeyFile: string | undefined;
+  /** Another mainnet RPC server than the default one. */
+  rpcUrl: string | undefined;
 }
-
-/** `config/mainnet.json`, written after every transaction. */
-interface MainnetRecord {
-  network: "mainnet";
-  status: "partial" | "complete";
-  deployedAt: string;
-  deployer: string;
-  wasm: Record<string, string>;
-  contracts: Partial<Record<ContractName, string>>;
-  transactions: Record<string, string>;
-  [key: string]: unknown;
-}
-
-type ContractName = "mldsaVerifier" | "lmsVerifier" | "swapGuard" | "spendingLimit" | "factory";
-
-const SHARED: [ContractName, (typeof MAINNET_WASM)[number]][] = [
-  ["mldsaVerifier", "bondfire_verifier_ml_dsa_65"],
-  ["lmsVerifier", "bondfire_verifier_lms"],
-  ["swapGuard", "bondfire_swap_guard"],
-  ["spendingLimit", "multisig_spending_limit_policy_example"],
-];
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
-const xlm = (stroops: bigint) =>
-  `${stroops < 0n ? `-${toDecimal(-stroops)}` : toDecimal(stroops)} XLM`;
-
 /**
  * The mainnet deployer's key, from the environment or from the secret file
  * in the user's home. Never from the repository, never created here.
@@ -132,122 +95,14 @@ async function nativeBalance(chain: Chain, account: string): Promise<bigint | nu
   }
 }
 
-function readRecord(): MainnetRecord | null {
+function readRecord(): DeployRecord | null {
   if (!existsSync(RECORD)) return null;
-  return JSON.parse(readFileSync(RECORD, "utf8")) as MainnetRecord;
+  return JSON.parse(readFileSync(RECORD, "utf8")) as DeployRecord;
 }
 
-function writeRecord(record: MainnetRecord): void {
+function writeRecord(record: DeployRecord): void {
   mkdirSync(join(ROOT, "config"), { recursive: true });
   writeFileSync(RECORD, JSON.stringify(record, null, 2) + "\n");
-}
-
-/** A transaction may cost at most this much more than its estimate line, in percent. */
-export const FEE_HEADROOM_PERCENT = 25n;
-
-/**
- * Null when `fee` (stroops, from the fresh simulation) is within
- * {@link FEE_HEADROOM_PERCENT} of `estimate` (the step's line of the printed
- * estimate, plus the inclusion fee above the 100 stroops it counts), or at
- * most `floor`; otherwise why the step is refused.
- *
- * Uploads have no floor: their lines are mainnet simulations. An
- * instantiation's line is a testnet simulation scaled to mainnet, so a real
- * mainnet fee may differ more; its floor is {@link FALLBACK_INSTANTIATION}
- * (0.5 XLM), the bound the estimate uses when testnet cannot be read. A
- * refused instantiation would stop the deploy after the uploads are paid,
- * and a rerun at the same step, so only a fee above both is refused.
- */
-export function feeRefusal(step: string, fee: bigint, estimate: bigint, floor = 0n): string | null {
-  if (fee * 100n <= estimate * (100n + FEE_HEADROOM_PERCENT) || fee <= floor) return null;
-  const limit = floor > 0n ? ` and above ${xlm(floor)}` : "";
-  return `${step}: the fee is ${xlm(fee)}, more than ${FEE_HEADROOM_PERCENT}% above its estimate of ${xlm(estimate)}${limit}; nothing was signed. Run the dry run again and compare.`;
-}
-
-/**
- * One Soroban operation as the core pipeline sends it (simulate, add the
- * instruction margin, sign, send, wait), but with an inclusion fee that
- * follows the network's recent fees instead of the 100-stroop base fee.
- * Refused before signing when the fee is far above the step's estimate
- * ({@link feeRefusal}).
- */
-async function submit(
-  chain: Chain,
-  key: Keypair,
-  op: xdr.Operation,
-  inclusionFee: number,
-  bound: { step: string; stroops: bigint; floor: bigint } | null,
-): Promise<SorobanResult> {
-  const account = await chain.rpc.getAccount(key.publicKey());
-  const tx = new TransactionBuilder(account, {
-    fee: String(inclusionFee),
-    networkPassphrase: chain.network.passphrase,
-  })
-    .addOperation(op)
-    .setTimeout(120)
-    .build();
-  const prepared = await chain.prepare(tx);
-  if (bound !== null) {
-    const refusal = feeRefusal(bound.step, BigInt(prepared.fee), bound.stroops, bound.floor);
-    if (refusal !== null) throw new Error(refusal);
-  }
-  prepared.sign(key);
-  return chain.send(prepared);
-}
-
-/** The address `createCustomContract` gives a contract deployed by `deployer` with `salt`. */
-export function contractAddress(passphrase: string, deployer: string, salt: Buffer): string {
-  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
-    new xdr.HashIdPreimageContractId({
-      networkId: hash(Buffer.from(passphrase)),
-      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
-        new xdr.ContractIdPreimageFromAddress({
-          address: new Address(deployer).toScAddress(),
-          salt,
-        }),
-      ),
-    }),
-  );
-  return StrKey.encodeContract(hash(preimage.toXdr()));
-}
-
-/** True when `hash` is uploaded and live on mainnet. */
-async function codeIsLive(chain: Chain, hash: string): Promise<boolean> {
-  const key = xdr.LedgerKey.contractCode(
-    new xdr.LedgerKeyContractCode({ hash: Buffer.from(fromHex(hash)) }),
-  );
-  const [entry] = (await chain.rpc.getLedgerEntries(key)).entries;
-  if (entry?.liveUntilLedgerSeq === undefined) return false;
-  return entry.liveUntilLedgerSeq > (await chain.rpc.getLatestLedger()).sequence;
-}
-
-/**
- * Throws unless the factory deploys `vaultHash` and its `config()` equals
- * `want`, field by field.
- */
-export async function verifyFactory(
-  chain: Chain,
-  factory: string,
-  vaultHash: string,
-  want: Record<string, string | number | bigint>,
-): Promise<void> {
-  const vault = toHex((await chain.read(factory, "vault_wasm_hash")) as Uint8Array);
-  if (vault !== vaultHash) {
-    throw new Error(`factory ${factory} deploys vault wasm ${vault}, expected ${vaultHash}`);
-  }
-  const config = (await chain.read(factory, "config")) as Record<string, unknown>;
-  // Integers compare by value whether they come back as number (u32) or bigint (i128).
-  const norm = (v: unknown) =>
-    typeof v === "bigint" || typeof v === "number" ? `int ${v.toString()}` : v;
-  for (const field of new Set([...Object.keys(config), ...Object.keys(want)])) {
-    const have = config[field];
-    const expected = want[field];
-    if (expected === undefined || norm(have) !== norm(expected)) {
-      throw new Error(
-        `factory ${factory} config ${field} is ${String(have)}, expected ${String(expected)}`,
-      );
-    }
-  }
 }
 
 export async function deployMainnet(opts: MainnetOptions): Promise<void> {
@@ -264,10 +119,15 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
   const sums = readWasmSums();
   out("wasm: every file matches wasm/SHA256SUMS");
 
+  const mainnet = new Chain({
+    ...NETWORKS.mainnet,
+    ...(opts.rpcUrl === undefined ? {} : { rpcUrl: opts.rpcUrl }),
+  });
   out("\n== read-only check of the pinned mainnet inputs ==");
   const checked = await checkMainnet(
     (line) => out(`ok  ${line}`),
     (line) => out(`warn ${line}`),
+    mainnet,
   );
   const { inputs } = checked;
   if (BigInt(inputs.maxWeeklyLimit) !== MAX_WEEKLY_LIMIT) {
@@ -294,14 +154,13 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
   }
 
   out("\n== cost estimate (read-only simulations) ==");
-  const estimate = await estimateMainnetCost(deployer ?? undefined);
+  const estimate = await estimateMainnetCost(mainnet, deployer ?? undefined);
   printEstimate(estimate, out);
   const deploymentBound =
     estimate.lines
       .filter((l) => l.payer === "deployer")
       .reduce((a, l) => a + BigInt(l.stroops), 0n) + DEPLOYER_MIN_BALANCE;
 
-  const mainnet = new Chain(NETWORKS.mainnet);
   const inclusionFee = Math.min(
     Math.max(Number(BASE_FEE), Number(estimate.inclusionFeeP90)),
     MAX_INCLUSION_FEE,
@@ -341,7 +200,7 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
   );
   out(`  write config/mainnet.json`);
   out(
-    `agent key   ${agent ? `sha256 ${agent.keyHash}` : "not given (--agent-public-key); add it to config/mainnet.json before any keeper's pass"}`,
+    `agent key   ${agent ? `sha256 ${agent.keyHash}` : "not given; --confirm needs --agent-public-key FILE"}`,
   );
 
   if (key === null) {
@@ -353,23 +212,10 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
       `the deployer has ${balance === null ? "no account" : xlm(balance)}; needs at least ${xlm(needed)}`,
     );
   }
-  // Each step's estimate line, with the inclusion fee the script offers (the lines count 100).
-  const boundOf = (step: string) => {
-    const line = estimate.lines.find((l) => l.step === step && l.payer === "deployer");
-    const extra = BigInt(inclusionFee - Number(BASE_FEE));
-    return line === undefined
-      ? null
-      : {
-          step,
-          stroops: BigInt(line.stroops) + extra,
-          // Only instantiations get the fallback bound as a floor (feeRefusal).
-          floor: step.startsWith("instantiate ") ? BigInt(FALLBACK_INSTANTIATION) + extra : 0n,
-        };
-  };
   out(`\nsending real mainnet transactions in ${PAUSE_SECONDS} s; press Ctrl-C to stop`);
   await new Promise((r) => setTimeout(r, PAUSE_SECONDS * 1000));
 
-  const record: MainnetRecord = previous ?? {
+  const record: DeployRecord = previous ?? {
     network: "mainnet",
     status: "partial",
     deployedAt: new Date().toISOString(),
@@ -380,117 +226,29 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
   };
   writeRecord(record);
 
-  for (const name of MAINNET_WASM) {
-    const expected = sums[name] ?? "";
-    if (await codeIsLive(mainnet, expected)) {
-      record.wasm[name] = expected;
-      out(`already on mainnet: ${name} ${expected}`);
+  const factory = await runDeploySteps({
+    chain: mainnet,
+    key,
+    wasm,
+    sums,
+    inputs: {
+      pool: inputs.pool.address,
+      usdc: inputs.usdc.sac,
+      ustry: inputs.ustry.sac,
+      usdcIdx: checked.usdcIdx,
+      ustryIdx: checked.ustryIdx,
+      maxWeeklyLimit: MAX_WEEKLY_LIMIT,
+    },
+    inclusionFee,
+    boundOf: stepBounds(estimate.lines, inclusionFee),
+    record,
+    save: () => {
       writeRecord(record);
-      continue;
-    }
-    const res = await submit(
-      mainnet,
-      key,
-      Operation.uploadContractWasm({ wasm: wasm.get(name) ?? new Uint8Array() }),
-      inclusionFee,
-      boundOf(`upload ${name}`),
-    );
-    const hash = res.returnValue ? toHex(scValToNative(res.returnValue) as Uint8Array) : "";
-    if (hash !== expected)
-      throw new Error(`upload of ${name} returned hash ${hash}, expected ${expected}`);
-    record.wasm[name] = hash;
-    record.transactions[`upload ${name}`] = res.hash;
-    writeRecord(record);
-    out(`uploaded ${name} ${hash} in ${res.hash}`);
-  }
-
-  const deploy = async (
-    label: ContractName,
-    wasmName: string,
-    args: xdr.ScVal[],
-  ): Promise<string> => {
-    const expected = sums[wasmName] ?? "";
-    // A fixed salt per contract makes its address known before it is sent,
-    // so a rerun finds a deployment whose result this run never saw.
-    const salt = createHash("sha256").update(`bondfire mainnet ${label}`).digest();
-    const predicted = contractAddress(mainnet.network.passphrase, key.publicKey(), salt);
-    const recorded = record.contracts[label];
-    if (recorded !== undefined && recorded !== predicted) {
-      throw new Error(`recorded ${label} ${recorded} is not the expected ${predicted}`);
-    }
-    if ((await mainnet.rpc.getLedgerEntries(instanceKey(predicted))).entries.length > 0) {
-      if ((await contractWasmHash(mainnet, predicted)) !== expected) {
-        throw new Error(`${label} ${predicted} exists but does not run ${wasmName}`);
-      }
-      record.contracts[label] = predicted;
-      writeRecord(record);
-      out(`already on mainnet: ${label} ${predicted}, runs ${wasmName}`);
-      return predicted;
-    }
-    const res = await submit(
-      mainnet,
-      key,
-      Operation.createCustomContract({
-        address: new Address(key.publicKey()),
-        wasmHash: fromHex(expected),
-        constructorArgs: args,
-        salt,
-      }),
-      inclusionFee,
-      boundOf(`instantiate ${wasmName}`),
-    );
-    if (res.returnValue === null) throw new Error(`deploy of ${label} returned no address`);
-    const id = scValToNative(res.returnValue) as string;
-    if (id !== predicted)
-      throw new Error(`deploy of ${label} returned ${id}, expected ${predicted}`);
-    record.contracts[label] = id;
-    record.transactions[`deploy ${label}`] = res.hash;
-    writeRecord(record);
-    out(`deployed ${label} ${id} in ${res.hash}`);
-    return id;
-  };
-
-  const ids: Partial<Record<ContractName, string>> = {};
-  for (const [label, name] of SHARED) ids[label] = await deploy(label, name, []);
-  const need = (label: ContractName): string => {
-    const v = ids[label];
-    if (v === undefined) throw new Error(`no ${label}`);
-    return v;
-  };
-  ids.factory = await deploy("factory", "bondfire_factory", [
-    bytes(fromHex(sums["bondfire_vault"] ?? "")),
-    struct({
-      mldsa_verifier: addr(need("mldsaVerifier")),
-      lms_verifier: addr(need("lmsVerifier")),
-      spending_limit: addr(need("spendingLimit")),
-      swap_guard: addr(need("swapGuard")),
-      pool: addr(inputs.pool.address),
-      usdc: addr(inputs.usdc.sac),
-      ustry: addr(inputs.ustry.sac),
-      usdc_idx: u32(checked.usdcIdx),
-      ustry_idx: u32(checked.ustryIdx),
-      max_weekly_limit: i128(MAX_WEEKLY_LIMIT),
-    }),
-  ]);
-
-  // The factory may come from an earlier run (reused by its fixed address,
-  // checked by wasm hash only). Read its vault hash and configuration back,
-  // so the complete record never names inputs the factory does not have.
-  await verifyFactory(mainnet, ids.factory, sums["bondfire_vault"] ?? "", {
-    mldsa_verifier: need("mldsaVerifier"),
-    lms_verifier: need("lmsVerifier"),
-    spending_limit: need("spendingLimit"),
-    swap_guard: need("swapGuard"),
-    pool: inputs.pool.address,
-    usdc: inputs.usdc.sac,
-    ustry: inputs.ustry.sac,
-    usdc_idx: checked.usdcIdx,
-    ustry_idx: checked.ustryIdx,
-    max_weekly_limit: MAX_WEEKLY_LIMIT,
+    },
+    out,
   });
-  out(`factory ${ids.factory}: vault wasm and configuration read back and match`);
 
-  const complete: MainnetRecord = {
+  const complete: DeployRecord = {
     ...record,
     status: "complete",
     deployedAt: new Date().toISOString(),
@@ -514,7 +272,7 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
     ...(agent ? { agent } : {}),
   };
   writeRecord(complete);
-  out(`wrote config/mainnet.json (factory ${ids.factory})`);
+  out(`wrote config/mainnet.json (factory ${factory})`);
   const after = await nativeBalance(mainnet, key.publicKey());
   if (after !== null) out(`spent ${xlm(balance - after)}; balance now ${xlm(after)}`);
 }
