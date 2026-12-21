@@ -65,12 +65,36 @@ export interface CampState {
   windowLedgersLeft: number;
 }
 
+/**
+ * Reads of different camps that may be in flight at once. A run over the
+ * testnet factory's 484 camps took about 435 s one read at a time and its
+ * read phase took 31 s with eight (21 Dec 2026).
+ */
+export const READS_AT_ONCE = 8;
+
+/** `task` for every item, at most `limit` at once; the results keep the items' order. */
+export async function mapAtOnce<A, B>(
+  items: readonly A[],
+  limit: number,
+  task: (item: A) => Promise<B>,
+): Promise<B[]> {
+  const results: B[] = [];
+  const rest = items.entries();
+  const worker = async () => {
+    for (const [i, item] of rest) results[i] = await task(item);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 export async function listCamps(chain: Chain, cfg: NetworkConfig): Promise<string[]> {
   const count = Number(await chain.read(cfg.factory, "vault_count"));
-  const camps: string[] = [];
-  for (let i = 0; i < count; i++)
-    camps.push((await chain.read(cfg.factory, "vault_at", [u32(i)])) as string);
-  return camps;
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  return mapAtOnce(
+    indexes,
+    READS_AT_ONCE,
+    async (i) => (await chain.read(cfg.factory, "vault_at", [u32(i)])) as string,
+  );
 }
 
 export async function latestLedger(chain: Chain): Promise<number> {

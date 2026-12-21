@@ -124,6 +124,7 @@ describe("take-out plan (decision 28)", () => {
       atLeast: saleFloor(5n * UNIT),
       noMinimum: null,
       signatures: 1,
+      frozen: { bonds: 0n, fuel: 0n },
     });
   });
 

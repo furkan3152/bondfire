@@ -820,12 +820,23 @@ export class EntryWallet {
    * The `Take out` sheet's plan: everything the camp holds as USTRY and
    * USDC fuel, and with `As USDC` the sale minimum
    * max(NAV x 0.995, quote x 0.995) (testnet: quote x 0.995). The sheet
-   * shows this plan and {@link takeOut} executes exactly it.
+   * shows this plan and {@link takeOut} executes exactly it. An asset its
+   * issuer has frozen stays in the camp (`plan.frozen`) and does not hold
+   * the other one back.
    */
   async quoteTakeOut(camp: string, asUsdc: boolean): Promise<TakeOutPlan> {
     const cfg = this.config.camp;
-    const bonds = await this.tokenBalance(cfg.ustry, camp);
-    const fuel = await this.tokenBalance(cfg.usdc, camp);
+    const inCamp = {
+      bonds: await this.tokenBalance(cfg.ustry, camp),
+      fuel: await this.tokenBalance(cfg.usdc, camp),
+    };
+    const stopped = await this.frozenAssets(camp);
+    const frozen = {
+      bonds: stopped.bonds ? inCamp.bonds : 0n,
+      fuel: stopped.fuel ? inCamp.fuel : 0n,
+    };
+    const bonds = inCamp.bonds - frozen.bonds;
+    const fuel = inCamp.fuel - frozen.fuel;
     let quote: bigint | null = null;
     let nav: bigint | null = null;
     if (asUsdc && bonds > 0n) {
@@ -838,7 +849,27 @@ export class EntryWallet {
       fuel,
       asUsdc,
       minimum: saleMinimum(this.config.network, bonds, quote, nav),
+      frozen,
     });
+  }
+
+  /**
+   * Which assets their issuers have frozen, in the camp or (with
+   * `toEntry`) in the entry account, so that a transfer between them
+   * would be refused. A contract token has no issuer that can freeze it.
+   */
+  async frozenAssets(camp: string, toEntry = true): Promise<{ bonds: boolean; fuel: boolean }> {
+    const acc = toEntry ? await this.account() : null;
+    const frozen = async (token: string, asset: TrustAsset | null): Promise<boolean> => {
+      if (asset === null) return false;
+      const line = acc?.trustlines.find((t) => t.code === asset.code && t.issuer === asset.issuer);
+      if (line?.authorized === false) return true;
+      return (await this.chain.read(token, "authorized", [addr(camp)])) !== true;
+    };
+    return {
+      bonds: await frozen(this.config.camp.ustry, this.config.ustry),
+      fuel: await frozen(this.config.camp.usdc, this.config.usdc),
+    };
   }
 
   /** Persists the exit hold, keeping a pending sale unless `pendingSale` replaces it. */

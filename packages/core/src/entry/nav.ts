@@ -6,7 +6,13 @@
  * fresh reading becomes the last good NAV.
  */
 
-/** A reading older than this, in seconds (36 h), is unavailable. */
+/**
+ * A reading older than this, in seconds (36 h), is unavailable. The mainnet
+ * feed updates every 12 hours, weekends included (its `resolution()` is
+ * 43,200 s and its `prices()` showed one update every 12 h from Fri 18 to
+ * Mon 21 Dec 2026), so this is three missed updates, not a weekend or a
+ * market holiday.
+ */
 export const NAV_MAX_AGE = 129_600;
 
 /** The fields of a NAV reading this module reads. */

@@ -33,9 +33,11 @@ import { OutcomeUnknownError } from "./fee-payer/outcome.ts";
 import type { DecisionLog } from "./log.ts";
 import {
   LedgerClock,
+  READS_AT_ONCE,
   campWaiting,
   latestLedger,
   listCamps,
+  mapAtOnce,
   poolProblem,
   quote,
   readCamp,
@@ -115,23 +117,37 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   const outcomes: CampOutcome[] = [];
   const clock = new LedgerClock(chain);
 
+  // How long the fuel has waited only decides when the model is asked and when the rule
+  // stops waiting for it. Without a model the rule buys at once, so the event scan behind
+  // the clock is not made: the public mainnet RPC refuses it or takes a minute a camp
+  // (21 Dec 2026), and a camp whose clock cannot be read is skipped.
+  const waitingOf = (state: CampState): Promise<number> =>
+    o.anthropic === null
+      ? Promise.resolve(Number.POSITIVE_INFINITY)
+      : campWaiting(chain, cfg, state, clock);
+
   // Steps 1 and 3 for every camp first, so the run serves the oldest wait first.
   const ready: { state: CampState; waiting: number }[] = [];
-  for (const camp of camps) {
+  type Read = { state: CampState; waiting: number } | { camp: string; skipped: string };
+  const reads = await mapAtOnce(camps, READS_AT_ONCE, async (camp): Promise<Read> => {
     try {
       const state = await readCamp(chain, cfg, camp, ledger);
-      if ("skip" in state) {
-        outcomes.push({ camp, result: "skipped", reason: state.skip });
-        continue;
-      }
-      ready.push({ state, waiting: await campWaiting(chain, cfg, state, clock) });
+      if ("skip" in state) return { camp, skipped: state.skip };
+      return { state, waiting: await waitingOf(state) };
     } catch (error) {
       // An RPC error skips the camp and alerts; it never sets waiting to 0.
       alert("rpc_error", { camp, error: errorKind(error) });
-      outcomes.push({ camp, result: "skipped", reason: "rpc_error" });
+      return { camp, skipped: "rpc_error" };
     }
+  });
+  for (const read of reads) {
+    if ("skipped" in read) {
+      outcomes.push({ camp: read.camp, result: "skipped", reason: read.skipped });
+    } else ready.push(read);
   }
-  ready.sort((a, b) => b.waiting - a.waiting);
+  ready.sort((a, b) =>
+    a.waiting === b.waiting ? a.state.lastBuyLedger - b.state.lastBuyLedger : b.waiting - a.waiting,
+  );
   if (ready.length === 0) return outcomes;
 
   const skipAll = (reason: string) => [
@@ -173,7 +189,7 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
             const fresh = await readCamp(chain, cfg, camp, now);
             if ("skip" in fresh) return { camp, result: "skipped", reason: fresh.skip };
             state = fresh;
-            waiting = await campWaiting(chain, cfg, fresh, clock);
+            waiting = await waitingOf(fresh);
           }
           return serveCamp(
             o,
@@ -263,7 +279,13 @@ async function serveCamp(
         });
   if (r.path === "skip") return { camp, result: "skipped", reason: r.reason };
 
-  const reference = (budget.reference ??= await o.reference());
+  // Only the model weighs the reference price; a rule buy just records it, so a
+  // feed that cannot be read does not stop the rule.
+  const reference = (budget.reference ??= await o.reference().catch((error: unknown) => {
+    if (r.path === "model") throw error;
+    alert("nav_unreadable", { camp, error: errorKind(error) });
+    return null;
+  }));
   const inputs: DecisionInputs = {
     fuel: state.fuel,
     remaining: state.remaining,
@@ -274,8 +296,8 @@ async function serveCamp(
     quote_out: capQuote.out,
     quote_price: capQuote.price,
     guard_floor: capQuote.guardFloor,
-    nav: reference.nav === null ? null : BigInt(reference.nav),
-    nav_age_seconds: reference.age_seconds,
+    nav: reference?.nav == null ? null : BigInt(reference.nav),
+    nav_age_seconds: reference?.age_seconds ?? null,
     reserves: poolReserves,
   };
 
@@ -391,7 +413,7 @@ async function decideFor(
   r: Exclude<ReturnType<typeof route>, { path: "skip" }>,
   state: CampState,
   waiting: number,
-  reference: NavView,
+  reference: NavView | null,
   history: SignedRecord[],
   capQuote: Quote,
   poolReserves: bigint[],
@@ -402,6 +424,7 @@ async function decideFor(
   if (r.path === "rule" || o.anthropic === null) {
     return byRule(r.path === "rule" ? r.cause : "no_model_configured", state, waiting, null);
   }
+  if (reference === null) throw new Error("no reference price for the model");
   const data = deciderData(o, state, waiting, reference, history, capQuote, poolReserves, index);
   onModelCall();
   const result = await decide(o.anthropic, data, o.model);

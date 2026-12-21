@@ -74,28 +74,39 @@ export interface TakeOutPlan {
   noMinimum: "navUnavailable" | "noQuote" | null;
   /** Owner signatures (LMS leaves) the take-out uses: one per asset. */
   signatures: number;
+  /**
+   * What the issuer's freeze keeps in the camp: USTRY and USDC the plan
+   * leaves behind, base units. The other asset is still taken out.
+   */
+  frozen: { bonds: bigint; fuel: bigint };
 }
 
 /** The take-out was refused before anything was signed. */
 export class TakeOutError extends Error {
-  constructor(readonly reason: "nothing" | "campChanged") {
+  constructor(readonly reason: "nothing" | "frozen" | "campChanged") {
     super(
-      reason === "nothing"
-        ? "The camp holds nothing to take out. Nothing was signed."
-        : "The camp holds less than the sheet showed. Nothing was signed.",
+      {
+        nothing: "The camp holds nothing to take out. Nothing was signed.",
+        frozen: "The issuer has frozen this money. It cannot be moved now. Nothing was signed.",
+        campChanged: "The camp holds less than the sheet showed. Nothing was signed.",
+      }[reason],
     );
   }
 }
 
-/** The sheet's plan for taking out `bonds` and `fuel`. */
+/** The sheet's plan for taking out `bonds` and `fuel`; `frozen` stays in the camp. */
 export function planTakeOut(p: {
   bonds: bigint;
   fuel: bigint;
   asUsdc: boolean;
   minimum: SaleMinimum;
+  frozen?: { bonds: bigint; fuel: bigint };
 }): TakeOutPlan {
+  const frozen = p.frozen ?? { bonds: 0n, fuel: 0n };
   if (p.bonds < 0n || p.fuel < 0n) throw new Error("negative amount");
-  if (p.bonds === 0n && p.fuel === 0n) throw new TakeOutError("nothing");
+  if (p.bonds === 0n && p.fuel === 0n) {
+    throw new TakeOutError(frozen.bonds > 0n || frozen.fuel > 0n ? "frozen" : "nothing");
+  }
   const sell = p.asUsdc && p.bonds > 0n;
   return {
     bonds: p.bonds,
@@ -104,6 +115,7 @@ export function planTakeOut(p: {
     atLeast: sell ? p.minimum.atLeast : null,
     noMinimum: sell && p.minimum.atLeast === null ? p.minimum.reason : null,
     signatures: (p.bonds > 0n ? 1 : 0) + (p.fuel > 0n ? 1 : 0),
+    frozen,
   };
 }
 

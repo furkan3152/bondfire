@@ -19,17 +19,18 @@ export const FEE_FLOAT = 3n * UNIT;
  * - testnet 0.08 XLM: the first sweep into a new camp (rent for the camp's
  *   new USDC balance entry) was charged 0.0699 XLM on 16 Dec (testnet
  *   transaction bd158555...0392) and 0.0766470 XLM, with a maximum fee of
- *   0.0888583 XLM, on 21 Dec (df793f21...479c); later sweeps 0.0328 XLM
- *   (16 Dec). Raising it to 0.1 XLM would leave unswept the entry wallets
+ *   0.0888583 XLM, on 21 Dec (df793f21...479c), and 0.0877350 XLM later that
+ *   day (2f3312fe...309d; testnet's rent price rises with its state size);
+ *   later sweeps 0.0328 XLM (16 Dec). Raising it to 0.1 XLM would leave unswept the entry wallets
  *   that earlier conversions left 0.0999900 XLM above the float (testnet
  *   entry GABJA6SZ..., 21 Dec);
- * - mainnet 0.25 XLM: an estimate, above the dry run's 0.2055 XLM for the
- *   first sweep into a camp that has no USDC yet (docs/MAINNET.md); not yet
- *   measured on mainnet.
+ * - mainnet 0.1 XLM: an estimate, about twice what the first sweep into a
+ *   camp should cost: a mainnet simulation of 1 USDC to a new contract
+ *   address gave a maximum fee of 0.0550 XLM on 21 Dec (docs/MAINNET.md).
  */
 export const SWEEP_FEE: Record<"testnet" | "mainnet", bigint> = {
   testnet: (8n * UNIT) / 100n,
-  mainnet: UNIT / 4n,
+  mainnet: UNIT / 10n,
 };
 
 /**

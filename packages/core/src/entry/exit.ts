@@ -6,7 +6,7 @@
  *                   [--to <G|M> (--memo <memo> | --no-memo)] [--as-usdc]
  *                   [--entry-only] [--fee-source <G> [--fee-source-key-file <path>]]
  *                   [--direct-soroban-transfer <G>] [--rpc <url>] [--horizon <url>]
- *                   [--dry-run]
+ *                   [--dry-run] [--record <path>]
  *   npm run exit -- --write-entry-key <new file> [--network ...] [--words-file <path>]
  *
  * - The 24 words are read from `--words-file` or from standard input, never
@@ -27,6 +27,9 @@
  *   address (for example when the entry key is compromised). A Soroban
  *   transfer carries no memo, so it is refused for an account that sets
  *   `config.memo_required`, and M addresses are refused.
+ * - `--record` reads another testnet deployment record than
+ *   `config/testnet.json` (a rehearsal deployment, docs/MAINNET.md). It is
+ *   refused on mainnet, where only the committed record names the contracts.
  */
 import type { EntryNetwork } from "./funding.ts";
 import { parseExchangeMemo, type ExchangeMemo } from "./memo.ts";
@@ -52,6 +55,8 @@ export interface ExitOptions {
   dryRun: boolean;
   /** Only write the entry key to this new file; nothing moves. */
   writeEntryKey: string | null;
+  /** Testnet only: a deployment record to use instead of `config/testnet.json`. */
+  record: string | null;
 }
 
 /** A refused command line. Nothing was read or signed. */
@@ -71,6 +76,7 @@ const VALUE_FLAGS = new Set([
   "--rpc",
   "--horizon",
   "--write-entry-key",
+  "--record",
 ]);
 const SWITCHES = new Set(["--no-memo", "--as-usdc", "--entry-only", "--dry-run"]);
 
@@ -103,6 +109,10 @@ export function parseExitArgs(argv: readonly string[]): ExitOptions {
   const network = values.get("--network") ?? "testnet";
   if (network !== "testnet" && network !== "mainnet") {
     throw new ExitUsageError("--network is testnet or mainnet.");
+  }
+  const record = values.get("--record") ?? null;
+  if (record !== null && network !== "testnet") {
+    throw new ExitUsageError("--record is for testnet only.");
   }
   const to = values.get("--to")?.trim() ?? null;
   const memoText = values.get("--memo");
@@ -181,6 +191,7 @@ export function parseExitArgs(argv: readonly string[]): ExitOptions {
     horizonUrl: values.get("--horizon") ?? null,
     dryRun: switches.has("--dry-run"),
     writeEntryKey,
+    record,
   };
 }
 

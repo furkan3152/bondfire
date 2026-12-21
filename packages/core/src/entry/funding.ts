@@ -9,7 +9,7 @@ import { UNIT, ceilDiv } from "./units.ts";
 
 export type EntryNetwork = "testnet" | "mainnet";
 
-/** Fees (inclusion, resources and rent) of the two owner transactions that N pays for, in stroops. */
+/** Maximum fees (inclusion, resources and rent) of the two owner transactions that N pays for, in stroops. */
 export interface OwnerRent {
   deploy: bigint;
   grant: bigint;
@@ -18,30 +18,31 @@ export interface OwnerRent {
 }
 
 /**
- * - testnet: measured 21 Dec 2026 from the fee charged to the owner
- *   accounts of 16 consecutive `npm run demo` runs (read from Horizon):
- *   `factory.deploy` at most 0.1909250 XLM and the first `grant_keeper` at
- *   most 0.8819238 XLM. With these the app asks for 6 XLM.
+ * The fee each transaction must be able to pay (its maximum fee): the
+ * network charges about 13% less, but the account must hold the maximum
+ * when it is signed.
+ * - testnet: measured 21 Dec 2026 in the rehearsal against the mainnet
+ *   pool's code (docs/MAINNET.md): `factory.deploy` b9e19a8f...bae8 was
+ *   charged 0.2181920 XLM of at most 0.2514420, the first `grant_keeper`
+ *   fa7cfd7e...2513 was charged 1.0103672 XLM of at most 1.1623486. Rent on
+ *   testnet rises with its state size. With these the app asks for 6 XLM.
  * - mainnet: an ESTIMATE, not a measurement: the mainnet dry run of
  *   21 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`, read-only)
- *   priced the team camp's deploy at 0.5059 XLM and its grant at 2.3590 XLM
- *   (testnet rent scaled to mainnet rates). With these the app asks for
- *   8 XLM. To be replaced by the fees charged to the first mainnet camp.
+ *   priced the entries the two rehearsal transactions created at mainnet's
+ *   rent price: 0.3968 XLM for the deploy and 0.4936 XLM for the grant.
+ *   Here with 16% added, the share by which the maximum fee was above the
+ *   charge in the rehearsal. With these the app asks for 7 XLM. To be
+ *   replaced by the fees of the first mainnet camp.
  *
- * Not in N: the first call after the grant that changes the pass's spending
- * state pays its rent once, whoever comes first. A pass change signed
- * before any keeper buy was charged 1.0731620 XLM on testnet (transaction
- * 85e4c818...aa99b, 21 Dec, rent 1.0687126 XLM) and left an entry funded
- * with N at 3.85 XLM, under its reserve plus `FEE_FLOAT`; one signed after
- * a keeper buy was charged 0.0045965 XLM (bcef718c...c985). When the
- * keeper's buy comes first, its fee payer pays that rent (the first buy of
- * that camp, f687c043...d7f1, was charged 1.3087173 XLM).
+ * Not in N: a later change of the pass writes the pass's entries again
+ * (about the grant's fee), and the first keeper buy, which its fee payer
+ * pays.
  */
 export const OWNER_RENT: Record<EntryNetwork, OwnerRent> = {
-  testnet: { deploy: 1_909_250n, grant: 8_819_238n, source: "measured on testnet, 21 Dec 2026" },
+  testnet: { deploy: 2_514_420n, grant: 11_623_486n, source: "measured on testnet, 21 Dec 2026" },
   mainnet: {
-    deploy: 5_059_000n,
-    grant: 23_590_000n,
+    deploy: 4_603_000n,
+    grant: 5_726_000n,
     source: "estimate from the mainnet dry run of 21 Dec 2026; not measured",
   },
 };

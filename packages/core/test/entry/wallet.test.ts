@@ -89,6 +89,8 @@ class FakeChain {
   classicQuote: bigint | null = null;
   submit: (tx: unknown) => Promise<{ hash: string }> = () => Promise.resolve({ hash: "classic" });
   pathCalls = 0;
+  /** `token/holder` balances their issuer froze. */
+  readonly frozen = new Set<string>();
   /** Whether the entry account has a USTRY trustline (read on mainnet only). */
   ustryTrustline = true;
 
@@ -104,6 +106,9 @@ class FakeChain {
   read(c: string, method: string, args: xdr.ScVal[] = []): Promise<unknown> {
     const a = args.map((x) => scValToNative(x) as unknown);
     if (method === "balance") return Promise.resolve(this.balance(c, a[0] as string));
+    if (method === "authorized") {
+      return Promise.resolve(!this.frozen.has(`${c}/${a[0] as string}`));
+    }
     if (method === "lms_next_leaf") return Promise.resolve(this.mark);
     if (method === "predict_address") return Promise.resolve(CAMP);
     if (method === "is_vault") return Promise.resolve(a[0] === CAMP);
@@ -322,7 +327,7 @@ class FakeChain {
                 asset_code: USTRY.code,
                 asset_issuer: USTRY.issuer,
                 balance: units(this.balance(CFG.ustry, id)),
-                is_authorized: true,
+                is_authorized: !this.frozen.has(`${CFG.ustry}/${id}`),
               },
             ]
           : []),
@@ -1023,6 +1028,55 @@ describe("entry wallet bonds on mainnet come from the trustline", () => {
     const plan = await w.quoteTakeOut(CAMP, false);
     await expect(w.takeOut(CAMP, plan)).rejects.toThrow(/cannot receive USTRY/);
     expect(worker.requests).toHaveLength(0);
+  });
+});
+
+describe("an issuer's freeze", () => {
+  const setup = () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, CAMP, 5n * UNIT);
+    chain.set(CFG.usdc, CAMP, 2n * UNIT);
+    const worker = recordingKeyWorker();
+    return { chain, w: wallet(chain, { network: "mainnet", signDigest: worker.sign }).w };
+  };
+
+  it("on the camp's bonds leaves them there and still takes the USDC out", async () => {
+    const { chain, w } = setup();
+    chain.frozen.add(`${CFG.ustry}/${CAMP}`);
+    const plan = await w.quoteTakeOut(CAMP, true);
+    expect(plan).toMatchObject({
+      bonds: 0n,
+      fuel: 2n * UNIT,
+      sell: false,
+      signatures: 1,
+      frozen: { bonds: 5n * UNIT, fuel: 0n },
+    });
+    const done = await w.takeOut(CAMP, plan);
+    expect(done).toMatchObject({ bondsOut: null, sale: null });
+    expect(done.fuelOut).not.toBeNull();
+    expect(chain.balance(CFG.ustry, CAMP)).toBe(5n * UNIT);
+    expect(chain.balance(CFG.usdc, CAMP)).toBe(0n);
+  });
+
+  it("on the camp's USDC still takes the bonds out", async () => {
+    const { chain, w } = setup();
+    chain.frozen.add(`${CFG.usdc}/${CAMP}`);
+    const plan = await w.quoteTakeOut(CAMP, false);
+    expect(plan).toMatchObject({ bonds: 5n * UNIT, fuel: 0n, frozen: { fuel: 2n * UNIT } });
+  });
+
+  it("on the entry wallet's bonds keeps them in the camp", async () => {
+    const { chain, w } = setup();
+    chain.frozen.add(`${CFG.ustry}/${ENTRY}`);
+    expect(await w.frozenAssets(CAMP)).toEqual({ bonds: true, fuel: false });
+    // A transfer to another address does not pass through the entry wallet.
+    expect(await w.frozenAssets(CAMP, false)).toEqual({ bonds: false, fuel: false });
+  });
+
+  it("on everything the camp holds says so and signs nothing", async () => {
+    const { chain, w } = setup();
+    chain.frozen.add(`${CFG.ustry}/${CAMP}`).add(`${CFG.usdc}/${CAMP}`);
+    await expect(w.quoteTakeOut(CAMP, true)).rejects.toThrow(/issuer has frozen/);
   });
 });
 

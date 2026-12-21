@@ -86,9 +86,9 @@ describe("funding minimum N (decision 27)", () => {
     expect(fundingMinimum("mainnet")).toBeGreaterThan(fundingMinimum("testnet"));
   });
 
-  it("mainnet asks for 8 XLM, from the dry-run estimate, labelled as one", () => {
-    // 1 + 1 (USDC and USTRY) + 3 + 0.5059 + 2.3590 = 7.8649 -> 8 XLM.
-    expect(fundingMinimum("mainnet")).toBe(8n * UNIT);
+  it("mainnet asks for 7 XLM, from the dry-run estimate, labelled as one", () => {
+    // 1 + 1 (USDC and USTRY) + 3 + 0.4603 + 0.5726 = 6.0329 -> 7 XLM.
+    expect(fundingMinimum("mainnet")).toBe(7n * UNIT);
     expect(OWNER_RENT.mainnet.source).toMatch(/estimate/);
   });
 

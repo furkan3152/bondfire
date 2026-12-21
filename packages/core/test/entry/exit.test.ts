@@ -113,6 +113,7 @@ describe("npm run exit options (SPEC 4.5, I19)", () => {
       horizonUrl: null,
       dryRun: false,
       writeEntryKey: null,
+      record: null,
     });
     const fee = Keypair.random().publicKey();
     expect(
@@ -148,6 +149,7 @@ describe("npm run exit options (SPEC 4.5, I19)", () => {
       horizonUrl: "https://horizon.example",
       dryRun: true,
       writeEntryKey: null,
+      record: null,
     });
     // An M address carries its own ID and needs no memo.
     expect(parseExitArgs(["--to", MUXED]).memo).toEqual({ type: "none" });
@@ -181,6 +183,12 @@ describe("npm run exit options (SPEC 4.5, I19)", () => {
     expect(usage(["--to", g, "--memo", "1", "--entry-only", "--fee-source", g]).message).toMatch(
       /--entry-only makes none/,
     );
+  });
+
+  it("--record is for a testnet rehearsal only", () => {
+    expect(parseExitArgs(["--record", "r.json"])).toMatchObject({ record: "r.json" });
+    expect(parseExitArgs([]).record).toBeNull();
+    expect(usage(["--network", "mainnet", "--record", "r.json"]).message).toMatch(/testnet only/);
   });
 
   it("--write-entry-key stands alone", () => {

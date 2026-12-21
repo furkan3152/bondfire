@@ -20,6 +20,7 @@ import {
   contractId,
   keeperOptions,
   recordingFeePayer,
+  scriptedModel,
 } from "./ledger-double.ts";
 
 const CAMP = contractId("camp-eligibility");
@@ -110,5 +111,28 @@ describe("keeper eligibility", () => {
     });
     expect(outcomes[0]?.result).toBe("bought");
     expect(payer.calls).toHaveLength(1);
+  });
+
+  it("buys by the rule when the NAV feed cannot be read, and records no NAV", async () => {
+    const alerts: string[] = [];
+    const outcomes = await runKeeper({
+      ...keeperOptions(doubleWith({}), recordingFeePayer(), null, [CAMP]),
+      reference: () => Promise.reject(new Error("no feed")),
+      alert: (event) => alerts.push(event),
+    });
+    const [first] = outcomes;
+    if (first?.result !== "bought") throw new Error(`not bought: ${first?.result ?? "nothing"}`);
+    expect(first.record.record.inputs).toMatchObject({ nav: null, nav_age_seconds: null });
+    expect(alerts).toEqual(["nav_unreadable"]);
+  });
+
+  it("does not ask the model without a reference price", async () => {
+    const { client, requests } = scriptedModel(() => new Error("must not be asked"));
+    const outcomes = await runKeeper({
+      ...keeperOptions(doubleWith({}), recordingFeePayer(), client, [CAMP]),
+      reference: () => Promise.reject(new Error("no feed")),
+    });
+    expect(outcomes).toEqual([{ camp: CAMP, result: "skipped", reason: "rpc_error" }]);
+    expect(requests).toHaveLength(0);
   });
 });
