@@ -3,3 +3,7 @@
 7cbb803ab84aa7a939a49915b25c7e1085e246db:config/testnet.json:generic-api-key:12
 # config/testnet.json: sha256 of the published testnet agent public key (decision 13).
 507082ca0a568acdfb07186c5b92465464103028:config/testnet.json:generic-api-key:40
+# scripts/rehearsal.ts: two public Aquarius testnet contract addresses and a wasm sha256 (names contain "token").
+945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:96
+945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:97
+945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:99
