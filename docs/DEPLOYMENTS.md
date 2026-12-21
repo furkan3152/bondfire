@@ -4,7 +4,7 @@ Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The 
 
 ## Mainnet
 
-None yet. No Bondfire contract is deployed on mainnet, and there is no `config/mainnet.json`. The verified mainnet inputs, the dry-run cost estimate and the runbook are in [`MAINNET.md`](MAINNET.md); `npx tsx scripts/deploy.ts --network mainnet` is a dry run that signs and sends nothing.
+None yet. No Bondfire contract is deployed on mainnet, and there is no `config/mainnet.json`. The verified mainnet inputs, the dry-run cost estimate and the runbook are in [`MAINNET.md`](MAINNET.md); `npx tsx scripts/deploy.ts --network mainnet` is a dry run that signs and sends nothing. The testnet contracts of the [rehearsal](MAINNET.md#rehearsal) are throwaway ones and are listed there, not here.
 
 ## Testnet
 
@@ -26,11 +26,11 @@ The factory pins the vault wasm hash (`vault_wasm_hash()`) and the configuration
 
 ### Third-party contracts used on testnet
 
-| What                                                                     | ID                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| USDC (Circle testnet USDC, Stellar Asset Contract)                       | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA), issuer `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`       |
-| pUSTRY/USDC pool, created through the Aquarius testnet router, fee 0.30% | [`CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4`](https://stellar.expert/explorer/testnet/contract/CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4), wasm `bc9664e66f4d73eddb2657965e64fa4e99d3cc1455c14f89beee7ba0a086586b` |
-| Aquarius testnet router                                                  | [`CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD`](https://stellar.expert/explorer/testnet/contract/CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD)                                                                          |
+| What                                                                     | ID                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| USDC (Circle testnet USDC, Stellar Asset Contract)                       | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA), issuer `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`                                                                         |
+| pUSTRY/USDC pool, created through the Aquarius testnet router, fee 0.30% | [`CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4`](https://stellar.expert/explorer/testnet/contract/CCRHPVVODTGHPYNOIJRE34GM2I33TTSLC27CLFWUZVVWF47DZDKEPZA4), wasm `46be48a3a3767b2f3e5fd8e5aba2f89a7f3d83ce6304ab5cf237ffebd5350657` since 21 Dec, when Aquarius upgraded it (before: `bc9664e6…586b`) |
+| Aquarius testnet router                                                  | [`CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD`](https://stellar.expert/explorer/testnet/contract/CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD)                                                                                                                                            |
 
 ### Stellar Registry
 
@@ -89,7 +89,9 @@ Read back by `npm run proof` (section 5) from Horizon:
 
 ## Hosting
 
-The live testnet app and practice service, <https://bondfire-practice.onrender.com>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 20 Dec: the fixed rule).
+The live testnet app and practice service, <https://bondfire-practice.onrender.com>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 21 Dec: the fixed rule).
+
+The mainnet service, described in [`render.mainnet.yaml`](../render.mainnet.yaml), is a separate one and does not exist yet.
 
 ## Build verification (SEP-55)
 
