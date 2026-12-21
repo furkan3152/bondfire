@@ -32,6 +32,10 @@ jobs:
           cache: npm
       - name: Install (no lifecycle scripts)
         run: npm ci --ignore-scripts
+      # Tried once more after a minute: on most days it only reads, and a short
+      # RPC outage should not fail the checks below before they run.
+      - name: Keep the shared contracts' code and instances alive (fee from a fresh friendbot account)
+        run: npm run extend:testnet || (sleep 60 && npm run extend:testnet)
       - name: On-chain wasm equals wasm/SHA256SUMS
         run: npm run check:testnet
       - name: Stellar Registry names and versions equal wasm/SHA256SUMS

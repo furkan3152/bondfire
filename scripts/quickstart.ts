@@ -74,6 +74,7 @@ import {
   ownerMlDsa,
 } from "../packages/core/src/keys.ts";
 import { addr, bytes, i128, str, struct, u32 } from "../packages/core/src/scval.ts";
+import { isTransportError } from "./cli.ts";
 
 const URL_BASE = process.env["BONDFIRE_LOCAL_URL"] ?? "http://localhost:8000";
 const ML_DSA_PROTOCOL = 30;
@@ -359,8 +360,16 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
+  if (isTransportError(err)) {
+    process.stderr.write(
+      `no local network at ${URL_BASE}: start Stellar Quickstart first (docker run -d -p 8000:8000 stellar/quickstart --local) and wait until it answers.\n`,
+    );
+    process.exit(1);
+  }
+  const detail =
+    process.env["DEBUG"] && err instanceof Error ? (err.stack ?? err.message) : undefined;
   process.stderr.write(
-    `local run failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`,
+    `local run failed: ${detail ?? (err instanceof Error ? err.message : String(err))}\n`,
   );
   process.exit(1);
 });

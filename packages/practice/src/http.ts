@@ -19,13 +19,14 @@ export const PROXY_HOPS = 1;
 
 /**
  * The app loads its own scripts, styles, fonts and key worker only; the
- * wallet kit and the RPC need HTTPS connections and wallet frames.
+ * wallet kit and the RPC need HTTPS connections and wallet frames, and the
+ * kit's wallet list shows each wallet's icon from stellar.creit.tech.
  */
 export const CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https://stellar.creit.tech",
   "font-src 'self'",
   "connect-src 'self' https: wss:",
   "worker-src 'self' blob:",

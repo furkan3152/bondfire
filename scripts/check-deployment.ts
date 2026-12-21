@@ -10,13 +10,20 @@
  * the pool runs the wasm recorded in the config.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { isTransportError, unreachable } from "./cli.ts";
 
 const network = process.argv[2];
-if (network !== "testnet" && network !== "mainnet") {
-  throw new Error("usage: check-deployment.ts testnet|mainnet");
+if ((network !== "testnet" && network !== "mainnet") || process.argv.length > 3) {
+  process.stderr.write("usage: npx tsx scripts/check-deployment.ts testnet|mainnet\n");
+  process.exit(2);
+}
+const record = new URL(`../config/${network}.json`, import.meta.url);
+if (!existsSync(record)) {
+  process.stderr.write(`no deployment record config/${network}.json yet: nothing to check\n`);
+  process.exit(2);
 }
 
 const sums = new Map(
@@ -29,9 +36,7 @@ const sums = new Map(
       return [file.replace(/\.wasm$/, ""), sum] as const;
     }),
 );
-const config = JSON.parse(
-  readFileSync(new URL(`../config/${network}.json`, import.meta.url), "utf8"),
-) as {
+const config = JSON.parse(readFileSync(record, "utf8")) as {
   contracts: Record<string, string>;
   assets: { usdc: string; ustry: string };
   pool: { address: string; wasmHash: string; usdcIdx: number; ustryIdx: number };
@@ -58,6 +63,15 @@ const expected: [label: string, contract: string, sum: string | undefined][] = [
 ];
 if (network === "testnet") {
   expected.push(["pUSTRY", config.assets.ustry, sums.get("bondfire_practice_token")]);
+}
+
+try {
+  // One read first: a network that cannot be reached prints one line.
+  await chain.rpc.getLatestLedger();
+} catch (error) {
+  if (!isTransportError(error)) throw error;
+  process.stderr.write(`${unreachable(chain.network.rpcUrl)}\n`);
+  process.exit(1);
 }
 
 let failures = 0;

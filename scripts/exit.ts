@@ -12,8 +12,10 @@
  * entry account, after the pre-flight of SPEC 3.5. With `--to` the entry
  * wallet then sells the USTRY at or above max(NAV, quote) less 0.5% and sends
  * on to the exchange as one classic transaction with the required memo; the
- * JS SDK's SEP-29 check stays on. See docs/EXIT.md for every option and for
- * the equivalent raw `stellar` CLI calls.
+ * JS SDK's SEP-29 check stays on. With `--to` every bond in the entry wallet
+ * is offered for sale, also bonds an earlier run left there. See
+ * docs/EXIT.md for every option and for the equivalent raw `stellar` CLI
+ * calls.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { Asset, Keypair, StrKey } from "@stellar/stellar-sdk";
@@ -24,6 +26,7 @@ import {
   ExitUsageError,
   MemoryEntryStore,
   NETWORKS,
+  NothingToSendError,
   PreflightError,
   campSalt,
   checkDirectTransfer,
@@ -51,10 +54,25 @@ import {
   type ExitOptions,
   type TrustAsset,
 } from "../packages/core/src/index.ts";
+import { txLink } from "./cli.ts";
+import {
+  EXIT_USAGE,
+  bondName,
+  directTransferProblem,
+  dryRunSend,
+  wordsFromFile,
+  type ClassicAsset,
+} from "./exit-input.ts";
 
 interface DeploymentRecord {
   contracts: { factory: string; mldsaVerifier: string; lmsVerifier: string };
-  assets: { usdc: string; usdcIssuer: string; ustry: string; ustryIssuer?: string };
+  assets: {
+    usdc: string;
+    usdcIssuer: string;
+    ustry: string;
+    ustryIssuer?: string;
+    ustryLabel?: string;
+  };
   pool: { address: string; usdcIdx: number; ustryIdx: number };
 }
 
@@ -82,7 +100,13 @@ async function readStdin(): Promise<string> {
 /** The camp words and the fee source's secret, from files or standard input. */
 async function readSecrets(o: ExitOptions): Promise<{ words: string[]; feeKey: string | null }> {
   const needFeeKey = o.feeSource !== null;
-  const fromFile = (path: string) => readFileSync(path, "utf8");
+  const fromFile = (path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      throw new ExitUsageError(`Cannot read ${path}. Nothing was read.`);
+    }
+  };
   const wordsInStdin = o.wordsFile === null;
   const feeInStdin = needFeeKey && o.feeSourceKeyFile === null;
   const stdin =
@@ -90,7 +114,7 @@ async function readSecrets(o: ExitOptions): Promise<{ words: string[]; feeKey: s
       ? splitSecretInput(await readStdin(), wordsInStdin, feeInStdin)
       : null;
   const words =
-    stdin?.words ?? splitSecretInput(fromFile(o.wordsFile ?? ""), true, false).words ?? [];
+    stdin?.words ?? (o.wordsFile === null ? [] : wordsFromFile(fromFile(o.wordsFile), o.wordsFile));
   const feeKey = !needFeeKey
     ? null
     : (stdin?.feeKey ?? splitSecretInput(fromFile(o.feeSourceKeyFile ?? ""), false, true).feeKey);
@@ -99,7 +123,12 @@ async function readSecrets(o: ExitOptions): Promise<{ words: string[]; feeKey: s
 
 async function main(): Promise<void> {
   // Every refusal of the command line comes before the words are read.
-  const o = parseExitArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    out(EXIT_USAGE);
+    return;
+  }
+  const o = parseExitArgs(argv);
   if (
     o.to !== null &&
     !StrKey.isValidEd25519PublicKey(o.to) &&
@@ -190,7 +219,10 @@ async function main(): Promise<void> {
   out(`entry wallet   ${entry.publicKey()} (not post-quantum)`);
   out(`camp           ${camp}`);
 
-  let movedBonds = 0n;
+  const bond = bondName(deployment.assets.ustryLabel);
+  const link = (hash: string) => txLink(o.network, hash);
+  // What goes from the camp to the entry wallet in this run (planned, in a dry run).
+  let fromCamp: CampMove = { bonds: 0n, usdc: 0n, xlm: 0n };
   if (!o.entryOnly) {
     const exists = await chain.rpc
       .getContractWasmByContractId(camp)
@@ -199,53 +231,97 @@ async function main(): Promise<void> {
     if (!exists) {
       out("No camp is deployed for these words on this network.");
     } else {
-      movedBonds = await campOut(o, chain, wallet, camp, campConfig, usdc, ustry);
+      fromCamp = await campOut(o, chain, wallet, camp, campConfig, usdc, ustry, bond, link);
     }
   }
 
   if (o.to === null || o.memo === null) {
-    if (!o.dryRun) out("Done. The money is in your entry wallet.");
+    if (o.dryRun) out("Dry run: nothing was signed or sent.");
+    else if (o.direct !== null) out(`Done. The money is at ${o.direct}.`);
+    else out("Done. The money is in your entry wallet.");
     return;
   }
 
-  // The sale of the USTRY just taken out, at or above the printed minimum.
-  if (movedBonds > 0n) {
+  // Every bond in the entry wallet is offered for sale: the ones just taken
+  // out and any an earlier run or the app left there.
+  const held = await wallet.entryBondBalance();
+  const campBonds = fromCamp.bonds;
+  const bonds = held + (o.dryRun ? campBonds : 0n);
+  out(
+    `entry holds    ${amount(held)} ${bond}${o.dryRun && campBonds > 0n ? ` (+${amount(campBonds)} from the camp)` : ""}`,
+  );
+  let keptBonds = bonds;
+  // The sale a dry run plans, so its send line counts the USDC it would bring.
+  let plannedSale: bigint | null = null;
+  if (bonds > 0n) {
     const nav =
       o.network === "mainnet"
         ? await readMainnetNav()
             .then((n) => freshNav(n, Math.floor(Date.now() / 1000)))
             .catch(() => null)
         : null;
-    const min = saleMinimum(
-      o.network,
-      movedBonds,
-      await poolQuote(chain, campConfig, movedBonds),
-      nav,
-    );
+    const min = saleMinimum(o.network, bonds, await poolQuote(chain, campConfig, bonds), nav);
     if (min.atLeast === null) {
-      out(
-        `Kept as USTRY: ${min.reason === "navUnavailable" ? "NAV unavailable" : "no quote"}. Sell later in the app.`,
-      );
+      out(`Kept as ${bond}: ${min.reason === "navUnavailable" ? "NAV unavailable" : "no quote"}.`);
     } else {
-      out(`sale minimum   ${amount(min.atLeast)} USDC for ${amount(movedBonds)} USTRY`);
-      const sale = await wallet.sell(movedBonds, min.atLeast);
-      if (sale.sold) out(`sold           ${amount(sale.usdc)} USDC  ${sale.hash}`);
-      else out("Price below your minimum. Kept as USTRY in the entry wallet.");
+      out(`sale minimum   ${amount(min.atLeast)} USDC for ${amount(bonds)} ${bond}`);
+      if (o.dryRun) plannedSale = min.atLeast;
+      else {
+        const sale = await wallet.sell(bonds, min.atLeast);
+        if (sale.sold) {
+          keptBonds = 0n;
+          out(`sold           ${amount(sale.usdc)} USDC  ${link(sale.hash)}`);
+        } else {
+          const why = {
+            price: "the price is below your minimum",
+            noQuote: "no quote",
+            failed: `the sale failed${sale.error === undefined ? "" : ` (${sale.error})`}`,
+            unknown: "the outcome is unknown; check the entry wallet before running again",
+          }[sale.reason];
+          if (sale.reason === "unknown") keptBonds = 0n;
+          out(`Not sold: ${why}. Kept as ${bond} in the entry wallet.`);
+        }
+      }
     }
   }
 
+  const memo = o.memo.type === "none" ? "none" : o.memo.value;
+  const as = o.asUsdc ? "as USDC" : "as XLM";
+  if (o.dryRun) {
+    // Nothing has moved yet: count what the steps above would bring into the entry wallet.
+    const now = await wallet.exchangeSendAmounts().catch((error: unknown) => {
+      if (error instanceof NothingToSendError) return { usdc: 0n, xlm: 0n };
+      throw error;
+    });
+    const plan = dryRunSend(now, fromCamp, plannedSale);
+    if (plan.usdc === 0n && plan.xlm === 0n) {
+      out("Nothing to send: the entry wallet keeps its reserve and fee float.");
+      out("Dry run: nothing was signed or sent.");
+      return;
+    }
+    out(
+      `send           about ${amount(plan.usdc)} USDC ${as} + about ${amount(plan.xlm)} XLM to ${o.to}, memo ${memo}`,
+    );
+    out(`               ${plan.note}`);
+    out("Dry run: nothing was signed or sent.");
+    return;
+  }
   const amounts = await wallet.exchangeSendAmounts();
   out(
-    `send           ${amount(amounts.usdc)} USDC ${o.asUsdc ? "as USDC" : "as XLM"} + ${amount(amounts.xlm)} XLM to ${o.to}, memo ${o.memo.type === "none" ? "none" : o.memo.value}`,
+    `send           ${amount(amounts.usdc)} USDC ${as} + ${amount(amounts.xlm)} XLM to ${o.to}, memo ${memo}`,
   );
-  if (o.dryRun) return;
   const sent = await wallet.sendToExchange({
     destination: o.to,
     memo: o.memo.type === "none" ? "" : o.memo.value,
     noMemo: o.memo.type === "none",
     asXlm: !o.asUsdc,
   });
-  out(`sent           ${sent.hash}`);
+  out(`sent           ${link(sent.hash)}`);
+  if (keptBonds > 0n) {
+    out(
+      `stays          ${amount(keptBonds)} ${bond} in the entry wallet. Run the same command later to sell them, or see docs/EXIT.md (--write-entry-key).`,
+    );
+  }
 }
 
 async function poolQuote(chain: Chain, cfg: CampConfig, bonds: bigint): Promise<bigint | null> {
@@ -260,7 +336,18 @@ async function poolQuote(chain: Chain, cfg: CampConfig, bonds: bigint): Promise<
   }
 }
 
-/** Moves every camp balance to the entry account (or the direct address). Returns USTRY moved to the entry. */
+/** What moves from the camp into the entry wallet (zero for a direct transfer). */
+interface CampMove {
+  bonds: bigint;
+  usdc: bigint;
+  xlm: bigint;
+}
+
+/**
+ * Moves every camp balance to the entry account (or the direct address).
+ * Returns what goes to the entry wallet: planned in a dry run; after a real
+ * run only `bonds`, the bonds that were moved, is set.
+ */
 async function campOut(
   o: ExitOptions,
   chain: Chain,
@@ -269,19 +356,22 @@ async function campOut(
   cfg: CampConfig,
   usdc: TrustAsset,
   ustry: TrustAsset | null,
-): Promise<bigint> {
+  bond: string,
+  link: (hash: string) => string,
+): Promise<CampMove> {
   const entry = wallet.owner.entry;
   const destination = o.direct ?? entry;
+  const direct =
+    o.direct === null ? null : await chain.horizon.loadAccount(o.direct).catch(() => null);
   if (o.direct !== null) {
     out("A Soroban transfer carries no memo: an exchange deposit sent this way is not credited.");
-    const account = await chain.horizon.loadAccount(o.direct).catch(() => null);
-    checkDirectTransfer(memoRequiredFromData(account?.data_attr));
+    checkDirectTransfer(memoRequiredFromData(direct?.data_attr));
   }
   const xlmSac = Asset.native().contractId(chain.network.passphrase);
   const balanceOf = async (token: string) =>
     (await chain.read(token, "balance", [addr(camp)])) as bigint;
   const assets: { name: string; token: string; needs: TrustAsset[] }[] = [
-    { name: "USTRY", token: cfg.ustry, needs: o.direct === null && ustry !== null ? [ustry] : [] },
+    { name: bond, token: cfg.ustry, needs: o.direct === null && ustry !== null ? [ustry] : [] },
     { name: "USDC", token: cfg.usdc, needs: o.direct === null ? [usdc] : [] },
     { name: "XLM", token: xlmSac, needs: [] },
   ];
@@ -293,7 +383,32 @@ async function campOut(
   out(`fee source     ${wallet.feePayer.publicKey()}`);
   for (const b of balances) out(`in camp        ${amount(b.amount)} ${b.name}`);
   out(`goes to        ${destination}${o.direct === null ? " (your entry wallet)" : ""}`);
-  if (o.dryRun) return 0n;
+  if (o.direct !== null) {
+    // Before any signature: the address must exist and trust each classic asset it receives.
+    const trusted: ClassicAsset[] | null =
+      direct === null
+        ? null
+        : direct.balances.flatMap((b) =>
+            "asset_code" in b && "asset_issuer" in b
+              ? [{ code: b.asset_code, issuer: b.asset_issuer }]
+              : [],
+          );
+    const problem = directTransferProblem(
+      o.direct,
+      trusted,
+      balances.map((b) => ({
+        name: b.name,
+        amount: b.amount,
+        asset: b.token === cfg.usdc ? usdc : b.token === cfg.ustry ? ustry : null,
+      })),
+    );
+    if (problem !== null) throw new ExitUsageError(problem);
+  }
+  if (o.dryRun) {
+    const planned = (token: string) =>
+      o.direct === null ? (balances.find((b) => b.token === token)?.amount ?? 0n) : 0n;
+    return { bonds: planned(cfg.ustry), usdc: planned(cfg.usdc), xlm: planned(xlmSac) };
+  }
 
   let movedBonds = 0n;
   for (const b of balances) {
@@ -306,7 +421,7 @@ async function campOut(
         () => wallet.store.saveHold({ since: Date.now(), reason: "exit" }),
       );
       out(
-        `moved          ${amount(b.amount)} ${b.name}, LMS leaf ${String(r.leaf)}  ${r.result.hash}`,
+        `moved          ${amount(b.amount)} ${b.name}, LMS leaf ${String(r.leaf)}  ${link(r.result.hash)}`,
       );
       if (b.token === cfg.ustry && o.direct === null) movedBonds = b.amount;
     } catch (error) {
@@ -319,7 +434,7 @@ async function campOut(
       );
     }
   }
-  return movedBonds;
+  return { bonds: movedBonds, usdc: 0n, xlm: 0n };
 }
 
 main().catch((error: unknown) => {

@@ -18,8 +18,9 @@
  *    whole supply minted to the deployer;
  * 3. buys real Circle testnet USDC and test AQUA on the testnet DEX;
  * 4. creates a pUSTRY/USDC pool through the Aquarius testnet router (the
- *    same pool code as mainnet) and seeds it at the USTRY NAV read from the
- *    mainnet RedStone feed;
+ *    router's testnet pool code, bc9664e6..., with the same swap interface
+ *    as the mainnet pool's code, ba2e2579...) and seeds it at the USTRY NAV
+ *    read from the mainnet RedStone feed;
  * 5. deploys the factory with the network configuration.
  * The testnet deployer's secret key is read from `BONDFIRE_DEPLOYER_SECRET`
  * or from `~/.config/bondfire/testnet-deployer.secret` (created and

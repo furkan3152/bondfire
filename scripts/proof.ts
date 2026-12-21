@@ -1,18 +1,21 @@
 /**
  * Checks Bondfire's claims against testnet, read-only and with no key:
  *
- *   npm run proof                 # picks a recent camp with the keeper's pass
+ *   npm run proof                 # sections 2-4 check the newest camp with a live
+ *                                 # pass for the hosted keeper's key
  *   npm run proof -- --camp C...  # checks this camp instead
  *
  * Every line prints the claim, the on-chain reference and PASS or FAIL from
  * a live read (Stellar RPC and Horizon). Nothing is signed or submitted: the
  * refusals in section 4 are simulations. A check the RPC server keeps
- * refusing to answer is NOT CHECKED. Exits 1 if any check fails or is
- * not checked.
+ * refusing to answer is NOT CHECKED; when the RPC server cannot be reached
+ * at all the proof stops with one line and checks nothing. Exits 1 if any
+ * check fails or is not checked, 2 on a wrong command line.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { parseArgs } from "node:util";
+import { StrKey, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry } from "../packages/core/src/auth.ts";
 import { calls, prepareCampCall, SimulationError } from "../packages/core/src/camp.ts";
@@ -21,6 +24,9 @@ import { fromHex, toHex } from "../packages/core/src/hex.ts";
 import { addr, u32 } from "../packages/core/src/scval.ts";
 import { toDecimal } from "../packages/core/src/entry/units.ts";
 import { PERIOD } from "../packages/keeper/src/constants.ts";
+import { isTransportError, unreachable } from "./cli.ts";
+
+const USAGE = "usage: npm run proof [-- --camp C...]";
 
 interface Config {
   deployedAt: string;
@@ -91,6 +97,8 @@ async function attempt(claim: string, run: () => Promise<void>): Promise<void> {
   try {
     await run();
   } catch (err) {
+    // No answer at all says nothing about any claim: stop (see main).
+    if (isTransportError(err)) throw err;
     if (err instanceof RpcRefusedError) {
       unread++;
       process.stdout.write(`[NOT CHECKED] ${claim}\n       ${err.message}\n`);
@@ -300,7 +308,7 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
       "the keeper buy rule covers only calls to the pool and is limited by the swap guard",
       [
         `get_context_rule(${buy}): CallContract ${text(field(rule, "context_type", 1))}`,
-        `signer: ML-DSA-65 key hash ${signers[0]?.key ?? "?"} (config agent.keyHash)`,
+        `signer: ML-DSA-65 key hash ${signers[0]?.key ?? "?"} (the hosted keeper's key, config agent.keyHash)`,
         `swap guard ${config.contracts.swapGuard}: per buy max ${units(field(terms, "per_buy_max"), "USDC")}, price ceiling ${units(field(terms, "max_price"), "USDC per pUSTRY")}`,
       ],
     );
@@ -541,7 +549,7 @@ async function recorded(hash: string) {
 
 async function history(camp: string | undefined): Promise<void> {
   section("5. Real transactions on record (read back from Horizon)");
-  const live = camp === undefined ? "" : `; sections 2-4 read the live camp ${camp}`;
+  const live = camp === undefined ? "" : `; sections 2-4 read camp ${camp}`;
   process.stdout.write(
     `       recorded transactions of earlier camps, each camp shown on its line${live}\n`,
   );
@@ -651,15 +659,45 @@ async function history(camp: string | undefined): Promise<void> {
 
 // ---------- main ----------
 
+/** The camp named on the command line, if any. Exits 2 with the usage on anything else. */
+function chosenCamp(): string | undefined {
+  let values: { camp?: string | undefined; help?: boolean | undefined };
+  try {
+    ({ values } = parseArgs({
+      args: process.argv.slice(2),
+      options: { camp: { type: "string" }, help: { type: "boolean" } },
+    }));
+  } catch {
+    process.stderr.write(`${USAGE}\n`);
+    process.exit(2);
+  }
+  if (values.help === true) {
+    process.stdout.write(`${USAGE}\n`);
+    process.exit(0);
+  }
+  if (values.camp !== undefined && !StrKey.isValidContract(values.camp)) {
+    process.stderr.write(`${values.camp} is not a contract address (C...). ${USAGE}\n`);
+    process.exit(2);
+  }
+  return values.camp;
+}
+
 async function main(): Promise<void> {
+  const chosen = chosenCamp();
   process.stdout.write(
     `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt})\n`,
   );
+  // One read first: a network that cannot be reached prints one line, not a FAIL per claim.
+  const latest = (await chain.rpc.getLatestLedger()).sequence;
+  if (
+    chosen !== undefined &&
+    (await chain.read(config.contracts.factory, "is_vault", [addr(chosen)])) !== true
+  ) {
+    process.stderr.write(`${chosen} is not a Bondfire camp: the factory did not make it.\n`);
+    process.exit(2);
+  }
   await contracts();
 
-  const latest = (await chain.rpc.getLatestLedger()).sequence;
-  const flag = process.argv.indexOf("--camp");
-  const chosen = flag >= 0 ? process.argv[flag + 1] : undefined;
   const camp = chosen === undefined ? await findCamp(latest) : await loadCamp(chosen);
   if (camp === null || field(camp.keeper, "buy_rule") === undefined) {
     check(false, "a camp with a live keeper's pass to check", [
@@ -668,6 +706,11 @@ async function main(): Promise<void> {
         : `${chosen} has no keeper's pass`,
     ]);
   } else {
+    if (chosen === undefined) {
+      process.stdout.write(
+        "\nSections 2-4 check the newest camp with a live pass for the hosted keeper's key; it can be a different visitor's camp on each run.\n",
+      );
+    }
     await owner(camp);
     const rules = await keeperRules(camp);
     await noWithdraw(camp, rules);
@@ -689,6 +732,12 @@ async function main(): Promise<void> {
 const RUN_AGAIN = "run npm run proof again";
 
 main().catch((err: unknown) => {
+  if (isTransportError(err)) {
+    const what =
+      failures === 0 && unread === 0 ? "no claim was checked" : "the rest was not checked";
+    process.stderr.write(`[NOT CHECKED] ${unreachable(chain.network.rpcUrl, what)}\n`);
+    process.exit(1);
+  }
   const message = err instanceof Error ? err.message : JSON.stringify(err);
   const hint = err instanceof RpcRefusedError ? `\n${RUN_AGAIN}` : "";
   process.stderr.write(`proof stopped: ${message}${hint}\n`);

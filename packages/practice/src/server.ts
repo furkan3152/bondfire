@@ -34,7 +34,7 @@ import { join, resolve } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import type { FastifyError } from "fastify";
 import { Keypair } from "@stellar/stellar-sdk";
-import { Chain, NETWORKS, addr, readMainnetNav } from "@bondfire/core";
+import { Chain, NETWORKS, addr, readMainnetNav, readPass } from "@bondfire/core";
 import {
   DecisionLog,
   LocalAccountFeePayer,
@@ -54,13 +54,17 @@ import { keeperLoop } from "./loop.ts";
 import { rebalance } from "./rebalance.ts";
 import { rogueKeeper } from "./rogue.ts";
 import {
+  ModelBudget,
+  ModelWaits,
   deployedCommit,
   isCamp,
   keeperRoutes,
   keeperRun,
   modeOptions,
   type KeeperMode,
+  type LatestRecord,
 } from "./routes.ts";
+import { notFoundPage } from "./notfound.ts";
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -100,21 +104,23 @@ const records = existsSync(join(logDir, ".git")) ? "published" : "local";
 if (records === "local") alert("decision_log_local", { dir: "LOG_DIR is not a git checkout" });
 const dailyModelCalls = Number(process.env["DAILY_MODEL_CALLS"] ?? "200");
 
-/** The model budget for the current UTC day; when spent, routes answer through the rule. */
-const budget = { day: "", used: 0 };
-function modelCallsLeft(): number {
-  const day = new Date().toISOString().slice(0, 10);
-  if (budget.day !== day) {
-    budget.day = day;
-    budget.used = 0;
-  }
-  return Math.max(0, dailyModelCalls - budget.used);
-}
+/**
+ * The model budget for the current UTC day, and each client address's share
+ * of it; when either is spent, runs are decided by the rule.
+ */
+const budget = new ModelBudget(dailyModelCalls);
+const modelCallsLeft = () => budget.left();
 
+/**
+ * The keeper's options. `ip` is the client that asked for the run, null for
+ * the service's own loop; past its share of the day's model calls its run
+ * is decided by the rule.
+ */
 function keeperOptions(
   only?: string[],
   campLock?: KeeperOptions["campLock"],
   mode: KeeperMode = "keeper",
+  ip: string | null = null,
 ): KeeperOptions {
   return {
     chain,
@@ -122,15 +128,14 @@ function keeperOptions(
     agent,
     feePayer: keeperFeePayer,
     // `Buy by rule now` never reaches the model: no client, and the rule decides.
-    ...modeOptions(mode, anthropic),
+    ...modeOptions(mode, budget.mayAsk(ip) ? anthropic : null),
     model: cfg.model,
     log,
     reference: referenceFor("testnet", chain),
     modelCallsLeft: modelCallsLeft(),
     // Every model request counts, including one whose answer the rule replaced.
     onModelCall: () => {
-      modelCallsLeft();
-      budget.used++;
+      budget.record(ip);
     },
     buysPerRun: 20,
     alert,
@@ -202,28 +207,39 @@ const loop = keeperLoop({
   },
 });
 
-/** Whether the camp's latest local decision record is the model choosing to wait. */
-function modelWaited(camp: string): boolean {
+/** The camp's local decision records, for {@link ModelWaits}; an unreadable log counts as none. */
+function latestRecord(camp: string): LatestRecord {
   try {
-    const last = log.read(camp).at(-1)?.record;
-    return last?.decider === "model" && last.action === "wait";
+    const records = log.read(camp);
+    const last = records.at(-1)?.record;
+    return {
+      count: records.length,
+      modelWait: last?.decider === "model" && last.action === "wait",
+    };
   } catch {
-    return false;
+    return { count: 0, modelWait: false };
   }
 }
+const modelWaits = new ModelWaits(latestRecord);
 
 const runForRoute = keeperRun({
   rebalance: rebalanceNow,
   runKeeper,
-  options: (camp, mode) => keeperOptions([camp], undefined, mode),
-  modelAvailable: () => anthropic !== null && modelCallsLeft() > 0,
+  options: (camp, mode, ip) => keeperOptions([camp], undefined, mode, ip),
+  modelAvailable: (ip) => anthropic !== null && budget.mayAsk(ip),
+  onRebalanceError: (error) => {
+    alert("route_rebalance_failed", {
+      error: error instanceof Error ? error.message.slice(0, 120) : "unknown",
+    });
+  },
 });
 
 keeperRoutes(app, {
   knownCamp,
-  modelWaited,
+  modelWaited: (camp, ip) => modelWaits.allows(camp, ip),
   serial,
-  run: async (camp: string, mode: KeeperMode) => json(await runForRoute(camp, mode)),
+  run: async (camp: string, mode: KeeperMode, ip: string) =>
+    json(await modelWaits.track(camp, mode, ip, () => runForRoute(camp, mode, ip))),
   health: () => ({
     ok: true,
     network: "testnet",
@@ -244,7 +260,8 @@ app.get("/api/practice/decision", async (req, reply) => {
   if (!isCamp(camp)) return reply.code(400).send({ error: "vault" });
   if (!(await knownCamp(camp))) return reply.code(404).send({ error: "not_a_camp" });
   const before = modelCallsLeft();
-  const preview = await previewDecision(keeperOptions(), camp);
+  // A preview never asks the model: a plain GET must not spend the day's model calls.
+  const preview = await previewDecision({ ...keeperOptions(), anthropic: null }, camp);
   return json({ ...preview, model: anthropic !== null && before > 0 ? "available" : "fixed rule" });
 });
 
@@ -252,9 +269,19 @@ app.post("/api/practice/rogue", async (req, reply) => {
   const camp = (req.body as { camp?: unknown } | null)?.camp;
   if (!isCamp(camp)) return reply.code(400).send({ error: "camp" });
   if (!(await knownCamp(camp))) return reply.code(404).send({ error: "not_a_camp" });
-  const state = await readCamp(chain, cfg, camp, await latestLedger(chain));
+  const ledger = await latestLedger(chain);
+  const state = await readCamp(chain, cfg, camp, ledger);
   if ("skip" in state && state.skip !== "below_min_buy") {
-    return reply.code(409).send({ error: "camp_has_no_published_keeper", reason: state.skip });
+    // A pass that has not started names its first ledger, so the app can say when it starts.
+    const notBefore =
+      state.skip === "not_yet_valid"
+        ? ((await readPass(chain, camp, cfg.swapGuard, ledger))?.notBefore ?? null)
+        : null;
+    return reply.code(409).send({
+      error: "camp_has_no_published_keeper",
+      reason: state.skip,
+      ...(notBefore === null ? {} : { notBefore, ledger }),
+    });
   }
   const keeper = "skip" in state ? null : state.keeper;
   const info =
@@ -294,8 +321,16 @@ if (existsSync(staticDir)) {
   const { default: fastifyStatic } = await import("@fastify/static");
   await app.register(fastifyStatic, { root: staticDir });
   // The gift page; in production it is its own origin (gift.<domain>/c/<camp>).
+  // A link copied with a trailing slash opens it too.
   app.get("/c/:camp", (_req, reply) => reply.sendFile("gift.html"));
+  app.get("/c/:camp/", (_req, reply) => reply.sendFile("gift.html"));
 }
+
+// A page in words for a person, JSON for the API.
+app.setNotFoundHandler((req, reply) => {
+  const page = notFoundPage(req.method, req.url, req.headers.accept);
+  void reply.code(404).type(page.type).send(page.body);
+});
 
 // The keeper loop, in process: once a minute after start, then every 15 minutes.
 const tick = () => {

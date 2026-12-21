@@ -30,7 +30,12 @@ import { toDecimal, toUnits } from "../packages/core/src/entry/units.ts";
 import { fromHex, toHex } from "../packages/core/src/hex.ts";
 import { addr, bytes, i128, struct, u32 } from "../packages/core/src/scval.ts";
 import { checkMainnet, contractWasmHash, instanceKey } from "./mainnet-check.ts";
-import { MAINNET_WASM, estimateMainnetCost, printEstimate } from "./mainnet-estimate.ts";
+import {
+  FALLBACK_INSTANTIATION,
+  MAINNET_WASM,
+  estimateMainnetCost,
+  printEstimate,
+} from "./mainnet-estimate.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = realpathSync(new URL("..", import.meta.url).pathname);
@@ -85,7 +90,7 @@ const xlm = (stroops: bigint) =>
  * The mainnet deployer's key, from the environment or from the secret file
  * in the user's home. Never from the repository, never created here.
  */
-function mainnetDeployerKey(): Keypair {
+export function mainnetDeployerKey(): Keypair {
   const fromEnv = process.env[SECRET_ENV];
   if (fromEnv) return Keypair.fromSecret(fromEnv.trim());
   if (!existsSync(SECRET_FILE)) {
@@ -137,16 +142,41 @@ function writeRecord(record: MainnetRecord): void {
   writeFileSync(RECORD, JSON.stringify(record, null, 2) + "\n");
 }
 
+/** A transaction may cost at most this much more than its estimate line, in percent. */
+export const FEE_HEADROOM_PERCENT = 25n;
+
+/**
+ * Null when `fee` (stroops, from the fresh simulation) is within
+ * {@link FEE_HEADROOM_PERCENT} of `estimate` (the step's line of the printed
+ * estimate, plus the inclusion fee above the 100 stroops it counts), or at
+ * most `floor`; otherwise why the step is refused.
+ *
+ * Uploads have no floor: their lines are mainnet simulations. An
+ * instantiation's line is a testnet simulation scaled to mainnet, so a real
+ * mainnet fee may differ more; its floor is {@link FALLBACK_INSTANTIATION}
+ * (0.5 XLM), the bound the estimate uses when testnet cannot be read. A
+ * refused instantiation would stop the deploy after the uploads are paid,
+ * and a rerun at the same step, so only a fee above both is refused.
+ */
+export function feeRefusal(step: string, fee: bigint, estimate: bigint, floor = 0n): string | null {
+  if (fee * 100n <= estimate * (100n + FEE_HEADROOM_PERCENT) || fee <= floor) return null;
+  const limit = floor > 0n ? ` and above ${xlm(floor)}` : "";
+  return `${step}: the fee is ${xlm(fee)}, more than ${FEE_HEADROOM_PERCENT}% above its estimate of ${xlm(estimate)}${limit}; nothing was signed. Run the dry run again and compare.`;
+}
+
 /**
  * One Soroban operation as the core pipeline sends it (simulate, add the
  * instruction margin, sign, send, wait), but with an inclusion fee that
  * follows the network's recent fees instead of the 100-stroop base fee.
+ * Refused before signing when the fee is far above the step's estimate
+ * ({@link feeRefusal}).
  */
 async function submit(
   chain: Chain,
   key: Keypair,
   op: xdr.Operation,
   inclusionFee: number,
+  bound: { step: string; stroops: bigint; floor: bigint } | null,
 ): Promise<SorobanResult> {
   const account = await chain.rpc.getAccount(key.publicKey());
   const tx = new TransactionBuilder(account, {
@@ -157,6 +187,10 @@ async function submit(
     .setTimeout(120)
     .build();
   const prepared = await chain.prepare(tx);
+  if (bound !== null) {
+    const refusal = feeRefusal(bound.step, BigInt(prepared.fee), bound.stroops, bound.floor);
+    if (refusal !== null) throw new Error(refusal);
+  }
   prepared.sign(key);
   return chain.send(prepared);
 }
@@ -319,6 +353,19 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
       `the deployer has ${balance === null ? "no account" : xlm(balance)}; needs at least ${xlm(needed)}`,
     );
   }
+  // Each step's estimate line, with the inclusion fee the script offers (the lines count 100).
+  const boundOf = (step: string) => {
+    const line = estimate.lines.find((l) => l.step === step && l.payer === "deployer");
+    const extra = BigInt(inclusionFee - Number(BASE_FEE));
+    return line === undefined
+      ? null
+      : {
+          step,
+          stroops: BigInt(line.stroops) + extra,
+          // Only instantiations get the fallback bound as a floor (feeRefusal).
+          floor: step.startsWith("instantiate ") ? BigInt(FALLBACK_INSTANTIATION) + extra : 0n,
+        };
+  };
   out(`\nsending real mainnet transactions in ${PAUSE_SECONDS} s; press Ctrl-C to stop`);
   await new Promise((r) => setTimeout(r, PAUSE_SECONDS * 1000));
 
@@ -346,6 +393,7 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
       key,
       Operation.uploadContractWasm({ wasm: wasm.get(name) ?? new Uint8Array() }),
       inclusionFee,
+      boundOf(`upload ${name}`),
     );
     const hash = res.returnValue ? toHex(scValToNative(res.returnValue) as Uint8Array) : "";
     if (hash !== expected)
@@ -389,6 +437,7 @@ export async function deployMainnet(opts: MainnetOptions): Promise<void> {
         salt,
       }),
       inclusionFee,
+      boundOf(`instantiate ${wasmName}`),
     );
     if (res.returnValue === null) throw new Error(`deploy of ${label} returned no address`);
     const id = scValToNative(res.returnValue) as string;

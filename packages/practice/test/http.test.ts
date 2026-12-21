@@ -40,6 +40,8 @@ describe("http shell", () => {
     expect(res.headers["content-security-policy"]).toBe(CSP);
     expect(CSP).toContain("script-src 'self' 'wasm-unsafe-eval'");
     expect(CSP).toContain("frame-ancestors 'none'");
+    // The gift page's wallet list loads each wallet's icon from the kit's host, and only there.
+    expect(CSP).toContain("img-src 'self' data: blob: https://stellar.creit.tech;");
     expect(CSP).not.toMatch(/script-src[^;]*'unsafe-inline'/);
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
   });

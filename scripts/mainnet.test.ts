@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { Networks } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { contractAddress } from "./deploy-mainnet.ts";
+import { contractAddress, feeRefusal } from "./deploy-mainnet.ts";
 import { USAGE, parseDeployArgs } from "./deploy.ts";
 import { tomlCurrencies } from "./mainnet-check.ts";
 import { MAINNET_WASM } from "./mainnet-estimate.ts";
@@ -160,5 +160,22 @@ describe("tomlCurrencies", () => {
 
   it("returns nothing for a toml without currencies", () => {
     expect(tomlCurrencies('VERSION = "2.0.0"\n[DOCUMENTATION]\nORG_NAME = "x"\n')).toEqual([]);
+  });
+});
+
+describe("feeRefusal", () => {
+  it("lets a fee up to 25% over its estimate line through and refuses more", () => {
+    expect(feeRefusal("upload x", 125n, 100n)).toBeNull();
+    expect(feeRefusal("upload x", 90n, 100n)).toBeNull();
+    expect(feeRefusal("upload x", 126n, 100n)).toMatch(/^upload x: .*nothing was signed/);
+  });
+
+  it("lets an instantiation through up to its floor, and refuses only above both", () => {
+    // A line of 0.0319 XLM (a scaled testnet simulation) and the 0.5 XLM floor.
+    expect(feeRefusal("instantiate f", 2_000_000n, 319_000n, 5_000_000n)).toBeNull();
+    expect(feeRefusal("instantiate f", 5_000_000n, 319_000n, 5_000_000n)).toBeNull();
+    expect(feeRefusal("instantiate f", 5_000_001n, 319_000n, 5_000_000n)).toMatch(
+      /^instantiate f: .*and above 0\.5.*nothing was signed/,
+    );
   });
 });

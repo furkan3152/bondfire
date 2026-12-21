@@ -120,7 +120,7 @@ export async function rogueKeeper(
       hasFuel(over),
     ],
     [
-      "buy below the price floor",
+      "buy that accepts too few bonds for the price ceiling",
       [5205],
       () =>
         prepareCampCall(

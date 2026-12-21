@@ -2,6 +2,11 @@
  * The whole Bondfire flow on testnet, with throwaway keys and no secret:
  *
  *   npx tsx scripts/demo.ts
+ *   npx tsx scripts/demo.ts --words-file <new file>
+ *
+ * With `--words-file` the throwaway camp words are written to a new file
+ * (mode 0600), so `npm run exit -- --words-file <file>` can take out what
+ * the run leaves in the camp.
  *
  * 1. A new camp seed (24 words) and its keys: ML-DSA-65, LMS, entry wallet.
  * 2. Friendbot plays the exchange: it funds the entry wallet with XLM.
@@ -21,15 +26,9 @@
  * shared: when another transaction changes the state a transaction was
  * simulated against, the step is tried again and the output says so.
  */
-import { readFileSync } from "node:fs";
-import {
-  Asset,
-  BASE_FEE,
-  Keypair,
-  Memo,
-  Operation,
-  TransactionBuilder,
-} from "@stellar/stellar-sdk";
+import { readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { Account, Asset, Keypair, Memo, Operation } from "@stellar/stellar-sdk";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import {
@@ -64,6 +63,7 @@ import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts"
 import { PERIOD } from "../packages/keeper/src/constants.ts";
 import { submitBuy } from "../packages/keeper/src/keeper.ts";
 import { rogueKeeper } from "../packages/practice/src/rogue.ts";
+import { isTransportError, unreachable } from "./cli.ts";
 
 const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
@@ -125,11 +125,10 @@ function triedAgain(hash: string, why: string): void {
 }
 
 async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment>[], memo?: Memo) {
-  const account = await chain.horizon.loadAccount(source.publicKey());
-  const builder = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: chain.network.passphrase,
-  }).setTimeout(120);
+  const loaded = await chain.horizon.loadAccount(source.publicKey());
+  const account = new Account(loaded.accountId(), loaded.sequenceNumber());
+  // The classic fee and time bounds from the network's clock, as the app uses.
+  const builder = await chain.builder(account, "classic");
   for (const op of ops) builder.addOperation(op);
   if (memo) builder.addMemo(memo);
   const tx = builder.build();
@@ -142,11 +141,31 @@ async function balance(token: string, holder: string): Promise<bigint> {
   return (await chain.read(token, "balance", [addr(holder)])) as bigint;
 }
 
+const DEMO_USAGE = "usage: npm run demo [-- --words-file <new file>]";
+
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(`${DEMO_USAGE}\n`);
+    return;
+  }
+  let wordsFile: string | undefined;
+  try {
+    wordsFile = parseArgs({
+      args: argv,
+      options: { "words-file": { type: "string" } },
+    }).values["words-file"];
+  } catch {
+    process.stderr.write(`${DEMO_USAGE}\n`);
+    process.exit(2);
+  }
   // The testnet is reset from time to time; the deployment must exist.
   try {
     await chain.rpc.getContractWasmByContractId(camp.factory);
   } catch (err) {
+    if (isTransportError(err)) {
+      throw new Error(unreachable(chain.network.rpcUrl, "nothing was sent"), { cause: err });
+    }
     throw new Error(
       `the factory in config/testnet.json could not be read (${causeOf(err)}); if the testnet was reset, run npm run deploy:testnet`,
       { cause: err },
@@ -156,7 +175,15 @@ async function main(): Promise<void> {
   run.step = 1;
   const seed = newSeed();
   const words = seedToWords(seed);
-  say("camp words", `${words.slice(0, 3).join(" ")} … (24 words, shown once)`);
+  if (wordsFile === undefined) {
+    say(
+      "camp words",
+      `24 made for this run, first three: ${words.slice(0, 3).join(" ")} … (throwaway, not saved)`,
+    );
+  } else {
+    writeFileSync(wordsFile, `${words.join(" ")}\n`, { mode: 0o600, flag: "wx" });
+    say("camp words", `24 made for this run, written to ${wordsFile} (throwaway)`);
+  }
   const keys = { mldsa: ownerMlDsa(seed, "testnet"), lms: ownerLms(seed, "testnet") };
   const entry = entryKeypair(seed, "testnet");
   say("entry wallet", entry.publicKey());
@@ -182,7 +209,11 @@ async function main(): Promise<void> {
       path: [],
     }),
   ]);
-  landed("converted XLM to USDC", convertHash);
+  landed(
+    "converted XLM to USDC",
+    convertHash,
+    `30 XLM -> at least ${usd(destMinFromQuote(toUnits(quote.destination_amount)))} USDC`,
+  );
 
   run.step = 4;
   const salt = campSalt(seed, "testnet");
@@ -248,7 +279,7 @@ async function main(): Promise<void> {
   landed(
     "keeper buy",
     buy.hash,
-    `${usd(amount)} USDC -> ${usd(ustryBought)} pUSTRY (ML-DSA agent key)`,
+    `${usd(amount)} USDC -> ${usd(ustryBought)} pUSTRY (signed by the keeper's ML-DSA-65 key alone)`,
   );
 
   // Each request is outside the pass and must be refused by the contracts,
@@ -266,7 +297,7 @@ async function main(): Promise<void> {
   for (const r of rogue) {
     if (r.outcome !== "refused") {
       throw new Error(
-        `rogue keeper: "${r.name}" ${r.outcome} (code ${String(r.code)}, expected ${r.expected.join(" or ")})`,
+        `rogue keeper: "${r.name}" was ${r.outcome === "refused_other" ? `refused by another check (${codeName(r.code)})` : r.outcome.replace("_", " ")}, not by the pass (expected code ${r.expected.join(" or ")})`,
       );
     }
     run.refused++;
@@ -360,6 +391,13 @@ async function sell(entry: Keypair, bonds: bigint): Promise<{ hash: string; quot
   }
 }
 
+/** A contract error code with what it means, where a reader may not know it. */
+function codeName(code: number | null): string {
+  if (code === null) return "no code";
+  if (code === 2006) return "code 2006: the pool's price moved since the quote";
+  return `code ${String(code)}`;
+}
+
 /** The reason a step stopped, in words. */
 function causeOf(err: unknown): string {
   if (err instanceof TransactionFailedError) {
@@ -370,6 +408,7 @@ function causeOf(err: unknown): string {
   const codes = (err as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response
     ?.data?.extras?.result_codes;
   if (codes !== undefined) return `Horizon refused the transaction: ${JSON.stringify(codes)}`;
+  if (isTransportError(err)) return unreachable(chain.network.rpcUrl, "the step was not sent");
   if (err instanceof Error) return err.message;
   return JSON.stringify(err);
 }
@@ -384,11 +423,16 @@ main().catch((err: unknown) => {
     run.landed.length === 0
       ? "nothing of this run is on testnet yet"
       : `the ${run.landed.length} transaction(s) above are on testnet and their links work${run.camp ? `; camp ${run.camp}` : ""}`;
+  const failed =
+    run.failed.length === 0
+      ? []
+      : [`failed and tried again: ${run.failed.map((h) => link(h)).join(", ")}`];
   process.stderr.write(
     [
       "",
       `${where}: ${causeOf(err)}`,
       onChain,
+      ...failed,
       "the testnet is shared and its public servers are busy at times: run npm run demo again (new keys each run)",
       ...(process.env["DEBUG"] && err instanceof Error && err.stack ? [err.stack] : []),
       "",

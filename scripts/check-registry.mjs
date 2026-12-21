@@ -50,6 +50,20 @@ if (!reg) {
 
 const server = new rpc.Server(RPC_URL);
 
+// One read first, without retries: a network that cannot be reached prints
+// one line instead of a failure per check after every retry.
+try {
+  await server.getLatestLedger();
+} catch {
+  console.error(
+    `could not reach ${new URL(RPC_URL).host}: nothing was checked. Check your network or proxy and run it again.`,
+  );
+  process.exit(1);
+}
+console.log(
+  `note: "${reg.channel}/" is the Stellar Registry's prefix for names from publishers it has not reviewed; it is not a failed check.`,
+);
+
 async function simulate(contractId, method, args) {
   const tx = new TransactionBuilder(SIM_SOURCE, { fee: "100", networkPassphrase: Networks.TESTNET })
     .addOperation(new Contract(contractId).call(method, ...args))

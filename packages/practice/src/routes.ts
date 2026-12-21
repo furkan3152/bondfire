@@ -10,11 +10,17 @@
  *   POST /api/practice/buy-by-rule  { camp }  the fixed rule now (`practice_request`), never the model
  *
  * `buy-by-rule` is accepted only when the camp's latest decision record is
- * the model choosing to wait (409 `no_model_wait` otherwise): it is the
- * judge path's answer to that wait (SPEC 5.4 step 4), not a way to make the
- * whole cap be bought before the model has decided. Records live on the
- * instance's disk, so after a restart the route refuses until the keeper
- * has asked the model again.
+ * a model `wait` that a `run-keeper` request from the same client address
+ * wrote ({@link ModelWaits}; 409 `no_model_wait` otherwise): it is the judge
+ * path's answer to that wait (SPEC 5.4 step 4), not a way for a stranger to
+ * make the whole cap be bought after the model chose to hold back. A wait
+ * written by the loop or by another address's request is never handed over.
+ * Records live on the instance's disk, so after a restart the route refuses
+ * until the keeper has asked the model again.
+ *
+ * Model calls: each client address may spend at most a share of the day's
+ * model budget ({@link ModelBudget}); past it, its runs are decided by the
+ * fixed rule. Today no model key is set and every run is the fixed rule.
  *
  * Both reply `{ rebalanced, outcomes, model }`; the web app reads `outcomes`.
  * Refusals: 400 `camp`, 404 `not_a_camp`, 409 `no_model_wait`, 429
@@ -22,6 +28,7 @@
  * are already waiting.
  */
 import { StrKey } from "@stellar/stellar-sdk";
+import { TransactionFailedError } from "@bondfire/core/entry";
 import type { FastifyInstance, FastifyReply } from "fastify";
 
 export type KeeperMode = "keeper" | "rule";
@@ -32,12 +39,12 @@ export const MAX_WAITING_JOBS = 4;
 export interface KeeperRouteDeps {
   /** Whether `camp` was made by this network's factory (`is_vault`). */
   knownCamp: (camp: string) => Promise<boolean>;
-  /** Whether the camp's latest decision record is a model `wait`. */
-  modelWaited: (camp: string) => boolean;
+  /** Whether the camp's latest decision record is a model `wait` that `ip`'s run-keeper request wrote. */
+  modelWaited: (camp: string, ip: string) => boolean;
   /** The service's one queue for work that signs with the shared fee account. */
   serial: <T>(task: () => Promise<T>) => Promise<T>;
-  /** Rebalance, then one keeper run for `camp`; resolves to the route's reply. */
-  run: (camp: string, mode: KeeperMode) => Promise<unknown>;
+  /** Rebalance, then one keeper run for `camp` asked by `ip`; resolves to the route's reply. */
+  run: (camp: string, mode: KeeperMode, ip: string) => Promise<unknown>;
   /** The `/healthz` fields that are not about the keeper routes. */
   health: () => Record<string, unknown>;
   /** Unix ms of the next in-process keeper loop run. */
@@ -61,12 +68,12 @@ export const isCamp = (v: unknown): v is string =>
 export function keeperRoutes(app: FastifyInstance, deps: KeeperRouteDeps): void {
   app.get("/healthz", () => ({ ...deps.health(), nextRunAt: deps.nextRunAt(), buyByRule: true }));
 
-  const job = async (camp: string, mode: KeeperMode, reply: FastifyReply) => {
+  const job = async (camp: string, mode: KeeperMode, ip: string, reply: FastifyReply) => {
     if (!(await deps.knownCamp(camp))) return reply.code(404).send({ error: "not_a_camp" });
-    if (mode === "rule" && !deps.modelWaited(camp)) {
+    if (mode === "rule" && !deps.modelWaited(camp, ip)) {
       return reply.code(409).send({ error: "no_model_wait" });
     }
-    return deps.serial(() => deps.run(camp, mode));
+    return deps.serial(() => deps.run(camp, mode, ip));
   };
   let waiting = 0;
   const route = (path: string, mode: KeeperMode) =>
@@ -76,7 +83,7 @@ export function keeperRoutes(app: FastifyInstance, deps: KeeperRouteDeps): void 
       if (waiting >= MAX_WAITING_JOBS) return reply.code(503).send({ error: "busy" });
       waiting++;
       try {
-        return await job(camp, mode, reply);
+        return await job(camp, mode, req.ip, reply);
       } finally {
         waiting--;
       }
@@ -96,21 +103,125 @@ export function modeOptions<A>(
   return mode === "rule" ? { anthropic: null, ruleNow: true } : { anthropic };
 }
 
+/**
+ * The day's model calls (UTC day) and each client address's share of them,
+ * so one visitor cannot spend the whole budget for everyone. A run that
+ * may not ask the model is decided by the fixed rule.
+ */
+export class ModelBudget {
+  private day = "";
+  private used = 0;
+  private byIp = new Map<string, number>();
+
+  constructor(
+    readonly daily: number,
+    readonly perIp: number = Math.max(1, Math.floor(daily / 10)),
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private roll(): void {
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    if (day !== this.day) {
+      this.day = day;
+      this.used = 0;
+      this.byIp.clear();
+    }
+  }
+
+  /** Calls left today for everyone. */
+  left(): number {
+    this.roll();
+    return Math.max(0, this.daily - this.used);
+  }
+
+  /** Whether a run asked by `ip` (null: the service's own loop) may ask the model. */
+  mayAsk(ip: string | null): boolean {
+    if (this.left() === 0) return false;
+    return ip === null || (this.byIp.get(ip) ?? 0) < this.perIp;
+  }
+
+  /** Counts one model request, against `ip`'s share too when a client asked for the run. */
+  record(ip: string | null): void {
+    this.roll();
+    this.used++;
+    if (ip !== null) this.byIp.set(ip, (this.byIp.get(ip) ?? 0) + 1);
+  }
+}
+
+/** A camp's decision records as {@link ModelWaits} sees them. */
+export interface LatestRecord {
+  /** How many records the camp has (records are only ever appended). */
+  count: number;
+  /** Whether the latest one is the model choosing to wait. */
+  modelWait: boolean;
+}
+
+/**
+ * Which client address owns each camp's latest model `wait`: only the
+ * address whose own `run-keeper` request wrote that record. A request that
+ * writes no record leaves the owner as it was; any later record (a buy, the
+ * loop's own decision, a rule run) ends it, since it is no longer the latest.
+ */
+export class ModelWaits {
+  private owners = new Map<string, { ip: string; count: number }>();
+
+  constructor(private readonly latest: (camp: string) => LatestRecord) {}
+
+  /** Runs one keeper request for `camp` and records who asked when it wrote a model wait. */
+  async track<T>(camp: string, mode: KeeperMode, ip: string, run: () => Promise<T>): Promise<T> {
+    const before = this.latest(camp).count;
+    try {
+      return await run();
+    } finally {
+      const after = this.latest(camp);
+      if (mode === "keeper" && after.modelWait && after.count > before) {
+        this.owners.set(camp, { ip, count: after.count });
+      }
+    }
+  }
+
+  /** Whether the camp's latest record is a model wait written by `ip`'s own request. */
+  allows(camp: string, ip: string): boolean {
+    const owner = this.owners.get(camp);
+    if (owner?.ip !== ip) return false;
+    const now = this.latest(camp);
+    return now.modelWait && now.count === owner.count;
+  }
+}
+
 export interface KeeperRunDeps<O> {
   rebalance: () => Promise<unknown>;
   runKeeper: (options: O) => Promise<unknown[]>;
-  /** The keeper options for one camp in `mode` (built with {@link modeOptions}). */
-  options: (camp: string, mode: KeeperMode) => O;
-  /** A model is configured and today's budget is not spent. */
-  modelAvailable: () => boolean;
+  /** The keeper options for one camp in `mode`, asked by `ip` (built with {@link modeOptions}). */
+  options: (camp: string, mode: KeeperMode, ip: string) => O;
+  /** A model is configured and `ip` may still ask it today. */
+  modelAvailable: (ip: string) => boolean;
+  /** A rebalance that failed for good (the run goes on without it). */
+  onRebalanceError?: (error: unknown) => void;
 }
 
-/** The routes' `run`: rebalance, one keeper run for the camp, and the reply. */
+/**
+ * The routes' `run`: rebalance, one keeper run for the camp, and the reply.
+ * As in the loop, a rebalance that ended FAILED on chain changed nothing but
+ * its fee and is tried once more; one that still fails leaves `rebalanced`
+ * null and the keeper runs anyway, since the pass's price ceiling still
+ * bounds the buy.
+ */
 export function keeperRun<O>(deps: KeeperRunDeps<O>) {
-  return async (camp: string, mode: KeeperMode) => {
-    const rebalanced = await deps.rebalance();
-    const model = mode === "keeper" && deps.modelAvailable() ? "available" : "fixed rule";
-    const outcomes = await deps.runKeeper(deps.options(camp, mode));
+  return async (camp: string, mode: KeeperMode, ip: string) => {
+    let rebalanced: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        rebalanced = await deps.rebalance();
+        break;
+      } catch (error) {
+        if (attempt === 0 && error instanceof TransactionFailedError) continue;
+        deps.onRebalanceError?.(error);
+        break;
+      }
+    }
+    const model = mode === "keeper" && deps.modelAvailable(ip) ? "available" : "fixed rule";
+    const outcomes = await deps.runKeeper(deps.options(camp, mode, ip));
     return { rebalanced, outcomes, model };
   };
 }

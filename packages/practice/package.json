@@ -1,5 +1,6 @@
 {
   "name": "@bondfire/practice",
+  "description": "Testnet practice service for Bondfire: keeper routes, keeper loop, pool rebalancer, rogue keeper",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
