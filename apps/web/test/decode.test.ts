@@ -23,6 +23,7 @@ const plan = (p: Partial<TakeOutPlan>): TakeOutPlan => ({
   atLeast: null,
   noMinimum: null,
   signatures: 1,
+  frozen: { bonds: 0n, fuel: 0n },
   ...p,
 });
 const takeout = (p: Partial<TakeOutPlan>) =>

@@ -190,3 +190,19 @@ function plain(e: unknown): string | null {
   if (STOPPED_BEFORE.test(line) || OWNER_SENTENCES.some((r) => r.test(line))) return line;
   return null;
 }
+
+/** Why the `Take out` sheet has no plan; `final` when asking again now would not help. */
+export interface QuoteFailure {
+  text: string;
+  final: boolean;
+}
+
+/**
+ * A refusal (the issuer froze the money, or there is none) is told as such;
+ * anything else means the camp could not be read, and the sheet offers Retry.
+ */
+export function quoteFailure(e: unknown, w: ErrorWords): QuoteFailure {
+  return e instanceof TakeOutError
+    ? { text: errorText(e, w), final: true }
+    : { text: w.cantReach, final: false };
+}

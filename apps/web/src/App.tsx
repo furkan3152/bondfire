@@ -19,7 +19,7 @@ import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/
 
 import type { CampChain } from "./chain/camp.ts";
 import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT, type CampView } from "./chain/constants.ts";
-import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "./env.ts";
+import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, NETWORK, PRACTICE, REPOSITORY } from "./env.ts";
 import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
 import {
@@ -59,8 +59,15 @@ import {
   receiptsForCamp,
   saveReceipts,
 } from "./ui/receipts.ts";
+import { RealMoneySheet } from "./ui/realmoney.tsx";
 import { Stage } from "./ui/Stage.tsx";
-import { fetchHealth, readKeeperMode, readLastLoop, type KeeperMode } from "./ui/practice.ts";
+import {
+  fetchHealth,
+  readKeeperMode,
+  readLastLoop,
+  readPaused,
+  type KeeperMode,
+} from "./ui/practice.ts";
 import { STRINGS, type T } from "./ui/strings.ts";
 import { KeyWorker } from "./worker/client.ts";
 import type { OwnerPublicInfo } from "./worker/protocol.ts";
@@ -83,7 +90,6 @@ const lazySheets = () => ({
   TakeOutSheet: lazy(() => sheets().then((m) => ({ default: m.TakeOutSheet }))),
   MenuSheet: lazy(() => sheets().then((m) => ({ default: m.MenuSheet }))),
 });
-const RiskList = lazy(() => sheets().then((m) => ({ default: m.RiskList })));
 
 /** A sheet whose code could not load: the scene stays, and the app says so (`onFail`). */
 class LoadBoundary extends Component<
@@ -163,10 +169,12 @@ export function App() {
   const lastOwnMove = useRef(0);
   /** The key came from a recovery file on this device: the first leaf uses the restore gap. */
   const restored = useRef(false);
-  /** Testnet: when the practice service's keeper loop runs next (Unix ms), if it says. */
+  /** When the service's keeper loop runs next (Unix ms), if it says. */
   const [nextRun, setNextRun] = useState<number | null>(null);
-  /** Testnet: the service's keeper loop is going through the camps now (`lastLoop.running`). */
+  /** The service's keeper loop is going through the camps now (`lastLoop.running`). */
   const [loopRunning, setLoopRunning] = useState(false);
+  /** The service says its keeper buys nothing now. */
+  const [paused, setPaused] = useState(false);
   /** A take-out or exchange send ran in this session: nothing is swept back. */
   const tookOut = useRef(false);
   /** The camp whose sweep attempt has ended in this session, however it ended. */
@@ -274,6 +282,7 @@ export function App() {
       .then(async (r) => {
         const h = (await r.json()) as unknown;
         setLoopRunning(readLastLoop(h)?.running === true);
+        setPaused(readPaused(h));
         const at =
           typeof h === "object" && h !== null && "nextRunAt" in h ? h.nextRunAt : undefined;
         if (typeof at !== "number") return null;
@@ -288,7 +297,7 @@ export function App() {
       });
   }, []);
   useEffect(() => {
-    if (phase !== "home" || !IS_TESTNET) return;
+    if (phase !== "home") return;
     readNextRun();
     // While a run is going, read again sooner: its end is when the countdown means something.
     const id = setInterval(readNextRun, loopRunning ? 20_000 : 60_000);
@@ -297,7 +306,7 @@ export function App() {
     };
   }, [phase, readNextRun, loopRunning]);
   useEffect(() => {
-    if (phase !== "home" || !IS_TESTNET || nextRun === null || nextRun <= Date.now()) return;
+    if (phase !== "home" || nextRun === null || nextRun <= Date.now()) return;
     // Read again just after the announced run starts, so the minutes never sit at zero.
     const soon = setTimeout(readNextRun, nextRun - Date.now() + 2_000);
     return () => {
@@ -411,10 +420,7 @@ export function App() {
       // Testnet converts once per friendbot funding (SPEC 5.4 step 3: at most 25 USDC; the
       // rest of friendbot's XLM stays in the entry wallet): never once the camp holds anything
       // or has been swept on this device.
-      !(
-        IS_TESTNET &&
-        (view.bonds > 0n || view.fuel > 0n || stored(`bondfire:swept:${camp}`) > 0)
-      ) &&
+      !(PRACTICE && (view.bonds > 0n || view.fuel > 0n || stored(`bondfire:swept:${camp}`) > 0)) &&
       sweepWorthTrying(
         {
           campExists: view.campExists,
@@ -711,7 +717,7 @@ export function App() {
   // pass sheet says so instead of offering a run that can only answer "no buy". A held
   // take-out stops the sweep, so it cannot be on its way then.
   const woodComing =
-    IS_TESTNET &&
+    PRACTICE &&
     view !== null &&
     camp !== null &&
     view.campExists &&
@@ -771,7 +777,7 @@ export function App() {
               busy={busy !== null}
               error={error}
               onStart={() => {
-                if (IS_TESTNET) void create();
+                if (PRACTICE) void create();
                 else setPhase("risk");
               }}
               onOpen={(f) => void openFile(f, true)}
@@ -785,6 +791,7 @@ export function App() {
                 stale={stale}
                 nextRun={nextRun}
                 loopRunning={loopRunning}
+                paused={paused}
                 onRetry={() => {
                   setChainTry((n) => n + 1);
                   void refresh();
@@ -929,15 +936,17 @@ export function App() {
           )}
         </Stage>
         {phase === "welcome" && <Steps t={t} />}
-        {phase === "risk" && (
-          <Sheet title={t.realMoney}>
-            <Suspense fallback={<span className="bar" role="img" aria-label={t.loading} />}>
-              <RiskList t={t} />
-            </Suspense>
-            <button type="button" className="wb primary" onClick={() => void create()}>
-              {t.understand}
-            </button>
-          </Sheet>
+        {!PRACTICE && phase === "risk" && (
+          <RealMoneySheet
+            t={t}
+            busy={busy !== null}
+            error={error}
+            onConfirm={() => void create()}
+            onClose={() => {
+              setError(null);
+              setPhase("welcome");
+            }}
+          />
         )}
         {phase === "save" && (
           <Sheet title={t.saveKey}>
@@ -1030,6 +1039,7 @@ function Numbers(props: {
   stale: number | null;
   nextRun: number | null;
   loopRunning: boolean;
+  paused: boolean;
   onRetry: () => void;
 }) {
   const { view, t } = props;
@@ -1074,7 +1084,9 @@ function Numbers(props: {
       <span className="mid">
         {usd(view.bonds)} {t.bonds}
       </span>
-      <span className="small">{nextBuy(view, t, props.nextRun, props.loopRunning)}</span>
+      <span className="small">
+        {nextBuy(view, t, props.nextRun, props.loopRunning, props.paused)}
+      </span>
       {props.stale !== null && (
         <button type="button" className="link small" onClick={props.onRetry}>
           {t.updated(Math.floor((Date.now() - props.stale) / 60_000))}
@@ -1094,7 +1106,7 @@ function Landing(props: {
   const { t } = props;
   return (
     <>
-      {IS_TESTNET && <NetworkBadge className="top" />}
+      <NetworkBadge className="top" />
       <div className="hero">
         <h1>Bondfire</h1>
         <p>{t.tagline}</p>
@@ -1106,13 +1118,16 @@ function Landing(props: {
       </a>
       <nav className="plank" aria-label="Bondfire">
         <button type="button" className="primary" disabled={props.busy} onClick={props.onStart}>
-          {IS_TESTNET ? (
+          {PRACTICE ? (
             <span>
               {t.practice}
               <small>{t.practiceHint}</small>
             </span>
           ) : (
-            t.light
+            <span>
+              {t.light}
+              <small>{t.realMoney}</small>
+            </span>
           )}
         </button>
         <label className="file">
@@ -1158,15 +1173,14 @@ function Steps(props: { t: T }) {
   const { t } = props;
   const [mode, setMode] = useState<KeeperMode | null>(null);
   useEffect(() => {
-    if (IS_TESTNET)
-      void fetchHealth().then((h) => {
-        setMode(readKeeperMode(h));
-      });
+    void fetchHealth().then((h) => {
+      setMode(readKeeperMode(h));
+    });
   }, []);
   const steps: [string, string, { rows: readonly string[]; map: Record<string, string> }][] = [
     [
       t.step1Title,
-      IS_TESTNET ? t.step1Test(String(CARRY_MAX / UNIT)) : t.step1(String(CARRY_MAX / UNIT)),
+      PRACTICE ? t.step1Test(String(CARRY_MAX / UNIT)) : t.step1(String(CARRY_MAX / UNIT)),
       { rows: SACK, map: SACK_MAP },
     ],
     [t.step2Title, t.step2(BOND_NAME), { rows: LANTERNS, map: LANTERN_MAP }],
@@ -1191,7 +1205,7 @@ function Steps(props: { t: T }) {
       </ol>
       <p className="fine">
         {t.fine} {t.earns}
-        {IS_TESTNET && ` ${t.fineTestnet}`}
+        {PRACTICE && ` ${t.fineTestnet}`}
         {mode !== null && ` ${t.keeperHere(mode)}`} {t.source}{" "}
         <a href={REPOSITORY} target="_blank" rel="noreferrer">
           {REPOSITORY.replace("https://", "")}

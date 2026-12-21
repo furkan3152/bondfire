@@ -1,6 +1,6 @@
 {
   "name": "@bondfire/practice",
-  "description": "Testnet practice service for Bondfire: keeper routes, keeper loop, pool rebalancer, rogue keeper",
+  "description": "Bondfire's hosted services: the testnet practice service (keeper routes, keeper loop, pool rebalancer, rogue keeper) and the mainnet service (web app, keeper loop)",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
@@ -9,12 +9,14 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "start": "tsx src/server.ts"
+    "start": "tsx src/server.ts",
+    "start:mainnet": "tsx src/mainnet.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.20.0",
     "@bondfire/core": "0.1.0",
     "@bondfire/keeper": "0.1.0",
+    "@noble/hashes": "2.5.0",
     "@stellar/stellar-sdk": "17.5.0",
     "@fastify/static": "10.1.12",
     "fastify": "5.12.8",

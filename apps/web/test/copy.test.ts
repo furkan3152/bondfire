@@ -17,6 +17,7 @@ import { DEPLOYMENT } from "../src/env.ts";
 import { pinDigits } from "../src/store/secure.ts";
 import { nextIndex } from "../src/ui/common.tsx";
 import { entryHasSpare, giftArrived, nextBuy, woodLines } from "../src/ui/home.ts";
+import { readPaused } from "../src/ui/practice.ts";
 import { memoLabel } from "../src/ui/receipts.ts";
 import { STRINGS as t } from "../src/ui/strings.ts";
 
@@ -184,6 +185,15 @@ describe("the home line", () => {
     const soon = Date.now() + 14 * 60_000;
     expect(nextBuy(view, t, soon)).toBe(`${t.nextRun} · 14 min`);
     expect(nextBuy(view, t, soon, true)).toBe(t.keeperRunningNow);
+  });
+
+  it("announces no run while the service says its keeper is not buying", () => {
+    const soon = Date.now() + 14 * 60_000;
+    expect(readPaused({ buying: false })).toBe(true);
+    // The testnet service has no such field; an unreadable reply claims nothing.
+    expect(readPaused({ keeper: "fixed rule" })).toBe(false);
+    expect(readPaused(null)).toBe(false);
+    expect(nextBuy(view, t, soon, true, true)).toBe(`${t.nextBuy} · ${t.keeperPausedShort}`);
   });
 
   it("keeps the day the weekly limit reopens while a run goes", () => {

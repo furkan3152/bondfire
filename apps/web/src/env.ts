@@ -1,5 +1,4 @@
-/** Build-time network and its deployment record (config/<network>.json). */
-import testnet from "../../../config/testnet.json";
+/** Build-time network and its deployment record (config/<network>.json, checked by ../deployment.ts). */
 
 declare const __NETWORK__: "testnet" | "mainnet";
 export const NETWORK = __NETWORK__;
@@ -20,6 +19,8 @@ export interface Deployment {
     ustry: string;
     /** Issuer of classic USTRY (mainnet), whose trustline the entry wallet adds. */
     ustryIssuer?: string;
+    /** Asset code of that issuer; USTRY when the record names none. */
+    ustryCode?: string;
     ustryLabel?: string;
   };
   pool: { address: string; usdcIdx: number; ustryIdx: number; wasmHash: string };
@@ -29,13 +30,22 @@ export interface Deployment {
   exchange?: { address: string; label: string };
 }
 
-// The mainnet record joins this map with the mainnet deployment.
-const DEPLOYMENTS: Partial<Record<"testnet" | "mainnet", Deployment>> = {
-  testnet: testnet,
-};
-const found = DEPLOYMENTS[NETWORK];
-if (!found) throw new Error(`no deployment record for ${NETWORK}`);
-export const DEPLOYMENT: Deployment = found;
+declare const __DEPLOYMENT__: Deployment;
+export const DEPLOYMENT = __DEPLOYMENT__;
+
+/**
+ * The practice camp: testnet with the project's own stand-in bond, friendbot
+ * and the practice service's routes. A testnet record whose bond is a
+ * classic asset (`ustryIssuer`, a rehearsal) shows the mainnet screens.
+ */
+export const PRACTICE = IS_TESTNET && DEPLOYMENT.assets.ustryIssuer === undefined;
+
+/** The badge on every screen. */
+export const NETWORK_LABEL = PRACTICE
+  ? "TEST · play money"
+  : IS_TESTNET
+    ? "TEST · rehearsal"
+    : "MAIN · real money";
 
 /** What the keeper buys, by the deployment's label: on testnet the practice stand-in (pUSTRY). */
 export const BOND = DEPLOYMENT.assets.ustryLabel ?? "USTRY";

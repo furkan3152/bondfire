@@ -1,10 +1,29 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+import { DeploymentRecordError, loadDeployment } from "./deployment.ts";
 
 // One build per network (SPEC 3.7): VITE_NETWORK=testnet|mainnet. The
 // testnet build carries the practice routes; the mainnet build does not.
 const network = process.env["VITE_NETWORK"] ?? "testnet";
 if (network !== "testnet" && network !== "mainnet") throw new Error(`VITE_NETWORK=${network}`);
+
+/** The network's deployment record; VITE_DEPLOYMENT names another one (see loadDeployment). */
+function deployment(): unknown {
+  try {
+    return loadDeployment(
+      network === "mainnet" ? "mainnet" : "testnet",
+      fileURLToPath(new URL("../..", import.meta.url)),
+      process.env["VITE_DEPLOYMENT"],
+    );
+  } catch (error) {
+    if (!(error instanceof DeploymentRecordError)) throw error;
+    // One line instead of Vite's stack trace.
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
 
 /**
  * Link previews need absolute addresses: the hosted testnet site's. A
@@ -34,7 +53,7 @@ const previewTags = (): Plugin => ({
 
 export default defineConfig({
   plugins: [react(), previewTags()],
-  define: { __NETWORK__: JSON.stringify(network) },
+  define: { __NETWORK__: JSON.stringify(network), __DEPLOYMENT__: JSON.stringify(deployment()) },
   build: {
     outDir: "dist",
     target: "es2023",

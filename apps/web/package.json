@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:testnet": "VITE_NETWORK=testnet vite build",
+    "build:mainnet": "VITE_NETWORK=mainnet vite build",
     "preview": "vite preview",
     "e2e": "playwright test --trace off",
     "test": "vitest run"

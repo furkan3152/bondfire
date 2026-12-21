@@ -44,7 +44,7 @@ import {
   type TxSigner,
 } from "@bondfire/core";
 
-import { DEPLOYMENT, IS_TESTNET, NETWORK } from "../env.ts";
+import { DEPLOYMENT, IS_TESTNET, NETWORK, PRACTICE } from "../env.ts";
 import { UNIT, toUnits, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
 import { PracticeFailure, PracticeRefusal, refusalCode } from "../ui/practice.ts";
@@ -125,8 +125,11 @@ export class CampChain {
         network: NETWORK,
         camp: campConfig,
         usdc: { code: "USDC", issuer: DEPLOYMENT.assets.usdcIssuer },
+        // Null on the practice site, whose bond is a contract token without a trustline.
         ustry:
-          IS_TESTNET || ustryIssuer === undefined ? null : { code: "USTRY", issuer: ustryIssuer },
+          ustryIssuer === undefined
+            ? null
+            : { code: DEPLOYMENT.assets.ustryCode ?? "USTRY", issuer: ustryIssuer },
       },
       this.entry,
       owner,
@@ -302,7 +305,7 @@ export class CampChain {
 
   /** Testnet: friendbot plays the exchange. */
   async friendbot(): Promise<void> {
-    if (!IS_TESTNET) throw new Error("no friendbot on mainnet");
+    if (!PRACTICE) throw new Error("no friendbot here");
     await this.chain.friendbot(this.owner.entry);
   }
 
@@ -401,7 +404,7 @@ export class CampChain {
    * rebalances before it buys), waiting at most 15 s for that.
    */
   async signingCeiling(): Promise<bigint> {
-    if (IS_TESTNET) {
+    if (PRACTICE) {
       await Promise.race([
         fetch("/api/practice/rebalance", {
           method: "POST",
@@ -547,7 +550,7 @@ export class CampChain {
 
   /** Practice routes of the testnet service (absent from the mainnet build). */
   async practice<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!IS_TESTNET) throw new Error("practice routes are testnet only");
+    if (!PRACTICE) throw new Error("no such route on this site");
     const res = await fetch(`/api/practice/${path}`, init).catch(() => {
       throw new PracticeFailure(path, "unreachable");
     });

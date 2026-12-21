@@ -240,6 +240,13 @@ export function readKeeperMode(health: unknown): KeeperMode | null {
   return { model: false, keySet: health.model };
 }
 
+/** The hosted keeper says it buys nothing now (`buying: false` on the mainnet service's /healthz). */
+export function readPaused(health: unknown): boolean {
+  return (
+    typeof health === "object" && health !== null && "buying" in health && health.buying === false
+  );
+}
+
 /** The commit the service was built from (`commit` on /healthz), if it is a full git hash. */
 export function readCommit(health: unknown): string | null {
   return typeof health === "object" &&
@@ -251,7 +258,7 @@ export function readCommit(health: unknown): string | null {
     : null;
 }
 
-/** /healthz of the practice service, or null without one (a static build, or no reply). */
+/** /healthz of the service, or null without one (a static build, or no reply). */
 export async function fetchHealth(): Promise<unknown> {
   try {
     const r = await fetch("/healthz");

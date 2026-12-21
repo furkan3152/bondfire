@@ -63,7 +63,8 @@ export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint |
  * `next buy` with the day the spending window reopens when the week's limit
  * is spent; otherwise, while the service's keeper run is going, that it is
  * running (a run over every camp takes minutes, so the countdown restarts
- * long before this camp's turn), else the minutes to its next run when it
+ * long before this camp's turn; nothing is announced while the service says
+ * it is not buying), else the minutes to its next run when it
  * says (a run, not a promised buy: the run may still skip the camp), else
  * no number.
  */
@@ -72,6 +73,7 @@ export function nextBuy(
   t: T,
   nextRun: number | null,
   running = false,
+  paused = false,
 ): string {
   if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
   if (v.keeper.state === "ended") return `${t.nextBuy} · ${t.passEndedShort}`;
@@ -82,6 +84,7 @@ export function nextBuy(
   if (v.remaining !== null && v.remaining < 10_000_000n) {
     return `${t.nextBuy} · ${v.reopensAt === null ? t.onNextRun : t.limitReopens(dayDate(v.reopensAt))}`;
   }
+  if (paused) return `${t.nextBuy} · ${t.keeperPausedShort}`;
   if (running) return t.keeperRunningNow;
   if (nextRun !== null && nextRun > Date.now()) {
     return `${t.nextRun} · ${String(Math.ceil((nextRun - Date.now()) / 60_000))} min`;

@@ -1,5 +1,6 @@
 /**
- * The testnet service's keeper loop (SPEC 3.3 and 3.7): every 15 minutes
+ * The keeper loop of the testnet service (SPEC 3.3 and 3.7), used without
+ * the rebalancer by the mainnet service (mainnet.ts): every 15 minutes
  * the keeper runs over every camp of the factory, and before each camp's
  * turn the rebalancer moves the practice pool back to its target.
  *
@@ -51,8 +52,11 @@ export interface LoopReport {
 type Lock = <T>(task: () => Promise<T>) => Promise<T>;
 
 export interface KeeperLoopDeps {
-  /** One rebalance; resolves to the transaction hash or `null` inside the band. */
-  rebalance: () => Promise<{ hash: string | null }>;
+  /**
+   * One rebalance; resolves to the transaction hash or `null` inside the
+   * band. Null on mainnet, where nothing rebalances the pool.
+   */
+  rebalance: (() => Promise<{ hash: string | null }>) | null;
   /** One keeper run over every camp, each camp's turn inside `campLock`. */
   runKeeper: (campLock: Lock) => Promise<{ result: string; reason?: string }[]>;
   serial: Lock;
@@ -71,6 +75,7 @@ export function keeperLoop(deps: KeeperLoopDeps) {
 
   /** One rebalance, once more after a failure that proves nothing changed. */
   async function rebalanceOnce(report: LoopReport): Promise<void> {
+    if (deps.rebalance === null) return;
     for (let attempt = 0; ; attempt++) {
       try {
         if ((await deps.rebalance()).hash !== null) report.rebalances++;

@@ -16,6 +16,7 @@ import {
   calls,
   ledgerDate,
   passValidUntil,
+  planTakeOut,
 } from "@bondfire/core";
 import { StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
@@ -25,7 +26,7 @@ import { decodeRequest } from "../src/chain/decode.ts";
 import { DEPLOYMENT } from "../src/env.ts";
 import { nextRecord, type StoredCamp } from "../src/store/secure.ts";
 import { dayDate, fullDate, priceCap, usd } from "../src/ui/common.tsx";
-import { errorText, isNetworkFailure, sendNotLanded } from "../src/ui/errors.ts";
+import { errorText, isNetworkFailure, quoteFailure, sendNotLanded } from "../src/ui/errors.ts";
 import { autoBackoff, campValue, nextBuy, recoveryFileProblem } from "../src/ui/home.ts";
 import { refusalCode } from "../src/ui/practice.ts";
 import {
@@ -41,6 +42,33 @@ import { STRINGS as t } from "../src/ui/strings.ts";
 
 const w = t.errors;
 const UNIT = 10_000_000n;
+
+describe("a take-out sheet without a plan", () => {
+  it("says that the issuer froze the money when the camp holds nothing else, without Retry", () => {
+    // What quoteTakeOut throws for a camp of 5 frozen bonds and no USDC.
+    let refusal: unknown = null;
+    try {
+      planTakeOut({
+        ...{ bonds: 0n, fuel: 0n, asUsdc: true },
+        minimum: { atLeast: null, reason: "noQuote" },
+        frozen: { bonds: 5n * UNIT, fuel: 0n },
+      });
+    } catch (e) {
+      refusal = e;
+    }
+    expect(quoteFailure(refusal, w)).toEqual({
+      text: "The issuer has frozen this money. It cannot be moved now. Nothing was signed.",
+      final: true,
+    });
+  });
+
+  it("offers Retry only when the camp could not be read", () => {
+    expect(quoteFailure(new TypeError("Failed to fetch"), w)).toEqual({
+      text: w.cantReach,
+      final: false,
+    });
+  });
+});
 
 describe("errorText: one plain sentence per failure", () => {
   it("names a wrong device clock only when the clock is off", () => {

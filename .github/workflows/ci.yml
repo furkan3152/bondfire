@@ -78,6 +78,8 @@ jobs:
         run: npm --workspace @bondfire/web run build:testnet
       - name: owner_app_shell_under_150kb
         run: node scripts/check-web-budget.mjs
+      - name: The mainnet build carries nothing of the practice site
+        run: node apps/web/scripts/check-mainnet-build.mjs
       - name: npm audit (run-time dependencies, reviewed exceptions in the script)
         run: node scripts/check-npm-audit.mjs
 

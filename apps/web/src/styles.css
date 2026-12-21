@@ -908,6 +908,8 @@ dialog.sheet :focus-visible {
   padding-left: calc(var(--u) * 5);
 }
 .risk {
+  /* Room for the squares on a phone too, where --u is small. */
+  padding-left: max(calc(var(--u) * 5), 1.6em);
   list-style: square;
 }
 .pin-form {

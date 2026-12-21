@@ -7,6 +7,7 @@ import {
   CAMP_CAP,
   FEE_FLOAT,
   TESTNET_CONVERT_MAX,
+  UNIT,
   LEDGERS_PER_DAY,
   entryTrustlineCount,
   fundingMinimum,
@@ -16,6 +17,10 @@ import {
 import { NETWORK } from "../env.ts";
 
 export { UNIT, toDecimal, toUnits } from "@bondfire/core/entry";
+
+/** Whole units (XLM or dollars) of a whole-unit amount, e.g. 6 or 100. */
+export const whole = (units: bigint): string => String(units / UNIT);
+
 /**
  * The funding minimum `N` shown on `Add wood` (decision 27), computed from
  * the network's trustlines, the fee float and the measured deploy and grant

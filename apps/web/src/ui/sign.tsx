@@ -129,7 +129,8 @@ function SignSheet(props: {
       <header className="sheet-head">
         <h2>{t.signLines}</h2>
       </header>
-      <div className="sheet-body">
+      {/* Nothing inside takes focus while signing: the keyboard scrolls the lines through the body. */}
+      <div className="sheet-body" tabIndex={0}>
         {decoded === null ? (
           <>
             <p className="warn" role="alert">

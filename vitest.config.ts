@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 
+const testnet = readFileSync(new URL("./config/testnet.json", import.meta.url), "utf8");
+
 export default defineConfig({
-  // The web app reads this build constant (apps/web/vite.config.ts sets it).
-  define: { __NETWORK__: JSON.stringify("testnet") },
+  // The web app reads these build constants (apps/web/vite.config.ts sets them).
+  define: { __NETWORK__: JSON.stringify("testnet"), __DEPLOYMENT__: testnet },
   test: {
     // LMS key generation hashes a full tree; under coverage on a small CI runner it passes 5 s.
     testTimeout: 60_000,

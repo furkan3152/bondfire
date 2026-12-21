@@ -72,6 +72,13 @@ describe("keeperLoop", () => {
     });
   });
 
+  it("runs the turns alone where nothing rebalances the pool (mainnet)", async () => {
+    const { loop, order } = setup({ rebalance: null });
+    await loop.tick();
+    expect(order).toEqual(["queued", "a at 0", "queued", "b at 1"]);
+    expect(loop.last().finished).toMatchObject({ rebalances: 0, bought: 2 });
+  });
+
   it("still runs the turn when the rebalance fails, and says so", async () => {
     const { loop, order, errors } = setup({
       rebalance: () => Promise.reject(new Error("transaction ended FAILED")),

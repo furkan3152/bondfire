@@ -1,6 +1,6 @@
 # Render blueprint (SPEC decision 29). Secrets are declared with `sync: false`:
 # their names live here, their values only in Render's secret store.
-# The mainnet keeper cron is added with the mainnet deployment.
+# The mainnet service has its own blueprint, render.mainnet.yaml.
 #
 # One testnet web service (SPEC 3.7, "Testnet service"): it serves the
 # testnet build of the web app, the practice routes and /healthz, and runs

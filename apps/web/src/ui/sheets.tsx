@@ -18,10 +18,20 @@ import {
   FUNDING_MIN,
   KEEPER_PERIOD,
   UNIT,
+  whole,
   type CampView,
 } from "../chain/constants.ts";
 import { samePassAction } from "../chain/decode.ts";
-import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, IS_TESTNET, NETWORK, REPOSITORY } from "../env.ts";
+import {
+  BOND,
+  BOND_NAME,
+  DEPLOYMENT,
+  EXPLORER,
+  NETWORK,
+  NETWORK_LABEL,
+  PRACTICE,
+  REPOSITORY,
+} from "../env.ts";
 import type { Scene } from "../scene/scene.ts";
 import {
   CopyButton,
@@ -35,7 +45,7 @@ import {
   usd,
   type Toast,
 } from "./common.tsx";
-import { errorText, sendNotLanded } from "./errors.ts";
+import { errorText, quoteFailure, sendNotLanded, type QuoteFailure } from "./errors.ts";
 import { woodLines } from "./home.ts";
 import { memoLabel } from "./receipts.ts";
 import {
@@ -50,6 +60,7 @@ import {
   readKeeperMode,
   readOutcomes,
   readLastLoop,
+  readPaused,
   readRogue,
   type KeeperMode,
   type KeeperRoute,
@@ -57,6 +68,7 @@ import {
   type RogueControl,
 } from "./practice.ts";
 import { Qr } from "./qr.tsx";
+import { RealMoney } from "./realmoney.tsx";
 import { useSigner } from "./sign.tsx";
 import type { T } from "./strings.ts";
 
@@ -239,8 +251,8 @@ export function AddWoodSheet(p: Common) {
       </div>
       {tab === "exchange" ? (
         <>
-          {/* Testnet: friendbot is the exchange, so its button comes before the address. */}
-          {IS_TESTNET && (
+          {/* Practice: friendbot is the exchange, so its button comes before the address. */}
+          {PRACTICE && (
             <section className="practice first" aria-label={t.practiceLabel}>
               <h3>{t.practiceLabel}</h3>
               <button
@@ -267,7 +279,7 @@ export function AddWoodSheet(p: Common) {
             <CopyButton text={entry} label={t.copy} done={t.copied} />
           </div>
           {woodLines(t, {
-            testnet: IS_TESTNET,
+            testnet: PRACTICE,
             campExists: view.campExists,
             minimum: whole(FUNDING_MIN),
             keeps: usd(ENTRY_KEEPS),
@@ -374,8 +386,9 @@ export function PassSheet(
   const [ceilingFailed, setCeilingFailed] = useState(false);
   const [ceilingTry, setCeilingTry] = useState(0);
   const [results, setResults] = useState<Line[]>([]);
-  // Testnet: read from the service's health route. Mainnet: nothing is published, so nothing is claimed.
+  // Read from the service's health route.
   const [mode, setMode] = useState<KeeperMode | null>(null);
+  const [paused, setPaused] = useState(false);
   const modelId = mode?.model ? mode.id : null;
   // `Buy by rule now`: offered when the service has that route and the model just chose to wait.
   const [ruleRoute, setRuleRoute] = useState(false);
@@ -407,11 +420,11 @@ export function PassSheet(
     // Only a new poll retries; the flag itself does not.
   }, [view.readAt]);
   useEffect(() => {
-    if (!IS_TESTNET) return;
-    // Whether the testnet keeper has a model to call (the service's health route).
+    // Whether the hosted keeper has a model to call (the service's health route).
     // Without the service (a static build), nothing is claimed either way.
     void fetchHealth().then((h) => {
       setMode(readKeeperMode(h));
+      setPaused(readPaused(h));
       setRuleRoute(offersBuyByRule(h));
     });
   }, []);
@@ -584,15 +597,14 @@ export function PassSheet(
           <span className="muted">{t.bondCosts(usd(view.poolPrice))}</span>
         )}
         <span>{t.cantWithdraw}</span>
-        {IS_TESTNET && (
-          // The line's room is kept while the health route answers, so the hold button stays put.
-          <span
-            className={mode === null ? "muted unknown" : "muted"}
-            aria-hidden={mode === null ? true : undefined}
-          >
-            {t.keeperMode(mode ?? { model: false, keySet: false })}
-          </span>
-        )}
+        {/* The line's room is kept while the health route answers, so the hold button stays put. */}
+        <span
+          className={mode === null ? "muted unknown" : "muted"}
+          aria-hidden={mode === null ? true : undefined}
+        >
+          {t.keeperMode(mode ?? { model: false, keySet: false })}
+        </span>
+        {paused && <span className="strong">{t.keeperPaused}</span>}
       </div>
       {!pass ? (
         <HoldButton
@@ -621,7 +633,7 @@ export function PassSheet(
           {startsLater !== null && <p className="muted">{t.newPassWaits(startsLater)}</p>}
         </>
       )}
-      {IS_TESTNET && pass && published && (
+      {PRACTICE && pass && published && (
         <section className="practice" aria-label={t.practiceLabel}>
           <h3>{t.practiceLabel}</h3>
           <button
@@ -694,9 +706,6 @@ export function PassSheet(
 /** Shows XLM amounts (7 decimals) like dollars: two decimals, rounded down. */
 const xlm = usd;
 
-/** Whole units (XLM or dollars) of a whole-unit amount, e.g. 6 or 100. */
-const whole = (units: bigint) => String(units / UNIT);
-
 /** One cent of a 7-decimal token: smaller amounts are dust. */
 const DUST = 100_000n;
 
@@ -709,15 +718,16 @@ export function TakeOutSheet(
   },
 ) {
   const { t, view } = p;
-  const [toExchange, setToExchange] = useState(IS_TESTNET || p.sendOnly === true);
-  const [dest, setDest] = useState(IS_TESTNET ? (DEPLOYMENT.exchange?.address ?? "") : "");
+  const [toExchange, setToExchange] = useState(PRACTICE || p.sendOnly === true);
+  const [dest, setDest] = useState(PRACTICE ? (DEPLOYMENT.exchange?.address ?? "") : "");
   const [memo, setMemo] = useState("");
   const [noMemo, setNoMemo] = useState(false);
   const [asXlm, setAsXlm] = useState(true);
   const [asUsdc, setAsUsdc] = useState(true);
   // The plan the sheet shows is the plan that is signed (decision 28).
   const [plan, setPlan] = useState<TakeOutPlan | null>(null);
-  const [planFailed, setPlanFailed] = useState(false);
+  // Why there is no plan; a refusal (`final`) is the camp's state, not the network's.
+  const [noPlan, setNoPlan] = useState<QuoteFailure | null>(null);
   const [planTry, setPlanTry] = useState(0);
   // Bonds in the entry wallet, from its live balance, in any session (also after a reload).
   const [offer, setOffer] = useState<SaleOffer | null>(null);
@@ -737,24 +747,27 @@ export function TakeOutSheet(
 
   useEffect(() => {
     setPlan(null);
-    setPlanFailed(false);
+    // A refusal stays on the sheet while the camp is asked again.
+    setNoPlan((last) => (last?.final === true ? last : null));
     if (!inCamp) return;
     let live = true;
     chain.quoteTakeOut(camp, asUsdc).then(
       (next) => {
-        if (live) setPlan(next);
+        if (!live) return;
+        setPlan(next);
+        setNoPlan(null);
       },
-      () => {
-        if (live) setPlanFailed(true);
+      (error: unknown) => {
+        if (live) setNoPlan(quoteFailure(error, t.errors));
       },
     );
     return () => {
       live = false;
     };
-  }, [chain, camp, inCamp, asUsdc, view.bonds, view.fuel, planTry]);
+  }, [chain, camp, inCamp, asUsdc, view.bonds, view.fuel, planTry, t]);
   // A failed quote is tried again on the app's next successful poll.
   useEffect(() => {
-    if (planFailed) setPlanTry((n) => n + 1);
+    if (noPlan !== null) setPlanTry((n) => n + 1);
     // Only a new poll retries; the flag itself does not.
   }, [view.readAt]);
 
@@ -1029,9 +1042,11 @@ export function TakeOutSheet(
             </button>
           </div>
           {plan === null &&
-            (planFailed ? (
+            (noPlan?.final === true ? (
+              <span>{noPlan.text}</span>
+            ) : noPlan !== null ? (
               <span>
-                {t.cantReach}{" "}
+                {noPlan.text}{" "}
                 <button
                   type="button"
                   className="link"
@@ -1054,6 +1069,12 @@ export function TakeOutSheet(
             <span className="muted">{t.bondsStay}</span>
           )}
           {plan !== null && plan.fuel > 0n && <span>{t.fuelLeaves(usd(plan.fuel))}</span>}
+          {plan !== null && plan.frozen.bonds > 0n && (
+            <span>{t.bondsFrozen(usd(plan.frozen.bonds))}</span>
+          )}
+          {plan !== null && plan.frozen.fuel > 0n && (
+            <span>{t.usdcFrozen(usd(plan.frozen.fuel))}</span>
+          )}
           {plan !== null && plan.signatures > 1 && <span className="muted">{t.twoSignatures}</span>}
         </div>
       )}
@@ -1087,9 +1108,7 @@ export function TakeOutSheet(
               autoComplete="off"
             />
           </label>
-          {IS_TESTNET && DEPLOYMENT.exchange && (
-            <p className="muted">{DEPLOYMENT.exchange.label}</p>
-          )}
+          {PRACTICE && DEPLOYMENT.exchange && <p className="muted">{DEPLOYMENT.exchange.label}</p>}
           <label>
             {t.memo}
             <input
@@ -1209,7 +1228,7 @@ export function MenuSheet(p: {
         {item("network", t.networkMenu)}
       </nav>
       {section === "proof" && <Proof t={t} view={p.view} chain={p.chain} receipts={p.receipts} />}
-      {section === "risk" && <RiskList t={t} />}
+      {section === "risk" && (PRACTICE ? <RiskList t={t} /> : <RealMoney t={t} />)}
       {section === "restore" && (
         <div className="card">
           <p>{t.restoreHint}</p>
@@ -1228,8 +1247,8 @@ export function MenuSheet(p: {
       )}
       {section === "network" && (
         <div className="card">
-          <strong>{IS_TESTNET ? "TEST · play money" : "MAIN"}</strong>
-          <p>{IS_TESTNET ? t.networkTest : t.networkMain}</p>
+          <strong>{NETWORK_LABEL}</strong>
+          <p>{PRACTICE ? t.networkTest : NETWORK === "mainnet" ? t.networkMain : NETWORK_LABEL}</p>
           <a href={EXPLORER} target="_blank" rel="noreferrer">
             stellar.expert · {NETWORK}
           </a>
@@ -1239,7 +1258,11 @@ export function MenuSheet(p: {
   );
 }
 
-export function RiskList(props: { t: T }) {
+/**
+ * What an owner reads before making a camp with real money, and later under
+ * `Risk`: the limits first, then how much XLM to send and what it pays for.
+ */
+function RiskList(props: { t: T }) {
   const { t } = props;
   return (
     <ul className="card risk">
@@ -1272,7 +1295,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
   }, [chain, view?.campExists, view?.camp, view?.buys]);
   const [health, setHealth] = useState<unknown>(null);
   useEffect(() => {
-    if (IS_TESTNET) void fetchHealth().then(setHealth);
+    void fetchHealth().then(setHealth);
   }, []);
   const loop = readLastLoop(health);
   const mode = readKeeperMode(health);
@@ -1287,9 +1310,9 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
   return (
     <div className="proof">
       <p>
-        {t.checkAll}{" "}
+        {PRACTICE ? t.checkAll : t.checkAllMain}{" "}
         <a href={REPOSITORY} target="_blank" rel="noreferrer">
-          npm run proof
+          {PRACTICE ? "npm run proof" : `npx tsx scripts/check-deployment.ts ${NETWORK}`}
         </a>{" "}
         {t.inRepository}
         {commit !== null && (
@@ -1319,7 +1342,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           <Row k={t.lmsVerifier}>{link(contracts.lmsVerifier)}</Row>
           {view?.campExists && <Row k="LMS">{t.leavesUsed(view.nextLeaf)}</Row>}
         </dl>
-        <p className="muted">{t.ownerCheck}</p>
+        {PRACTICE && <p className="muted">{t.ownerCheck}</p>}
       </section>
       <section className="card" aria-label={t.keeperGroup}>
         <h3>{t.keeperGroup}</h3>
@@ -1357,7 +1380,12 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           <Row k={t.keeperKey} hash>
             {DEPLOYMENT.agent.keyHash}
           </Row>
-          {mode !== null && <Row k={t.hostedKeeper}>{t.keeperMode(mode)}</Row>}
+          {mode !== null && (
+            <Row k={t.hostedKeeper}>
+              {t.keeperMode(mode)}
+              {readPaused(health) && ` · ${t.keeperPaused}`}
+            </Row>
+          )}
           {loop?.finished && (
             <>
               <Row k={t.loopFinished}>{t.loopUtc(loop.finished.finishedAt)}</Row>
@@ -1377,7 +1405,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
       </section>
       <section className="card" aria-label={t.assetGroup}>
         <h3>{t.assetGroup}</h3>
-        {IS_TESTNET && <p>{t.standInsLine(BOND)}</p>}
+        {PRACTICE && <p>{t.standInsLine(BOND)}</p>}
         <dl>
           <Row k={BOND}>{link(assets.ustry)}</Row>
           <Row k="USDC">{link(assets.usdc)}</Row>
@@ -1409,7 +1437,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
         <ul>
           <li>{t.notAudited}</li>
           <li>{t.noDecisionList}</li>
-          {IS_TESTNET && <li>{t.noMainnetIds}</li>}
+          {PRACTICE && <li>{t.noMainnetIds}</li>}
           <li>{t.noRegistryNames}</li>
           {!wallets.wallets.some((w) => w.tested) && <li>{t.noWalletTested}</li>}
         </ul>
