@@ -42,8 +42,13 @@ describe("exchange memo (decision 28, I19)", () => {
     });
     expect(parseExchangeMemo("00123", false, false)).toEqual({ type: "text", value: "00123" });
     expect(parseExchangeMemo("ABC-123", false, false)).toEqual({ type: "text", value: "ABC-123" });
-    // A ticked box does not drop a memo the user typed.
-    expect(parseExchangeMemo("42", true, false)).toEqual({ type: "id", value: "42" });
+  });
+
+  it("a ticked 'no memo' box sends no memo, even with text left in the field", () => {
+    // Testnet tx 08c62a9a... carried memo 987654 while the receipt said no memo.
+    expect(parseExchangeMemo("987654", true, false)).toEqual({ type: "none" });
+    expect(parseExchangeMemo("ABC-123", true, false)).toEqual({ type: "none" });
+    expect(parseExchangeMemo("777", true, true)).toEqual({ type: "none" });
   });
 
   it("refuses a text memo over 28 UTF-8 bytes instead of truncating it", () => {

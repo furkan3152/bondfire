@@ -3,15 +3,19 @@
  * SPEC 3.5 and 3.8:
  *
  * 1. A pending signed entry that did not land is resubmitted unchanged
- *    until its expiration ledger, before any new leaf is used.
+ *    until its expiration ledger, before any new leaf is used, but only
+ *    when the new request is the same intent ({@link sameIntent}); any
+ *    other request is refused with {@link PendingOtherCallError} until the
+ *    pending entry has landed or expired, so nothing is sent that the sheet
+ *    on screen does not show.
  * 2. Recording simulation of the new call; a rejection spends no leaf.
  * 3. Pre-flight (fee, reserve, trustlines); a refusal spends no leaf.
  * 4. The on-chain mark is read, the leaf chosen within the jump bound and
  *    the counter persisted, all before the signature is made.
  * 5. The signed entry is recorded as pending, then submitted; it is cleared
  *    when it lands. A submission that landed and failed only because the
- *    footprint went stale is submitted once more with the same signed
- *    entries (see {@link submitSigned}).
+ *    footprint went stale is submitted again with the same signed entries,
+ *    after the next ledger (see {@link submitSigned}).
  *
  * The chain and the key worker are reached only through {@link OwnerPorts},
  * so the order is the same in the browser and in scripts.
@@ -20,7 +24,7 @@ import {
   LeafError,
   chooseOwnerLeaf,
   pendingAction,
-  sameCall,
+  sameIntent,
   type LeafChoice,
   type PendingEntry,
 } from "./leaf.ts";
@@ -47,6 +51,10 @@ export interface OwnerPorts<Recorded, Result> {
   random(): number;
   /** Asked before the band's last-resort leaf reuse; false refuses. */
   confirmReuse(): Promise<boolean>;
+  /** Waits before a footprint-miss retry (the next ledger); none when absent. */
+  pause?(): Promise<void>;
+  /** Hears a pending entry that expired without landing, after it was cleared. */
+  onExpired?(entry: PendingEntry): Promise<void>;
 }
 
 export interface OwnerCallResult<Result> {
@@ -66,6 +74,33 @@ export class PendingEntryError extends Error {
       `An earlier signature is still waiting (until ledger ${String(expiration)}). Nothing new was signed.`,
       options,
     );
+  }
+}
+
+/**
+ * A different owner request is still pending: its signed entry may land
+ * until `expiration`. The new request was refused and nothing was signed or
+ * sent; the pending one is not sent either. It can be completed by asking
+ * for the same request again, or left to expire.
+ */
+export class PendingOtherCallError extends Error {
+  constructor(
+    readonly pending: PendingEntry["call"],
+    readonly expiration: number,
+  ) {
+    super(
+      `An earlier signed request (${pending.method}) is still waiting until ledger ${String(expiration)}. Nothing new was signed or sent.`,
+    );
+  }
+}
+
+/**
+ * The same request was already signed and the camp's key mark has moved
+ * past its leaf, so it landed. Nothing new was signed or sent.
+ */
+export class AlreadyLandedError extends Error {
+  constructor(readonly leaf: number) {
+    super("This request was signed earlier and has landed. Nothing new was signed.");
   }
 }
 
@@ -100,10 +135,11 @@ export function checkOwnerAuth(addresses: readonly (string | null)[], camp: stri
 }
 
 /**
- * Submits signed entries; once more after a {@link TransactionFailedError}
- * with `footprintMiss` (the host's `Error(Storage, ExceededLimit)` "outside
- * of the footprint" event, `isFootprintMiss` in chain.ts), and after no
- * other failure. `onPublished` runs after every `TransactionFailedError`,
+ * Submits signed entries; again, up to {@link OWNER_FOOTPRINT_TRIES} sends,
+ * after each {@link TransactionFailedError} with `footprintMiss` (the host's
+ * `Error(Storage, ExceededLimit)` "outside of the footprint" event,
+ * `isFootprintMiss` in chain.ts), with `ports.pause` (the next ledger)
+ * before each retry; after no other failure. `onPublished` runs after every `TransactionFailedError`,
  * before the retry or the rethrow: the signature is then on the ledger.
  *
  * Why this cannot spend a second leaf or sign a second message: the retry
@@ -119,8 +155,8 @@ export function checkOwnerAuth(addresses: readonly (string | null)[], camp: stri
  * the enforce simulation refuses it and nothing is sent.
  *
  * Limits:
- * - The pre-flight covered the fee of one transaction; the retry spends a
- *   second fee from the fee payer (the entry account in the web app).
+ * - The pre-flight covered the fee of one transaction; each retry spends
+ *   another fee from the fee payer (the entry account in the web app).
  * - A second failure leaves the entry pending; the next owner call
  *   resubmits it before any new leaf (and that resubmission may retry once).
  * - The retry depends on the RPC returning diagnostic events with the
@@ -140,20 +176,20 @@ export async function submitSigned<R, Result>(
   auth: string[],
   onPublished: () => Promise<void> = () => Promise.resolve(),
 ): Promise<Result> {
-  try {
-    return await ports.submit(call, auth);
-  } catch (error) {
-    if (!(error instanceof TransactionFailedError)) throw error;
-    await onPublished();
-    if (!error.footprintMiss) throw error;
-  }
-  try {
-    return await ports.submit(call, auth);
-  } catch (error) {
-    if (error instanceof TransactionFailedError) await onPublished();
-    throw error;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await ports.submit(call, auth);
+    } catch (error) {
+      if (!(error instanceof TransactionFailedError)) throw error;
+      await onPublished();
+      if (!error.footprintMiss || attempt >= OWNER_FOOTPRINT_TRIES) throw error;
+    }
+    if (ports.pause) await ports.pause();
   }
 }
+
+/** Sends of one signed owner entry while each fails with a footprint miss. */
+export const OWNER_FOOTPRINT_TRIES = 3;
 
 /** {@link submitSigned} for the stored pending entry; marks it `published` on a failed transaction. */
 function submitPending<R, Result>(
@@ -168,7 +204,46 @@ function submitPending<R, Result>(
   });
 }
 
-/** Clears or resubmits the pending entry. Returns its result when it was `call` itself. */
+/**
+ * The stored pending entry after settling what the chain already decided: a
+ * landed entry is cleared; an expired one is cleared, counted, its leaf kept
+ * out of reuse when its signature is public, and `onExpired` hears it.
+ * Returns the entry while it may still land, else null.
+ */
+export async function settledPending(
+  store: EntryStore,
+  latestLedger: () => Promise<number>,
+  mark: () => Promise<number>,
+  onExpired?: (entry: PendingEntry) => Promise<void>,
+): Promise<{ state: PendingState; landed: PendingEntry | null }> {
+  const state = await store.loadPending();
+  const pending = state.entry;
+  if (pending === null) return { state, landed: null };
+  const action = pendingAction(pending, await latestLedger(), await mark());
+  if (action === "landed") {
+    const cleared = { entry: null, expiredUnlanded: 0 };
+    await store.savePending(cleared);
+    return { state: cleared, landed: pending };
+  }
+  if (action === "expired") {
+    const cleared = {
+      entry: null,
+      expiredUnlanded: state.expiredUnlanded + 1,
+      publishedLeaf: pending.published === true ? pending.leaf : (state.publishedLeaf ?? null),
+    };
+    await store.savePending(cleared);
+    if (onExpired) await onExpired(pending);
+    return { state: cleared, landed: null };
+  }
+  return { state, landed: null };
+}
+
+/**
+ * Settles the pending entry before `call`: resubmits it when `call` is the
+ * same intent (and returns its result as `call`'s), refuses `call` while a
+ * different request may still land, and refuses a request whose earlier
+ * signature already landed.
+ */
 async function settlePending<R, Result>(
   ports: OwnerPorts<R, Result>,
   store: EntryStore,
@@ -178,24 +253,19 @@ async function settlePending<R, Result>(
   expiredUnlanded: number;
   publishedLeaf: number | null;
 }> {
-  const state = await store.loadPending();
+  const { state, landed } = await settledPending(
+    store,
+    () => ports.latestLedger(),
+    () => ports.mark(),
+    ports.onExpired?.bind(ports),
+  );
+  if (landed !== null && sameIntent(landed.call, call)) throw new AlreadyLandedError(landed.leaf);
   const pending = state.entry;
   const publishedLeaf = state.publishedLeaf ?? null;
   if (pending === null)
     return { done: null, expiredUnlanded: state.expiredUnlanded, publishedLeaf };
-  const action = pendingAction(pending, await ports.latestLedger(), await ports.mark());
-  if (action === "landed") {
-    await store.savePending({ entry: null, expiredUnlanded: 0 });
-    return { done: null, expiredUnlanded: 0, publishedLeaf: null };
-  }
-  if (action === "expired") {
-    const next = {
-      expiredUnlanded: state.expiredUnlanded + 1,
-      publishedLeaf: pending.published === true ? pending.leaf : publishedLeaf,
-    };
-    await store.savePending({ entry: null, ...next });
-    return { done: null, ...next };
-  }
+  if (!sameIntent(pending.call, call))
+    throw new PendingOtherCallError(pending.call, pending.expiration);
   let result: Result;
   try {
     result = await submitPending(ports, store, { ...state, entry: pending });
@@ -203,14 +273,26 @@ async function settlePending<R, Result>(
     throw new PendingEntryError(pending.expiration, { cause: error });
   }
   await store.savePending({ entry: null, expiredUnlanded: 0 });
-  if (sameCall(pending.call, call)) {
-    return {
-      done: { result, resubmitted: true, leaf: pending.leaf },
-      expiredUnlanded: 0,
-      publishedLeaf: null,
-    };
-  }
-  return { done: null, expiredUnlanded: 0, publishedLeaf: null };
+  return {
+    done: { result, resubmitted: true, leaf: pending.leaf },
+    expiredUnlanded: 0,
+    publishedLeaf: null,
+  };
+}
+
+/**
+ * Sends the pending signed entry again with its own call (`Finish the
+ * earlier request`), the same way {@link runOwnerCall} does for the same
+ * intent; nothing new is signed. Null when no entry is pending or it has
+ * expired; {@link AlreadyLandedError} when it has landed.
+ */
+export async function finishPending<R, Result>(
+  ports: OwnerPorts<R, Result>,
+  store: EntryStore,
+): Promise<OwnerCallResult<Result> | null> {
+  const call = (await store.loadPending()).entry?.call;
+  if (call === undefined) return null;
+  return (await settlePending(ports, store, call)).done;
 }
 
 /**

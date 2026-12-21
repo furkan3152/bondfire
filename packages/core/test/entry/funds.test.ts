@@ -72,8 +72,8 @@ describe("funding minimum N (decision 27)", () => {
       expect(n).toBeGreaterThanOrEqual(exact);
       expect(n - exact).toBeLessThan(UNIT);
     }
-    // Testnet: 1 + 0.5 (USDC) + 3 + 0.0834064 + 0.3762551 = 4.96 -> 5 XLM.
-    expect(fundingMinimum("testnet")).toBe(5n * UNIT);
+    // Testnet: 1 + 0.5 (USDC) + 3 + 0.1909250 + 0.8819238 = 5.57 -> 6 XLM.
+    expect(fundingMinimum("testnet")).toBe(6n * UNIT);
     // A larger measured rent raises N; the figure is never hard-coded.
     expect(fundingMinimum("testnet", { deploy: UNIT, grant: UNIT, source: "test" })).toBe(
       7n * UNIT,
@@ -84,6 +84,12 @@ describe("funding minimum N (decision 27)", () => {
     expect(entryTrustlineCount("mainnet")).toBe(2);
     expect(entryTrustlineCount("testnet")).toBe(1);
     expect(fundingMinimum("mainnet")).toBeGreaterThan(fundingMinimum("testnet"));
+  });
+
+  it("mainnet asks for 8 XLM, from the dry-run estimate, labelled as one", () => {
+    // 1 + 1 (USDC and USTRY) + 3 + 0.5059 + 2.3590 = 7.8649 -> 8 XLM.
+    expect(fundingMinimum("mainnet")).toBe(8n * UNIT);
+    expect(OWNER_RENT.mainnet.source).toMatch(/estimate/);
   });
 
   it("deploy_waits_until_balance_reaches_n", () => {
@@ -155,7 +161,13 @@ describe("owner pre-flight (SPEC 3.5 step 4)", () => {
     const refusal = ownerPreflight(account({ xlm: min + 100n }), 1000n, 0, []);
     expect(refusal).toBeInstanceOf(PreflightError);
     expect(refusal?.reason).toBe("fee");
-    expect(refusal?.message).toMatch(/^Add XLM to your entry wallet\./);
+    // The message names the shortfall, rounded up to a cent of an XLM: 900 stroops -> 0.01.
+    expect(refusal?.message).toBe(
+      "Add at least 0.01 XLM to your entry wallet. Nothing was signed.",
+    );
+    expect(ownerPreflight(account({ xlm: min + 1000n }), 1_500_000n, 0, [])?.message).toMatch(
+      /^Add at least 0\.15 XLM /,
+    );
     expect(ownerPreflight(null, 1n, 0, [])?.reason).toBe("noAccount");
     expect(ownerPreflight(account({ xlm: min + 1000n }), 1000n, 0, [])).toBeNull();
     // A new reserve counts too.

@@ -4,18 +4,22 @@ import { describe, expect, it } from "vitest";
 import { isFootprintMiss } from "../../src/chain.ts";
 import { TransactionFailedError } from "../../src/entry/failure.ts";
 import {
+  AlreadyLandedError,
   LMS_BAND_START,
   LMS_LEAVES,
   LeafError,
   PendingEntryError,
+  PendingOtherCallError,
   PreflightError,
   RESTORE_GAP_SPREAD,
   chooseOwnerLeaf,
   leafJumpBound,
   pendingAction,
   restoreLeaf,
+  finishPending,
   runOwnerCall,
   sameCall,
+  sameIntent,
   type EncodedCall,
   type EntryStore,
   type ExitHold,
@@ -151,6 +155,9 @@ class TestStore implements EntryStore {
 
 const CALL: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA"] };
 const OTHER: EncodedCall = { contract: "CCAMP", method: "revoke_keeper", args: [] };
+/** The same pass signed twice, the second time with a later valid_until. */
+const PASS_V1: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA", "V1"] };
+const PASS_V2: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA", "V2"] };
 
 /** Chain and key-worker ports driven by the test (test double). */
 function ports(
@@ -237,26 +244,122 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     expect(log).toEqual([]);
   });
 
-  it("unlanded_entry_resubmitted_before_next_leaf", async () => {
+  it("unlanded_entry_resubmitted_before_next_leaf, for the same intent only", async () => {
     const log: string[] = [];
     const store = new TestStore(log);
     const { p, state } = ports(log, { markValue: 3 });
-    // An earlier revoke was signed at leaf 3 and never landed (mark still 3).
+    // The same pass was signed at leaf 3 with an earlier valid_until and never landed.
     store.local = 3;
     store.pending = {
-      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: PASS_V1 },
       expiredUnlanded: 0,
     };
-    const out = await runOwnerCall(p, store, CALL);
-    expect(log.slice(0, 4)).toEqual([
-      "mark",
-      "submit revoke_keeper old@3",
-      "pending -",
-      "record grant_keeper",
-    ]);
-    // The new call then uses the next leaf.
-    expect(out.leaf).toBe(4);
-    expect(state.mark).toBe(5);
+    const out = await runOwnerCall(p, store, PASS_V2);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: true, leaf: 3 });
+    expect(log).toEqual(["mark", "submit grant_keeper old@3", "pending -"]);
+    expect(state.mark).toBe(4);
+    expect(store.local).toBe(3);
+  });
+
+  it("refuses a different request while an earlier one may land; sends neither", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 3 });
+    // A take-out transfer was signed at leaf 3; its send failed in transit.
+    const transfer: EncodedCall = { contract: "CUSTRY", method: "transfer", args: ["a", "b", "c"] };
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: transfer },
+      expiredUnlanded: 0,
+    };
+    const refused = await runOwnerCall(p, store, CALL).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(PendingOtherCallError);
+    expect((refused as PendingOtherCallError).pending).toEqual(transfer);
+    expect((refused as PendingOtherCallError).expiration).toBe(1030);
+    expect(log).toEqual(["mark"]);
+    expect(store.local).toBe(3);
+    expect(store.pending.entry?.call).toEqual(transfer);
+    // The same transfer again is sent, once; no new leaf.
+    const out = await runOwnerCall(p, store, transfer);
+    expect(out).toEqual({ result: "hash transfer", resubmitted: true, leaf: 3 });
+  });
+
+  it("a request whose earlier signature landed is not signed again", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 4 });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: PASS_V1 },
+      expiredUnlanded: 0,
+    };
+    await expect(runOwnerCall(p, store, PASS_V2)).rejects.toBeInstanceOf(AlreadyLandedError);
+    expect(store.pending.entry).toBeNull();
+    expect(log.some((l) => l.startsWith("sign") || l.startsWith("submit"))).toBe(false);
+  });
+
+  it("hears an entry that expired without landing", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const expired: PendingEntry[] = [];
+    const { p } = ports(log, {
+      markValue: 3,
+      ledger: 2000,
+      onExpired: (e) => {
+        expired.push(e);
+        return Promise.resolve();
+      },
+    });
+    const entry = { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER };
+    store.local = 3;
+    store.pending = { entry, expiredUnlanded: 0 };
+    await runOwnerCall(p, store, CALL);
+    expect(expired).toEqual([entry]);
+  });
+
+  it("finishes the earlier request with its own arguments, whatever was read since", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 3 });
+    // A pass with a ceiling read earlier; a retry now would read another one.
+    const pass: EncodedCall = {
+      contract: "CCAMP",
+      method: "grant_keeper",
+      args: ["LIMIT", "CEIL-1", "V1"],
+    };
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: pass },
+      expiredUnlanded: 0,
+    };
+    const out = await finishPending(p, store);
+    expect(out).toEqual({ result: "hash grant_keeper", resubmitted: true, leaf: 3 });
+    expect(log).toEqual(["mark", "submit grant_keeper old@3", "pending -"]);
+    expect(store.local).toBe(3);
+  });
+
+  it("finishing signs nothing when the earlier request expired or nothing waits", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 3, ledger: 2000 });
+    expect(await finishPending(p, store)).toBeNull();
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: PASS_V1 },
+      expiredUnlanded: 0,
+    };
+    expect(await finishPending(p, store)).toBeNull();
+    expect(store.pending.entry).toBeNull();
+    expect(log.some((l) => l.startsWith("sign") || l.startsWith("submit"))).toBe(false);
+  });
+
+  it("sameIntent ignores only a pass's valid_until", () => {
+    expect(sameIntent(PASS_V1, PASS_V2)).toBe(true);
+    expect(sameIntent(PASS_V1, { ...PASS_V2, args: ["AAAA", "OTHER", "V2"] })).toBe(false);
+    expect(sameIntent(PASS_V1, { ...PASS_V2, method: "update_keeper" })).toBe(false);
+    const t = { contract: "C", method: "transfer", args: ["a", "b", "1"] };
+    expect(sameIntent(t, { ...t, args: ["a", "b", "2"] })).toBe(false);
+    expect(sameIntent(t, { ...t })).toBe(true);
   });
 
   it("returns the resubmitted entry when it was the same call", async () => {
@@ -283,7 +386,7 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     });
     store.local = 3;
     store.pending = {
-      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: OTHER },
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: CALL },
       expiredUnlanded: 0,
     };
     await expect(runOwnerCall(p, store, CALL)).rejects.toBeInstanceOf(PendingEntryError);
@@ -443,7 +546,7 @@ describe("stale footprint: one resubmission with the same signed entries", () =>
     ]);
   });
 
-  it("retries once only, and never after any other failure", async () => {
+  it("retries up to three sends, pausing before each retry, and never after any other failure", async () => {
     const run = async (errors: Error[]) => {
       const log: string[] = [];
       const store = new TestStore(log);
@@ -452,19 +555,25 @@ describe("stale footprint: one resubmission with the same signed entries", () =>
           log.push(`submit ${auth.join(",")}`);
           return Promise.reject(errors.shift() ?? new Error("unexpected"));
         },
+        pause: () => {
+          log.push("pause");
+          return Promise.resolve();
+        },
       });
       const failure = await runOwnerCall(p, store, CALL).catch((e: unknown) => e);
       return { failure, log, store };
     };
     const miss = () => new TransactionFailedError(HASH, isFootprintMiss([footprintEvent()]));
 
-    const twice = await run([miss(), miss()]);
+    const twice = await run([miss(), miss(), miss()]);
     expect(twice.failure).toBeInstanceOf(TransactionFailedError);
     expect(twice.log.filter((l) => l.startsWith("submit"))).toEqual([
       "submit auth@1",
       "submit auth@1",
+      "submit auth@1",
     ]);
     expect(twice.log.filter((l) => l.startsWith("sign"))).toEqual(["sign 1"]);
+    expect(twice.log.filter((l) => l === "pause")).toHaveLength(2);
     // The signed entry stays pending: the next call resubmits it before any new leaf.
     expect(twice.store.pending.entry?.leaf).toBe(1);
 

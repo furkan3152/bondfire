@@ -10,7 +10,8 @@
  *   `min(mark + 4 + random(0..11), 991)` below the band and `mark + 1`
  *   inside it.
  * - A signed entry that did not land is resubmitted unchanged until its
- *   expiration ledger before the next leaf is used.
+ *   expiration ledger, when the next request is the same intent
+ *   ({@link sameIntent}); a different request waits until it has expired.
  * - Last resort, inside the band only: after two consecutive signatures that
  *   never landed and whose entries expired, the newest leaf may be reused
  *   after a warning (ML-DSA is still required). A signature whose
@@ -23,6 +24,24 @@
  * The vault's on-chain mark records only signatures that landed; a leaf whose
  * signature is public in a failed transaction is kept out of use here, by
  * `publishedLeaf`, not by the chain.
+ *
+ * What the restore gap does and does not guarantee:
+ * - It keeps a restored device off the leaves just above the mark, which an
+ *   earlier device may have signed without landing. It does not make reuse
+ *   impossible: two restores at the same mark whose first signatures never
+ *   land pick the same leaf with probability 1 in 12 per pair (`npm run
+ *   exit` is a restore on every run, since its store lives for one process).
+ * - Two devices that use one key file at the same time both take
+ *   `max(local + 1, mark)` and sign the same leaf; nothing here prevents
+ *   that, and re-reading the mark just before signing would not either.
+ * - A leaf signed twice is public only if both signatures reach the network
+ *   (sent, or landed and failed); one that never left a device is not.
+ * - In every case each owner action also needs the ML-DSA-65 signature: a
+ *   weakened LMS leaf alone authorizes nothing.
+ * - The same leaf and message always give the same LMS bytes (see
+ *   `LmsKey.sign`), so signing one message again (the camp's leaf-0 proof
+ *   of possession after a reload) adds nothing. An owner call signed anew
+ *   has a new nonce, so a new message: that is a second message on the leaf.
  */
 
 /** Leaves of the owner LMS key (H = 10). */
@@ -145,4 +164,23 @@ export function sameCall(a: PendingEntry["call"], b: PendingEntry["call"]): bool
     a.args.length === b.args.length &&
     a.args.every((x, i) => x === b.args[i])
   );
+}
+
+/**
+ * Methods whose last argument is the pass's `valid_until` ledger: a retry of
+ * the same pass computes it again from a later ledger, so it is not part of
+ * the request's intent.
+ */
+const VALIDITY_LAST: readonly string[] = ["grant_keeper", "update_keeper"];
+
+/**
+ * Whether two calls are the same request apart from their validity: same
+ * contract, method and XDR arguments, except the `valid_until` of a pass.
+ */
+export function sameIntent(a: PendingEntry["call"], b: PendingEntry["call"]): boolean {
+  if (a.contract !== b.contract || a.method !== b.method || a.args.length !== b.args.length) {
+    return false;
+  }
+  const n = VALIDITY_LAST.includes(a.method) ? a.args.length - 1 : a.args.length;
+  return a.args.slice(0, n).every((x, i) => x === b.args[i]);
 }

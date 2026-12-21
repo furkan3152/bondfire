@@ -19,4 +19,5 @@ export * from "./send.ts";
 export * from "./store.ts";
 export * from "./sweep.ts";
 export * from "./takeout.ts";
+export * from "./time.ts";
 export * from "./units.ts";

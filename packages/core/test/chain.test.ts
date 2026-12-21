@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+
 import {
   Account,
+  Contract,
   Keypair,
   Networks,
   Operation,
@@ -14,13 +17,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { assembleCampCall } from "../src/camp.ts";
 import {
+  CLASSIC_FEE,
   Chain,
+  DEVICE_AHEAD_MAX_SECONDS,
   INSTRUCTION_MARGIN,
   MARGIN_FEE_PER_10K_INSTRUCTIONS,
   RpcRefusedError,
+  SETTLE_SIMULATIONS,
+  TX_VALID_SECONDS,
   assembleWithMargin,
+  footprintInstances,
   retryRpc,
+  sorobanInclusionFee,
 } from "../src/chain.ts";
+import { TransactionFailedError, TransactionTimeError } from "../src/entry/failure.ts";
 
 const local = {
   name: "testnet" as const,
@@ -327,5 +337,288 @@ describe("refused RPC requests (the public testnet RPC refuses bursts)", () => {
     );
     expect(answer).toBe("ok");
     expect(calls).toBe(3);
+  });
+});
+
+/** A small classic transaction, valid for 30 s. */
+const anyTx = () =>
+  new TransactionBuilder(new Account(Keypair.random().publicKey(), "1"), {
+    fee: "100",
+    networkPassphrase: local.passphrase,
+  })
+    .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+    .setTimeout(30)
+    .build();
+
+describe("fees follow the network", () => {
+  it("offers the Soroban p90, at least 100 and at most 10,000 stroops", () => {
+    expect(sorobanInclusionFee("200")).toBe(200);
+    expect(sorobanInclusionFee("50")).toBe(100);
+    expect(sorobanInclusionFee("250000")).toBe(10_000);
+    expect(sorobanInclusionFee(null)).toBe(100);
+    expect(sorobanInclusionFee("not a number")).toBe(100);
+    expect(CLASSIC_FEE).toBe(1_000);
+  });
+
+  it("builds Soroban transactions with the p90 and classic ones with the fixed fee", async () => {
+    const chain = new Chain(local, { allowHttp: true });
+    Object.assign(chain.rpc, {
+      getFeeStats: () => Promise.resolve({ sorobanInclusionFee: { p90: "200" } }),
+    });
+    const account = new Account(Keypair.random().publicKey(), "1");
+    const op = Operation.bumpSequence({ bumpTo: "2" });
+    expect((await chain.builder(account)).addOperation(op).build().fee).toBe("200");
+    expect((await chain.builder(account, "classic")).addOperation(op).build().fee).toBe("1000");
+  });
+});
+
+describe("time bounds from the network, not the device clock", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("takes the time from the latest ledger's close time", async () => {
+    const network = Date.UTC(2026, 11, 21, 6, 0, 0);
+    // The device clock is a day behind.
+    vi.useFakeTimers({ now: network - 86_400_000 });
+    const chain = new Chain(local, { allowHttp: true });
+    Object.assign(chain.horizon, {
+      ledgers: () => {
+        const q = {
+          order: () => q,
+          limit: () => q,
+          call: () =>
+            Promise.resolve({ records: [{ closed_at: new Date(network).toISOString() }] }),
+        };
+        return q;
+      },
+    });
+    expect(await chain.networkNow()).toBe(network / 1000);
+    expect(await chain.timeBounds()).toEqual({
+      minTime: 0,
+      maxTime: network / 1000 + TX_VALID_SECONDS,
+    });
+  });
+
+  /** Horizon's latest ledger closed at `closedMs` with `sequence`; the RPC server is at `rpcSequence`. */
+  const network = (closedMs: number, sequence: number, rpcSequence = sequence) => {
+    const chain = new Chain(local, { allowHttp: true });
+    Object.assign(chain.horizon, {
+      ledgers: () => {
+        const q = {
+          order: () => q,
+          limit: () => q,
+          call: () =>
+            Promise.resolve({
+              records: [{ closed_at: new Date(closedMs).toISOString(), sequence }],
+            }),
+        };
+        return q;
+      },
+    });
+    Object.assign(chain.rpc, {
+      getLatestLedger: () => Promise.resolve({ sequence: rpcSequence }),
+    });
+    return chain;
+  };
+
+  it("adds the ledgers Horizon is behind the RPC server, so a lagging Horizon does not hold the time back", async () => {
+    const real = Date.UTC(2026, 11, 21, 6, 0, 0);
+    vi.useFakeTimers({ now: real });
+    // Horizon's latest ledger is 30 ledgers (150 s) old.
+    const chain = network(real - 150_000, 1000, 1030);
+    expect(await chain.networkNow()).toBe(real / 1000);
+  });
+
+  it("uses the later of the device clock and the network time, the device at most 10 minutes ahead", async () => {
+    const real = Date.UTC(2026, 11, 21, 6, 0, 0);
+    vi.useFakeTimers({ now: real });
+    // Horizon lags by 600 s and the RPC server cannot say by how much: the
+    // right device clock still gives a bound that has not passed.
+    const lagging = network(real - 600_000, 1000);
+    expect((await lagging.timeBounds()).maxTime).toBe(real / 1000 + TX_VALID_SECONDS);
+    // A device clock a day ahead extends the bound by 10 minutes at most.
+    vi.setSystemTime(real + 86_400_000);
+    const ahead = network(real, 1000);
+    expect((await ahead.timeBounds()).maxTime).toBe(
+      real / 1000 + DEVICE_AHEAD_MAX_SECONDS + TX_VALID_SECONDS,
+    );
+    expect(DEVICE_AHEAD_MAX_SECONDS).toBe(600);
+  });
+
+  it("a time refusal names the clock only when it is off, and the network time is read again", async () => {
+    const real = Date.UTC(2026, 11, 21, 6, 0, 0);
+    vi.useFakeTimers({ now: real });
+    const right = network(real, 1000);
+    await right.networkNow();
+    const plain = right.timeRefusal("late", "ab");
+    expect(plain.clockOff).toBe(false);
+    expect(plain.message).not.toMatch(/clock/);
+    let reads = 0;
+    const off = network(real - 3_600_000, 1000);
+    const horizonLedgers = off.horizon.ledgers.bind(off.horizon);
+    Object.assign(off.horizon, {
+      ledgers: () => {
+        reads++;
+        return horizonLedgers();
+      },
+    });
+    await off.networkNow();
+    const named = off.timeRefusal("early");
+    expect(named).toBeInstanceOf(TransactionTimeError);
+    expect(named.clockOff).toBe(true);
+    expect(named.message).toMatch(/clock/);
+    await off.networkNow();
+    expect(reads).toBe(2);
+  });
+
+  it("falls back to the device clock when Horizon cannot be read", async () => {
+    const chain = new Chain(local, { allowHttp: true });
+    Object.assign(chain.horizon, {
+      ledgers: () => {
+        throw new Error("offline");
+      },
+    });
+    const now = Math.floor(Date.now() / 1000);
+    expect(Math.abs((await chain.networkNow()) - now)).toBeLessThanOrEqual(1);
+  });
+
+  it("turns tx_too_late and tx_too_early into a TransactionTimeError", async () => {
+    for (const [code, kind] of [
+      ["txTooLate", "late"],
+      ["txTooEarly", "early"],
+    ] as const) {
+      const chain = new Chain(local, { allowHttp: true });
+      Object.assign(chain.rpc, {
+        sendTransaction: () =>
+          Promise.resolve({
+            status: "ERROR",
+            hash: "cd".repeat(32),
+            errorResult: { result: { type: code } },
+          }),
+      });
+      const failure = await chain.send(anyTx()).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(TransactionTimeError);
+      expect((failure as TransactionTimeError).kind).toBe(kind);
+    }
+  });
+
+  it("a failed transaction carries its contract error codes (the pool's 2006 on testnet)", async () => {
+    const recorded = JSON.parse(
+      readFileSync(new URL("./fixtures/pool-swap-2006-failed.json", import.meta.url), "utf8"),
+    ) as { hash: string; diagnosticEventsXdr: string[] };
+    const chain = new Chain(local, { allowHttp: true });
+    Object.assign(chain.rpc, {
+      sendTransaction: () => Promise.resolve({ status: "PENDING", hash: recorded.hash }),
+      pollTransaction: () =>
+        Promise.resolve({
+          status: rpc.Api.GetTransactionStatus.FAILED,
+          diagnosticEventsXdr: recorded.diagnosticEventsXdr.map((e) =>
+            xdr.DiagnosticEvent.fromXdr(e, "base64"),
+          ),
+        }),
+    });
+    const failure = await chain.send(anyTx()).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(TransactionFailedError);
+    expect((failure as TransactionFailedError).contractCodes).toEqual([2006]);
+    expect((failure as TransactionFailedError).footprintMiss).toBe(false);
+    expect((failure as TransactionFailedError).message).toBe(
+      `transaction ${recorded.hash} ended FAILED`,
+    );
+  });
+
+  it("waits for a result for as long as the time bound lasts", async () => {
+    const chain = new Chain(local, { allowHttp: true });
+    let attempts = 0;
+    Object.assign(chain.rpc, {
+      sendTransaction: () => Promise.resolve({ status: "PENDING", hash: "ef".repeat(32) }),
+      pollTransaction: (_h: string, o: { attempts: number }) => {
+        attempts = o.attempts;
+        return Promise.resolve({ status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 2 });
+      },
+    });
+    Object.assign(chain.horizon, {
+      ledgers: () => {
+        throw new Error("offline");
+      },
+    });
+    const tx = new TransactionBuilder(new Account(Keypair.random().publicKey(), "1"), {
+      fee: "100",
+      networkPassphrase: Networks.TESTNET,
+      timebounds: { minTime: 0, maxTime: Math.floor(Date.now() / 1000) + 300 },
+    })
+      .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+      .build();
+    await chain.send(tx);
+    // 300 s of validity left, plus 20 one-second polls.
+    expect(attempts).toBeGreaterThanOrEqual(319);
+    expect(attempts).toBeLessThanOrEqual(321);
+  });
+});
+
+describe("simulateSettled (footprint miss in the pool's get_reserves)", () => {
+  const pool = StrKey.encodeContract(Buffer.alloc(32, 9));
+
+  /** RPC stubs: the pool's instance changed in `changedIn` ledgers; each wait closes one ledger. */
+  function settlingChain(changedIn: number[]) {
+    const chain = new Chain(local, { allowHttp: true });
+    const log: string[] = [];
+    let ledger = 100;
+    Object.assign(chain.rpc, {
+      getLatestLedger: () => Promise.resolve({ sequence: ledger }),
+      simulateTransaction: (): Promise<rpc.Api.SimulateTransactionSuccessResponse> => {
+        log.push(`simulate@${String(ledger)}`);
+        return Promise.resolve({
+          _parsed: true,
+          id: "1",
+          latestLedger: ledger,
+          events: [],
+          minResourceFee: "100",
+          transactionData: new SorobanDataBuilder()
+            .setReadOnly([new Contract(pool).getFootprint()])
+            .setResourceFee(100),
+          result: { auth: [], retval: xdr.ScVal.scvVoid() },
+        });
+      },
+      getLedgerEntries: () =>
+        Promise.resolve({
+          latestLedger: ledger,
+          entries: [{ lastModifiedLedgerSeq: changedIn.includes(ledger) ? ledger : ledger - 7 }],
+        }),
+    });
+    vi.spyOn(chain, "waitForLedger").mockImplementation((n: number) => {
+      log.push(`wait ${String(n)}`);
+      ledger = n;
+      return Promise.resolve();
+    });
+    return { chain, log };
+  }
+
+  it("simulates again in the next ledger when the pool changed in the simulated one", async () => {
+    const { chain, log } = settlingChain([100, 101]);
+    const sim = await chain.simulateSettled(anyTx());
+    expect(sim.latestLedger).toBe(102);
+    expect(log).toEqual(["simulate@100", "wait 101", "simulate@101", "wait 102", "simulate@102"]);
+  });
+
+  it("uses the first simulation when nothing it reads changed in that ledger", async () => {
+    const { chain, log } = settlingChain([]);
+    await chain.simulateSettled(anyTx());
+    expect(log).toEqual(["simulate@100"]);
+  });
+
+  it("gives up waiting after a bounded number of simulations", async () => {
+    const { chain, log } = settlingChain([100, 101, 102, 103, 104, 105]);
+    await chain.simulateSettled(anyTx());
+    expect(log.filter((l) => l.startsWith("simulate"))).toHaveLength(SETTLE_SIMULATIONS);
+  });
+
+  it("finds only the contract instances of a footprint", () => {
+    const data = new SorobanDataBuilder()
+      .setReadOnly([new Contract(pool).getFootprint()])
+      .setReadWrite([
+        xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: Buffer.alloc(32, 1) })),
+      ]);
+    expect(footprintInstances(data)).toHaveLength(1);
   });
 });

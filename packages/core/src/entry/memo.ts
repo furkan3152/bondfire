@@ -39,19 +39,20 @@ export const utf8Bytes = (text: string): number => new TextEncoder().encode(text
 /**
  * Turns the memo field into the memo to send.
  * @param input the memo field as typed
- * @param noMemo the `My exchange gives no memo` box
+ * @param noMemo the `My exchange gives no memo` box: when ticked, no memo is
+ *   sent even if the field still holds text
  * @param muxed whether the destination is an M address
  */
 export function parseExchangeMemo(input: string, noMemo: boolean, muxed: boolean): ExchangeMemo {
+  // A ticked box sends no memo, whatever the (greyed-out) field still holds:
+  // what is signed and shown is what is sent.
+  if (noMemo) return { type: "none" };
   const memo = input.trim();
   if (muxed) {
     if (memo !== "") throw new MemoError("muxedHasId");
     return { type: "none" };
   }
-  if (memo === "") {
-    if (noMemo) return { type: "none" };
-    throw new MemoError("missing");
-  }
+  if (memo === "") throw new MemoError("missing");
   // "0" or digits without a leading zero that fit a uint64: an ID memo.
   // A leading zero is kept exactly by sending text.
   if (/^(0|[1-9]\d{0,19})$/.test(memo) && BigInt(memo) <= UINT64_MAX) {

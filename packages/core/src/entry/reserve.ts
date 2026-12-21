@@ -11,11 +11,42 @@ export const BASE_RESERVE = UNIT / 2n;
 /** XLM the entry wallet keeps for owner fees (SPEC conventions). */
 export const FEE_FLOAT = 3n * UNIT;
 /**
- * XLM set aside from a conversion for its own fee and the sweep's Soroban
- * fee, so that both are paid without touching `FEE_FLOAT`. The sweep's
- * `USDC.transfer` cost 0.0328 XLM on testnet (measured 16 Dec).
+ * XLM above `FEE_FLOAT` that a sweep (`USDC.transfer` entry -> camp, a
+ * Soroban call) waits for, per network; a conversion leaves this much above
+ * `FEE_FLOAT`, so the sweep after it is paid mostly without touching the
+ * float. It is set at about the fee charged so far, not as a ceiling: a
+ * sweep may bid and be charged more, and the float pays the difference.
+ * - testnet 0.08 XLM: the first sweep into a new camp (rent for the camp's
+ *   new USDC balance entry) was charged 0.0699 XLM on 16 Dec (testnet
+ *   transaction bd158555...0392) and 0.0766470 XLM, with a maximum fee of
+ *   0.0888583 XLM, on 21 Dec (df793f21...479c); later sweeps 0.0328 XLM
+ *   (16 Dec). Raising it to 0.1 XLM would leave unswept the entry wallets
+ *   that earlier conversions left 0.0999900 XLM above the float (testnet
+ *   entry GABJA6SZ..., 21 Dec);
+ * - mainnet 0.25 XLM: an estimate, above the dry run's 0.2055 XLM for the
+ *   first sweep into a camp that has no USDC yet (docs/MAINNET.md); not yet
+ *   measured on mainnet.
  */
-export const SWEEP_FEE_ALLOWANCE = UNIT / 10n;
+export const SWEEP_FEE: Record<"testnet" | "mainnet", bigint> = {
+  testnet: (8n * UNIT) / 100n,
+  mainnet: UNIT / 4n,
+};
+
+/**
+ * The most a classic transaction of the entry wallet (a conversion, a send)
+ * is charged, stroops: `CLASSIC_FEE` of chain.ts, one operation each.
+ */
+export const CLASSIC_TX_FEE = 1_000n;
+
+/**
+ * XLM a conversion leaves aside: its own fee and the sweep's, so that both
+ * are paid without touching `FEE_FLOAT`. Leaving only the sweep's bound
+ * made the sweep after an XLM-limited conversion fall 100 stroops short of
+ * it, and the USDC stayed in the entry wallet (testnet, 21 Dec).
+ */
+export function conversionAllowance(network: "testnet" | "mainnet"): bigint {
+  return SWEEP_FEE[network] + CLASSIC_TX_FEE;
+}
 
 /** A trustline of the entry account. */
 export interface EntryTrustline {

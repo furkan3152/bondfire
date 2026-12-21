@@ -63,6 +63,26 @@ describe("LMS H10/W4", () => {
     }
   });
 
+  it("signs the same leaf and message to the same bytes (a retry reveals nothing new)", () => {
+    const pk = key.publicKey();
+    const msg = new TextEncoder().encode("proof of possession");
+    const once = key.sign(0, msg);
+    expect(toHex(key.sign(0, msg))).toBe(toHex(once));
+    expect(verify(pk, msg, once)).toBe(true);
+    // C = H(I || u32(q) || 0xFFFD || 0xFF || SEED || message), modelled on RFC 8554 Appendix A.
+    const c = createHash("sha256")
+      .update(TC2_ID)
+      .update(Uint8Array.of(0, 0, 0, 0, 0xff, 0xfd, 0xff))
+      .update(TC2_SEED)
+      .update(msg)
+      .digest();
+    expect(toHex(once.slice(8, 40))).toBe(c.toString("hex"));
+    // Another message or another leaf gives another randomizer.
+    const other = key.sign(0, new TextEncoder().encode("another message"));
+    expect(toHex(other.slice(8, 40))).not.toBe(toHex(once.slice(8, 40)));
+    expect(toHex(key.sign(1, msg).slice(8, 40))).not.toBe(toHex(once.slice(8, 40)));
+  });
+
   it("refuses leaves outside 0..1023 and malformed inputs", () => {
     expect(() => key.sign(1024, new Uint8Array())).toThrow();
     expect(() => key.sign(-1, new Uint8Array())).toThrow();

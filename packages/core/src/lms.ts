@@ -132,12 +132,20 @@ export class LmsKey {
   }
 
   /**
-   * Signs `message` with leaf `q`. `c` is the 32-byte randomizer; it is drawn
-   * at random unless given (tests pass a fixed one).
+   * Signs `message` with leaf `q`. `c` is the 32-byte randomizer; unless
+   * given (tests pass a fixed one) it is derived from the key and the
+   * message, `C = H(I || u32str(q) || u16str(0xFFFD) || u8str(0xFF) || SEED
+   * || message)`. This derivation is this project's own: it is modelled on
+   * the private-key derivation of RFC 8554 Appendix A, with the message
+   * added so that two messages never share a randomizer.
+   * The same leaf and message so give the same signature bytes: signing a
+   * message again (a retry after a reload, such as a camp's leaf-0 proof of
+   * possession) reveals nothing new about that one-time key. Two different
+   * messages under one leaf still weaken it; the leaf rule prevents that.
    */
   sign(q: number, message: Uint8Array, c?: Uint8Array): Uint8Array {
     if (!Number.isInteger(q) || q < 0 || q >= LEAVES) throw new Error(`LMS leaf ${q} out of range`);
-    const randomizer = c ?? crypto.getRandomValues(new Uint8Array(N));
+    const randomizer = c ?? randomizerFor(this.id, this.seed, q, message);
     if (randomizer.length !== N) throw new Error("LMS randomizer must be 32 bytes");
     const d = digits(sha256(concat(this.id, u32(q), D_MESG, randomizer, message)));
     const y: Uint8Array[] = [];
@@ -158,6 +166,20 @@ function node2(tree: Uint8Array[], node: number): Uint8Array {
   const v = tree[node];
   if (v === undefined) throw new Error(`missing tree node ${node}`);
   return v;
+}
+
+/**
+ * The derived randomizer of {@link LmsKey.sign}. Index 0xFFFD is outside
+ * the chain indexes 0..66 of {@link privateValue}, so it never equals a
+ * private value.
+ */
+function randomizerFor(
+  id: Uint8Array,
+  seed: Uint8Array,
+  q: number,
+  message: Uint8Array,
+): Uint8Array {
+  return sha256(concat(id, u32(q), [0xff, 0xfd], [0xff], seed, message));
 }
 
 /** `x_q[i] = H(I || u32str(q) || u16str(i) || u8str(0xff) || SEED)` (RFC 8554 Appendix A). */

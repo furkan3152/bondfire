@@ -1,5 +1,6 @@
 {
   "name": "@bondfire/keeper",
+  "description": "The Bondfire keeper: fixed rule or model decider, bounded on chain by the swap guard and the spending limit",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",

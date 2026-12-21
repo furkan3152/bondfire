@@ -18,19 +18,31 @@ export interface OwnerRent {
 }
 
 /**
- * Measured 16 Dec on testnet from the fee charged to the demo's owner
- * accounts (read from Horizon): `factory.deploy` 0.0834064 XLM and the
- * first `grant_keeper` 0.3762551 XLM (the largest of seven runs each).
- * Mainnet has not been measured yet; until it is, it uses twice the testnet
- * figures, and the record must be replaced by the mainnet measurement
- * before the mainnet build ships.
+ * - testnet: measured 21 Dec 2026 from the fee charged to the owner
+ *   accounts of 16 consecutive `npm run demo` runs (read from Horizon):
+ *   `factory.deploy` at most 0.1909250 XLM and the first `grant_keeper` at
+ *   most 0.8819238 XLM. With these the app asks for 6 XLM.
+ * - mainnet: an ESTIMATE, not a measurement: the mainnet dry run of
+ *   21 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`, read-only)
+ *   priced the team camp's deploy at 0.5059 XLM and its grant at 2.3590 XLM
+ *   (testnet rent scaled to mainnet rates). With these the app asks for
+ *   8 XLM. To be replaced by the fees charged to the first mainnet camp.
+ *
+ * Not in N: the first call after the grant that changes the pass's spending
+ * state pays its rent once, whoever comes first. A pass change signed
+ * before any keeper buy was charged 1.0731620 XLM on testnet (transaction
+ * 85e4c818...aa99b, 21 Dec, rent 1.0687126 XLM) and left an entry funded
+ * with N at 3.85 XLM, under its reserve plus `FEE_FLOAT`; one signed after
+ * a keeper buy was charged 0.0045965 XLM (bcef718c...c985). When the
+ * keeper's buy comes first, its fee payer pays that rent (the first buy of
+ * that camp, f687c043...d7f1, was charged 1.3087173 XLM).
  */
 export const OWNER_RENT: Record<EntryNetwork, OwnerRent> = {
-  testnet: { deploy: 834_064n, grant: 3_762_551n, source: "measured on testnet, 16 Dec" },
+  testnet: { deploy: 1_909_250n, grant: 8_819_238n, source: "measured on testnet, 21 Dec 2026" },
   mainnet: {
-    deploy: 2n * 834_064n,
-    grant: 2n * 3_762_551n,
-    source: "planning value (2x testnet) until measured on mainnet",
+    deploy: 5_059_000n,
+    grant: 23_590_000n,
+    source: "estimate from the mainnet dry run of 21 Dec 2026; not measured",
   },
 };
 

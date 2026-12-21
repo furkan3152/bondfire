@@ -11,10 +11,8 @@
 import {
   Account,
   Address,
-  BASE_FEE,
   Keypair,
   Operation,
-  TransactionBuilder,
   hash,
   inspectAuthEntry,
   rpc,
@@ -24,8 +22,17 @@ import {
 } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry, type ExternalSignature } from "./auth.ts";
-import { assembleWithMargin, type Chain, type SorobanResult, type TxSigner } from "./chain.ts";
+import {
+  assembleWithMargin,
+  diagnosticCodes,
+  type Chain,
+  type SorobanResult,
+  type TxSigner,
+} from "./chain.ts";
+
+export { diagnosticCodes };
 import { TransactionFailedError } from "./entry/failure.ts";
+import { passState, type PassState } from "./entry/time.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
 import { addr, bytes, i128, u128, u32 } from "./scval.ts";
@@ -114,23 +121,37 @@ export async function submitCampCallWith(
  * no retry.
  */
 export async function sendCampCall(
-  chain: Pick<Chain, "send">,
+  chain: Pick<Chain, "send"> & Partial<Pick<Chain, "nextLedger">>,
   envelope: () => Promise<Transaction>,
 ): Promise<SorobanResult> {
-  return againOnFootprintMiss(2, async () => chain.send(await envelope()));
+  return againOnFootprintMiss(
+    FOOTPRINT_TRIES,
+    async () => chain.send(await envelope()),
+    () => undefined,
+    () => chain.nextLedger?.() ?? Promise.resolve(),
+  );
 }
+
+/**
+ * Sends of one signed call while each fails with a footprint miss. Two
+ * misses in a row were seen on testnet when the pool changed in two
+ * consecutive ledgers, so one retry was not enough.
+ */
+export const FOOTPRINT_TRIES = 3;
 
 /**
  * Runs `submit` up to `tries` times while it fails with a footprint miss
  * ({@link TransactionFailedError} with `footprintMiss`): the transaction
  * reached the ledger and did nothing but spend its fee. Any other failure is
  * thrown at once, and so is the last miss. `onMiss` hears each miss that is
- * tried again.
+ * tried again; `pause` runs before each retry (the next ledger, so the new
+ * simulation does not read the ledger that just changed the pool).
  */
-async function againOnFootprintMiss(
+export async function againOnFootprintMiss(
   tries: number,
   submit: () => Promise<SorobanResult>,
   onMiss: (miss: TransactionFailedError) => void = () => undefined,
+  pause: () => Promise<void> = () => Promise.resolve(),
 ): Promise<SorobanResult> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -139,6 +160,7 @@ async function againOnFootprintMiss(
       if (!(error instanceof TransactionFailedError && error.footprintMiss)) throw error;
       if (attempt >= tries) throw error;
       onMiss(error);
+      await pause();
     }
   }
 }
@@ -156,17 +178,14 @@ export async function prepareCampCall(
 }
 
 /** One unsigned transaction invoking `call` from `feePayer` at `sequence`. */
-function buildCall(
+async function buildCall(
   chain: Chain,
   feePayer: string,
   sequence: string,
   call: ContractCall,
   auth?: xdr.SorobanAuthorizationEntry[],
-): Transaction {
-  return new TransactionBuilder(new Account(feePayer, sequence), {
-    fee: BASE_FEE,
-    networkPassphrase: chain.network.passphrase,
-  })
+): Promise<Transaction> {
+  return (await chain.builder(new Account(feePayer, sequence)))
     .addOperation(
       Operation.invokeContractFunction({
         contract: call.contract,
@@ -175,7 +194,6 @@ function buildCall(
         ...(auth === undefined ? {} : { auth }),
       }),
     )
-    .setTimeout(120)
     .build();
 }
 
@@ -193,7 +211,7 @@ export async function authorizeCampCall(
 ): Promise<xdr.SorobanAuthorizationEntry[]> {
   const account = await chain.rpc.getAccount(feePayer);
   const recording = await chain.rpc.simulateTransaction(
-    buildCall(chain, feePayer, account.sequenceNumber(), call),
+    await buildCall(chain, feePayer, account.sequenceNumber(), call),
   );
   if (rpc.Api.isSimulationError(recording)) throw new SimulationError(recording.error);
   const latest = (await chain.rpc.getLatestLedger()).sequence;
@@ -210,7 +228,9 @@ export async function authorizeCampCall(
 /**
  * Enforce-mode simulation of `call` with the signed `entries` (the camp's
  * `__check_auth` runs and is metered) on the fee payer's current sequence
- * number, then the assembled, unsigned transaction. Signs nothing.
+ * number, then the assembled, unsigned transaction. Signs nothing. The
+ * simulation waits out a contract change in its own ledger
+ * ({@link Chain.simulateSettled}).
  */
 export async function assembleCampCall(
   chain: Chain,
@@ -219,29 +239,12 @@ export async function assembleCampCall(
   entries: xdr.SorobanAuthorizationEntry[],
 ): Promise<Transaction> {
   const account = await chain.rpc.getAccount(feePayer);
-  const tx = buildCall(chain, feePayer, account.sequenceNumber(), call, entries);
-  const enforced = await chain.rpc.simulateTransaction(tx);
+  const tx = await buildCall(chain, feePayer, account.sequenceNumber(), call, entries);
+  const enforced = await chain.simulateSettled(tx);
   if (rpc.Api.isSimulationError(enforced)) {
     throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));
   }
   return assembleWithMargin(tx, enforced);
-}
-
-/** Contract error codes found in diagnostic events, innermost first. */
-export function diagnosticCodes(events: xdr.DiagnosticEvent[]): number[] {
-  const codes: number[] = [];
-  for (const ev of events) {
-    const text = JSON.stringify(ev.toXdrObject(), (_k, v: unknown) =>
-      typeof v === "bigint" ? v.toString() : v,
-    );
-    for (const m of text.matchAll(
-      /"contractCode":(\d+)|"contract":\{"code":(\d+)\}|"code":(\d+),"type":"sceContract"/g,
-    )) {
-      const n = Number(m[1] ?? m[2] ?? m[3]);
-      if (!codes.includes(n)) codes.push(n);
-    }
-  }
-  return codes;
 }
 
 /** A simulation that the contracts rejected, with the host's reason. */
@@ -414,9 +417,8 @@ export interface DeployProofs {
  * `submit` (which builds, simulates, signs and sends one transaction with
  * these arguments). A deploy that failed with a footprint miss is simulated
  * and sent again, up to {@link DEPLOY_TRIES} times, with the same signature
- * bytes, so LMS leaf 0 never signs twice (an LMS signature is randomized:
- * signing the same message again would be a second one-time signature of
- * that leaf). `onMiss` hears each miss that is tried again. Refuses proofs
+ * bytes, so LMS leaf 0 never signs twice. `onMiss` hears each miss that is
+ * tried again. Refuses proofs
  * whose LMS signature is not at leaf 0, and a camp at another address than
  * `camp`.
  */
@@ -496,4 +498,54 @@ export const calls = {
 export function minOutFloor(inAmount: bigint, maxPrice: bigint): bigint {
   const scaled = inAmount * 10_000_000n;
   return (scaled + maxPrice - 1n) / maxPrice;
+}
+
+/** A camp's keeper's pass as the chain holds it, with its state at `ledger`. */
+export interface PassView {
+  weeklyLimit: bigint;
+  maxPrice: bigint;
+  /** The vault refuses a keeper buy at or after this ledger. */
+  validUntil: number;
+  /** The swap guard refuses a keeper buy before this ledger; null when the guard has no rule. */
+  notBefore: number | null;
+  /** sha256 of the keeper's public key, hex. */
+  agentKeyHash: string;
+  buyRule: number;
+  payRule: number;
+  state: PassState;
+}
+
+/**
+ * Reads a camp's pass: the vault's `keeper()` and the swap guard's rule for
+ * its buy rule (`not_before`). Null when the camp has no keeper.
+ */
+export async function readPass(
+  chain: Pick<Chain, "read">,
+  camp: string,
+  swapGuard: string,
+  ledger: number,
+): Promise<PassView | null> {
+  const k = (await chain.read(camp, "keeper")) as {
+    weekly_limit: bigint;
+    max_price: bigint;
+    valid_until: number;
+    buy_rule: number;
+    pay_rule: number;
+    agent_key_hash: Uint8Array;
+  } | null;
+  if (!k) return null;
+  const rule = (await chain.read(swapGuard, "rule", [addr(camp), u32(k.buy_rule)])) as {
+    not_before: number;
+  } | null;
+  const notBefore = rule ? rule.not_before : null;
+  return {
+    weeklyLimit: k.weekly_limit,
+    maxPrice: k.max_price,
+    validUntil: k.valid_until,
+    notBefore,
+    agentKeyHash: [...k.agent_key_hash].map((b) => b.toString(16).padStart(2, "0")).join(""),
+    buyRule: k.buy_rule,
+    payRule: k.pay_rule,
+    state: passState({ validUntil: k.valid_until, notBefore }, ledger),
+  };
 }

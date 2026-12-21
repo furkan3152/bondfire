@@ -9,6 +9,7 @@ import {
   Keypair,
   SorobanDataBuilder,
   StrKey,
+  TransactionBuilder,
   scValToNative,
   xdr,
   type Operation,
@@ -26,15 +27,22 @@ import {
 } from "../../src/camp.ts";
 import { isFootprintMiss, type Chain, type SorobanResult, type TxSigner } from "../../src/chain.ts";
 import {
+  FEE_FLOAT,
   MemoryEntryStore,
+  SWEEP_FEE,
+  conversionAllowance,
+  percentOf,
+  toUnits,
   NAV_MAX_AGE,
   UNIT,
   TransactionFailedError,
+  TransactionTimeError,
   type ExitHold,
   type NavReading,
 } from "../../src/entry/index.ts";
 import {
   EntryWallet,
+  isPoolPriceRefusal,
   takeOutCalls,
   type DigestSigner,
   type EntryOwner,
@@ -81,6 +89,8 @@ class FakeChain {
   classicQuote: bigint | null = null;
   submit: (tx: unknown) => Promise<{ hash: string }> = () => Promise.resolve({ hash: "classic" });
   pathCalls = 0;
+  /** Whether the entry account has a USTRY trustline (read on mainnet only). */
+  ustryTrustline = true;
 
   readonly network = { passphrase: "Test SDF Network ; September 2015" };
 
@@ -263,6 +273,25 @@ class FakeChain {
     return Promise.resolve({ hash, ledger: this.ledger, returnValue: null });
   }
 
+  /** The `Chain` pipeline helpers the wallet calls (fee, time bounds, settled simulation). */
+  builder(account: Account): Promise<TransactionBuilder> {
+    return Promise.resolve(
+      new TransactionBuilder(account, {
+        fee: "100",
+        networkPassphrase: this.network.passphrase,
+      }).setTimeout(120),
+    );
+  }
+  inclusionFee = () => Promise.resolve("100");
+  networkNow = () => Promise.resolve(now());
+  timeRefusal = (kind: "late" | "early", hash: string | null = null) =>
+    new TransactionTimeError(kind, hash);
+  nextLedger = () => {
+    this.ledger++;
+    return Promise.resolve();
+  };
+  simulateSettled = (tx: Transaction) => Promise.resolve(this.simulate(tx));
+
   readonly rpc = {
     getLatestLedger: () => Promise.resolve({ sequence: this.ledger }),
     getAccount: (id: string) => Promise.resolve(new Account(id, this.seq.toString())),
@@ -285,6 +314,18 @@ class FakeChain {
           balance: units(this.balance(CFG.usdc, id)),
           is_authorized: true,
         },
+        // Mainnet USTRY is a classic asset: its balance is the trustline's.
+        ...(this.ustryTrustline
+          ? [
+              {
+                asset_type: "credit_alphanum12",
+                asset_code: USTRY.code,
+                asset_issuer: USTRY.issuer,
+                balance: units(this.balance(CFG.ustry, id)),
+                is_authorized: true,
+              },
+            ]
+          : []),
       ],
       data_attr: {},
     });
@@ -408,7 +449,11 @@ describe("Sell now at $X? (defect: sold the whole USTRY balance)", () => {
     chain.poolQuote = (b) => b / 2n;
     const { w } = wallet(chain);
     const r = await w.sell(2n * UNIT, 2n * UNIT);
-    expect(r).toEqual({ sold: false, offer: { bonds: 2n * UNIT, atLeast: (UNIT * 995n) / 1000n } });
+    expect(r).toEqual({
+      sold: false,
+      offer: { bonds: 2n * UNIT, atLeast: (UNIT * 995n) / 1000n },
+      reason: "price",
+    });
     await expect(w.sellNow({ bonds: 4n * UNIT, atLeast: UNIT })).rejects.toThrow(
       "The entry wallet holds less USTRY than this sale. Nothing was sold.",
     );
@@ -690,7 +735,7 @@ describe("owner call after a stale footprint (testnet tx a78b1b67...febfb)", () 
     expect((await store.loadPending()).entry).toBeNull();
   });
 
-  it("stops after the second miss and keeps the signed entry pending, unchanged", async () => {
+  it("stops after the third miss and keeps the signed entry pending, unchanged", async () => {
     const chain = new FakeChain();
     const worker = recordingKeyWorker();
     const { w, store } = wallet(chain, { signDigest: worker.sign });
@@ -701,17 +746,37 @@ describe("owner call after a stale footprint (testnet tx a78b1b67...febfb)", () 
       TransactionFailedError,
     );
     expect(worker.requests).toHaveLength(1);
-    expect(chain.ownerSent).toHaveLength(2);
+    expect(chain.ownerSent).toHaveLength(3);
     expect(chain.mark).toBe(5);
     const pending = (await store.loadPending()).entry;
     expect(pending?.auth).toEqual(sentAuth(chain)[0]);
 
-    // The next owner call resubmits that entry before any new leaf.
+    // The next owner call of the same request resubmits that entry before any new leaf.
     chain.beforeApply = () => undefined;
     const again = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
     expect(again.resubmitted).toBe(true);
     expect(worker.requests).toHaveLength(1);
-    expect(sentAuth(chain)[2]).toEqual(sentAuth(chain)[0]);
+    expect(sentAuth(chain)[3]).toEqual(sentAuth(chain)[0]);
+  });
+
+  it("finishPendingOwnerCall sends the waiting entry as signed, without a new signature", async () => {
+    const chain = new FakeChain();
+    const worker = recordingKeyWorker();
+    const { w, store } = wallet(chain, { signDigest: worker.sign });
+    expect(await w.finishPendingOwnerCall(CAMP)).toBeNull();
+    chain.beforeApply = () => {
+      chain.poolVersion++;
+    };
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toBeInstanceOf(
+      TransactionFailedError,
+    );
+    chain.beforeApply = () => undefined;
+    const done = await w.finishPendingOwnerCall(CAMP);
+    expect(done?.resubmitted).toBe(true);
+    expect(worker.requests).toHaveLength(1);
+    expect(sentAuth(chain)[3]).toEqual(sentAuth(chain)[0]);
+    expect((await store.loadPending()).entry).toBeNull();
+    expect(await w.finishPendingOwnerCall(CAMP)).toBeNull();
   });
 
   it("a failure that is not a footprint miss is not retried", async () => {
@@ -785,7 +850,7 @@ describe("script owner calls (submitCampCall) after a stale footprint", () => {
     expect(chain.usedNonces.size).toBe(1);
   });
 
-  it("stops after the second miss without signing again", async () => {
+  it("stops after the third miss without signing again", async () => {
     const chain = new FakeChain();
     const owner = countingSigner();
     chain.beforeApply = () => {
@@ -800,7 +865,7 @@ describe("script owner calls (submitCampCall) after a stale footprint", () => {
     ).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(TransactionFailedError);
     expect((failure as TransactionFailedError).footprintMiss).toBe(true);
-    expect(chain.ownerSent).toHaveLength(2);
+    expect(chain.ownerSent).toHaveLength(3);
     expect(owner.signs).toBe(1);
   });
 
@@ -846,7 +911,11 @@ describe("takeOutCalls: what a take-out signs", () => {
     const worker = recordingKeyWorker();
     const { w } = wallet(chain, { signDigest: worker.sign });
     const plan = await w.quoteTakeOut(CAMP, false);
-    await w.takeOut(CAMP, plan);
+    const steps: string[] = [];
+    const result = await w.takeOut(CAMP, plan, (s) => steps.push(s.step));
+    // Each landed transfer is reported as it lands, in order.
+    expect(steps).toEqual(["bonds", "fuel"]);
+    expect(result.bondsOut).not.toBeNull();
     const expected = takeOutCalls(CFG, CAMP, ENTRY, plan);
     const xdrOf = (c: ContractCall | null | undefined) =>
       c === null || c === undefined
@@ -871,5 +940,333 @@ describe("takeOutCalls: what a take-out signs", () => {
     expect(new Set(worker.requests.map((r) => r.leaf)).size).toBe(2);
     expect(chain.balance(CFG.ustry, ENTRY)).toBe(3n * UNIT);
     expect(chain.balance(CFG.usdc, CAMP)).toBe(0n);
+  });
+});
+
+/** Makes the fake's classic submit apply a conversion (strict-send XLM -> USDC at `destMin`), fee 1,000 stroops. */
+function applyConversions(chain: FakeChain): void {
+  chain.submit = (tx) => {
+    const op = (tx as Transaction).operations[0];
+    if (op?.type !== "pathPaymentStrictSend") return Promise.resolve({ hash: "classic" });
+    chain.xlm -= toUnits(op.sendAmount) + 1_000n;
+    chain.set(CFG.usdc, ENTRY, chain.balance(CFG.usdc, ENTRY) + toUnits(op.destMin));
+    return Promise.resolve({ hash: "conversion" });
+  };
+}
+
+describe("a deposit below the room under the cap is swept", () => {
+  // Minimum balance of the fake account: (2 + 2 subentries) x 0.5 = 2 XLM.
+  const MIN = 2n * UNIT;
+
+  it("converts the XLM it can, then sweeps the USDC into the camp", async () => {
+    const chain = new FakeChain();
+    applyConversions(chain);
+    // 4 XLM above the float and the conversion's allowance; the target needs 10.
+    chain.xlm = MIN + FEE_FLOAT + conversionAllowance("testnet") + 4n * UNIT;
+    chain.classicQuote = 2n * UNIT;
+    const { w } = wallet(chain);
+    const r = await w.convertAndSweep(CAMP);
+    expect(r.convert).toBe("conversion");
+    expect(r.skipped).toBeNull();
+    expect(sweeps(chain)).toHaveLength(1);
+    expect(chain.balance(CFG.usdc, CAMP)).toBe(percentOf(2n * UNIT, 99n));
+    expect(chain.balance(CFG.usdc, ENTRY)).toBe(0n);
+    // The float is untouched by the conversion's fee.
+    expect(chain.xlm - MIN - FEE_FLOAT).toBe(SWEEP_FEE.testnet);
+  });
+
+  it("a wallet left 100 stroops short of the old allowance recovers on the next poll", async () => {
+    const chain = new FakeChain();
+    applyConversions(chain);
+    // Testnet entry GABJA6SZ... after its conversions: 4.5999900 XLM with 1 subentry.
+    chain.xlm = MIN + FEE_FLOAT + UNIT / 10n - 100n;
+    chain.set(CFG.usdc, ENTRY, 40n * UNIT);
+    const { w } = wallet(chain);
+    const r = await w.convertAndSweep(CAMP);
+    expect(r.sweep).not.toBeNull();
+    expect(chain.balance(CFG.usdc, CAMP)).toBe(40n * UNIT);
+  });
+
+  it("still keeps the float: no sweep without the sweep's fee bound above it", async () => {
+    const chain = new FakeChain();
+    chain.xlm = MIN + FEE_FLOAT + SWEEP_FEE.testnet - 1n;
+    chain.set(CFG.usdc, ENTRY, 5n * UNIT);
+    const { w } = wallet(chain);
+    expect((await w.convertAndSweep(CAMP)).sweep).toBeNull();
+    expect(sweeps(chain)).toHaveLength(0);
+  });
+});
+
+describe("entry wallet bonds on mainnet come from the trustline", () => {
+  it("reads 0 without a trustline instead of an asset-contract error", async () => {
+    const chain = new FakeChain();
+    chain.ustryTrustline = false;
+    chain.read = () => Promise.reject(new Error("HostError: Error(Contract, #13)"));
+    const { w } = wallet(chain, { network: "mainnet" });
+    expect(await w.entryBondBalance()).toBe(0n);
+  });
+
+  it("reads the trustline's balance on mainnet and the contract on testnet", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 7n * UNIT);
+    expect(await wallet(chain, { network: "mainnet" }).w.entryBondBalance()).toBe(7n * UNIT);
+    chain.ustryTrustline = false;
+    expect(await wallet(chain, { network: "testnet" }).w.entryBondBalance()).toBe(7n * UNIT);
+  });
+
+  it("a mainnet take-out without the trustline is refused before any signature", async () => {
+    const chain = new FakeChain();
+    chain.ustryTrustline = false;
+    chain.set(CFG.ustry, CAMP, 2n * UNIT);
+    const worker = recordingKeyWorker();
+    const { w } = wallet(chain, { network: "mainnet", signDigest: worker.sign });
+    const plan = await w.quoteTakeOut(CAMP, false);
+    await expect(w.takeOut(CAMP, plan)).rejects.toThrow(/cannot receive USTRY/);
+    expect(worker.requests).toHaveLength(0);
+  });
+});
+
+describe("a failed sale says why", () => {
+  const setup = () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 3n * UNIT);
+    return chain;
+  };
+
+  it("a network failure is not a price miss; the bonds stay and the offer remains", async () => {
+    const chain = setup();
+    chain.gate = () => Promise.reject(new TypeError("Failed to fetch"));
+    const r = await wallet(chain).w.sell(UNIT, UNIT / 2n);
+    expect(r).toMatchObject({ sold: false, reason: "failed", error: "Failed to fetch" });
+    expect(r.sold ? null : r.offer?.bonds).toBe(UNIT);
+    expect(chain.balance(CFG.ustry, ENTRY)).toBe(3n * UNIT);
+  });
+
+  it("the pool's out_min refusal (#2006) is a price miss", async () => {
+    const chain = setup();
+    chain.gate = () =>
+      Promise.reject(new Error("simulation failed: HostError: Error(Contract, #2006)"));
+    expect(await wallet(chain).w.sell(UNIT, UNIT / 2n)).toMatchObject({
+      sold: false,
+      reason: "price",
+    });
+  });
+
+  it("a quote below the minimum is a price miss without trying", async () => {
+    const chain = setup();
+    chain.poolQuote = (b) => b / 4n;
+    expect(await wallet(chain).w.sell(UNIT, UNIT / 2n)).toMatchObject({
+      sold: false,
+      reason: "price",
+    });
+    expect(swaps(chain)).toHaveLength(0);
+  });
+
+  it("bonds that left after a failed send may have sold: unknown, not failed", async () => {
+    const chain = setup();
+    chain.gate = () => {
+      chain.set(CFG.ustry, ENTRY, 2n * UNIT);
+      return Promise.reject(new Error("transaction ab ended NOT_FOUND"));
+    };
+    expect(await wallet(chain).w.sell(UNIT, UNIT / 2n)).toMatchObject({
+      sold: false,
+      reason: "unknown",
+    });
+  });
+
+  it("a swap that failed on chain with the pool's 2006 is a price miss", async () => {
+    const chain = setup();
+    // The price moved between the simulation and the ledger (testnet
+    // transaction 2279be98...ff35e failed this way).
+    chain.gate = () => Promise.reject(new TransactionFailedError("ab".repeat(32), false, [2006]));
+    const r = await wallet(chain).w.sell(UNIT, UNIT / 2n);
+    expect(r).toMatchObject({ sold: false, reason: "price" });
+    expect(r.sold ? null : r.offer?.bonds).toBe(UNIT);
+  });
+
+  it("a swap that failed on chain for another reason is not a price miss", async () => {
+    const chain = setup();
+    chain.gate = () => Promise.reject(new TransactionFailedError("ab".repeat(32), false, [10]));
+    expect(await wallet(chain).w.sell(UNIT, UNIT / 2n)).toMatchObject({
+      sold: false,
+      reason: "failed",
+    });
+  });
+
+  it("isPoolPriceRefusal reads the pool's 2006 from a simulation or a failed transaction", () => {
+    expect(isPoolPriceRefusal(new Error("HostError: Error(Contract, #2006)"))).toBe(true);
+    expect(isPoolPriceRefusal(new Error("HostError: Error(Contract, #2005)"))).toBe(false);
+    expect(isPoolPriceRefusal(new TransactionFailedError("ab"))).toBe(false);
+    expect(isPoolPriceRefusal(new TransactionFailedError("ab", false, [2006]))).toBe(true);
+    expect(isPoolPriceRefusal(new TransactionFailedError("ab", false, [10, 2006]))).toBe(false);
+    expect(isPoolPriceRefusal("Error(Contract, #2006)")).toBe(false);
+  });
+});
+
+describe("a pending owner request the UI can read and the hold", () => {
+  const transferArgs = (token: string, amount: bigint) =>
+    calls.transfer(token, CAMP, ENTRY, amount).args.map((a) => a.toXdr("base64"));
+
+  it("returns what is waiting and until which ledger", async () => {
+    const chain = new FakeChain();
+    const { w, store } = wallet(chain);
+    const call = { contract: CFG.ustry, method: "transfer", args: transferArgs(CFG.ustry, UNIT) };
+    await store.savePending({
+      entry: { leaf: 5, expiration: chain.ledger + 30, auth: ["x"], call },
+      expiredUnlanded: 0,
+    });
+    const p = await w.pendingOwnerCall(CAMP);
+    expect(p).toMatchObject({ call, leaf: 5, expiration: chain.ledger + 30, published: false });
+    // About 30 ledgers of 5 s from now.
+    expect(Math.abs((p?.expiresAt ?? 0) - Date.now() - 150_000)).toBeLessThan(5_000);
+  });
+
+  it("a take-out whose bond transfer expired unlanded clears the exit hold", async () => {
+    const chain = new FakeChain();
+    const { w, store } = wallet(chain);
+    const call = { contract: CFG.ustry, method: "transfer", args: transferArgs(CFG.ustry, UNIT) };
+    await store.savePending({
+      entry: { leaf: 5, expiration: chain.ledger - 1, auth: ["x"], call },
+      expiredUnlanded: 0,
+    });
+    await store.saveHold({
+      since: 1,
+      reason: "takeout",
+      pendingSale: { bonds: UNIT, atLeast: UNIT / 2n, baseline: 0n },
+    });
+    expect(await w.pendingOwnerCall(CAMP)).toBeNull();
+    expect(await store.loadHold()).toBeNull();
+    expect((await store.loadPending()).expiredUnlanded).toBe(1);
+  });
+
+  it("an expired bond transfer keeps the hold, without its sale, while earlier proceeds are in the entry wallet", async () => {
+    for (const [token, amount] of [
+      [CFG.usdc, 3n * UNIT], // an earlier take-out sold to USDC
+      [CFG.ustry, UNIT], // an earlier take-out kept as bonds
+    ] as const) {
+      const chain = new FakeChain();
+      chain.set(token, ENTRY, amount);
+      const { w, store } = wallet(chain);
+      const call = {
+        contract: CFG.ustry,
+        method: "transfer",
+        args: transferArgs(CFG.ustry, 2n * UNIT),
+      };
+      await store.savePending({
+        entry: { leaf: 7, expiration: chain.ledger - 1, auth: ["x"], call },
+        expiredUnlanded: 0,
+      });
+      await store.saveHold({
+        since: 1,
+        reason: "takeout",
+        pendingSale: {
+          bonds: 2n * UNIT,
+          atLeast: UNIT,
+          baseline: token === CFG.ustry ? amount : 0n,
+        },
+      });
+      expect(await w.pendingOwnerCall(CAMP)).toBeNull();
+      expect(await store.loadHold()).toEqual({ since: 1, reason: "takeout" });
+    }
+  });
+
+  it("keeps the hold when an expired fuel transfer leaves taken-out money in the entry wallet", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 2n * UNIT); // the bonds of the same take-out landed
+    const { w, store } = wallet(chain);
+    const call = { contract: CFG.usdc, method: "transfer", args: transferArgs(CFG.usdc, UNIT) };
+    await store.savePending({
+      entry: { leaf: 6, expiration: chain.ledger - 1, auth: ["x"], call },
+      expiredUnlanded: 0,
+    });
+    await store.saveHold({ since: 1, reason: "sale" });
+    await w.pendingOwnerCall(CAMP);
+    expect(await store.loadHold()).not.toBeNull();
+  });
+});
+
+describe("entry bonds: sell now, or move back into camp", () => {
+  it("offers every bond the entry wallet holds, from its live balance", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 4n * UNIT);
+    const { w } = wallet(chain);
+    expect(await w.entryBondOffer()).toEqual({
+      bonds: 4n * UNIT,
+      atLeast: (4n * UNIT * 995n) / 1000n,
+    });
+    chain.set(CFG.ustry, ENTRY, 0n);
+    expect(await w.entryBondOffer()).toBeNull();
+  });
+
+  it("moves every bond back into the own camp and ends a hold with nothing left", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 4n * UNIT);
+    const { w, store } = wallet(chain);
+    await store.saveHold({
+      since: 1,
+      reason: "takeout",
+      pendingSale: { bonds: 4n * UNIT, atLeast: null, baseline: 0n },
+    });
+    const r = await w.moveBondsToCamp(CAMP);
+    expect(r.bonds).toBe(4n * UNIT);
+    expect(chain.balance(CFG.ustry, CAMP)).toBe(4n * UNIT);
+    expect(chain.balance(CFG.ustry, ENTRY)).toBe(0n);
+    expect(await store.loadHold()).toBeNull();
+    await expect(w.moveBondsToCamp(CAMP)).rejects.toThrow(/holds no bonds/);
+    await expect(w.moveBondsToCamp(contract())).rejects.toThrow(/Not this key's camp/);
+  });
+
+  it("keeps the hold, without the sale, while USDC is still in the entry wallet", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, UNIT);
+    chain.set(CFG.usdc, ENTRY, UNIT);
+    const { w, store } = wallet(chain);
+    await store.saveHold({
+      since: 1,
+      reason: "takeout",
+      pendingSale: { bonds: UNIT, atLeast: null, baseline: 0n },
+    });
+    await w.moveBondsToCamp(CAMP);
+    expect(await store.loadHold()).toEqual({ since: 1, reason: "takeout" });
+  });
+});
+
+describe("what a send to an exchange moves and what stays", () => {
+  const MIN = 2n * UNIT;
+
+  it("As USDC: the XLM above reserve and float, and all USDC; reserve, float and bonds stay", async () => {
+    const chain = new FakeChain();
+    chain.xlm = MIN + FEE_FLOAT + 10n * UNIT;
+    chain.set(CFG.usdc, ENTRY, 5n * UNIT);
+    chain.set(CFG.ustry, ENTRY, UNIT);
+    const p = await wallet(chain).w.previewExchangeSend(false);
+    expect(p).toEqual({
+      sent: { xlm: 10n * UNIT, usdc: 5n * UNIT },
+      reaches: { xlmAtLeast: 10n * UNIT, xlmQuoted: 10n * UNIT, usdc: 5n * UNIT },
+      stays: { xlm: MIN + FEE_FLOAT, bonds: UNIT },
+      anything: true,
+      route: true,
+    });
+  });
+
+  it("As XLM: the USDC's XLM at the quote and at the 98% minimum", async () => {
+    const chain = new FakeChain();
+    chain.xlm = MIN + FEE_FLOAT + 10n * UNIT;
+    chain.set(CFG.usdc, ENTRY, 5n * UNIT);
+    chain.classicQuote = 20n * UNIT;
+    const p = await wallet(chain).w.previewExchangeSend(true);
+    expect(p.reaches).toEqual({
+      xlmAtLeast: 10n * UNIT + (20n * UNIT * 98n) / 100n,
+      xlmQuoted: 30n * UNIT,
+      usdc: 0n,
+    });
+  });
+
+  it("says when there is nothing to send, without throwing", async () => {
+    const chain = new FakeChain();
+    chain.xlm = MIN + FEE_FLOAT;
+    const p = await wallet(chain).w.previewExchangeSend(true);
+    expect(p.anything).toBe(false);
+    expect(p.stays.xlm).toBe(MIN + FEE_FLOAT);
   });
 });

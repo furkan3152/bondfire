@@ -1,5 +1,6 @@
 {
   "name": "@bondfire/core",
+  "description": "Keys, LMS and ML-DSA-65 signers, auth digest, transaction pipeline and entry wallet for Bondfire",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",

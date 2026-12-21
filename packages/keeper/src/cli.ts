@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
-import { Keypair, Operation, Asset, TransactionBuilder, BASE_FEE } from "@stellar/stellar-sdk";
+import { Account, Asset, Keypair, Operation } from "@stellar/stellar-sdk";
 import {
   Chain,
   NETWORKS,
@@ -57,18 +57,29 @@ import { runKeeper, submitBuy } from "./keeper.ts";
 import { DecisionLog } from "./log.ts";
 import { LedgerClock, campWaiting, latestLedger, quote, readCamp } from "./reader.ts";
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: {
-    network: { type: "string", default: "testnet" },
-    camp: { type: "string" },
-    amount: { type: "string" },
-    "log-dir": { type: "string", default: "decision-log" },
-    "buys-per-run": { type: "string", default: "20" },
-    "model-calls": { type: "string", default: "20" },
-    agent: { type: "string", default: "local" },
-  },
-});
+const USAGE =
+  "usage: stellar bondfire <run|status|quote|buy|grant-local> [--network testnet] [--camp C...] [--amount 2.5]";
+
+function args() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        network: { type: "string", default: "testnet" },
+        camp: { type: "string" },
+        amount: { type: "string" },
+        "log-dir": { type: "string", default: "decision-log" },
+        "buys-per-run": { type: "string", default: "20" },
+        "model-calls": { type: "string", default: "20" },
+        agent: { type: "string", default: "local" },
+      },
+    });
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`);
+    process.exit(2);
+  }
+}
+const { positionals, values } = args();
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const usdc = toDecimal;
@@ -269,10 +280,9 @@ async function cmdGrantLocal(): Promise<void> {
   ) as { assets: { usdcIssuer: string } };
   const usdcAsset = new Asset("USDC", issuer.assets.usdcIssuer);
   const account = await chain.horizon.loadAccount(entry.publicKey());
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: chain.network.passphrase,
-  })
+  const tx = (
+    await chain.builder(new Account(account.accountId(), account.sequenceNumber()), "classic")
+  )
     .addOperation(Operation.changeTrust({ asset: usdcAsset }))
     .addOperation(
       Operation.pathPaymentStrictSend({
@@ -283,7 +293,6 @@ async function cmdGrantLocal(): Promise<void> {
         destMin: "0.0000001",
       }),
     )
-    .setTimeout(120)
     .build();
   tx.sign(entry);
   await chain.horizon.submitTransaction(tx);
@@ -363,14 +372,33 @@ const commands: Record<string, () => Promise<void>> = {
 
 const command = commands[positionals[0] ?? ""];
 if (!command) {
-  out(
-    "usage: stellar bondfire <run|status|quote|buy|grant-local> [--network testnet] [--camp C...] [--amount 2.5]",
-  );
+  out(USAGE);
   process.exit(positionals.length === 0 ? 0 : 2);
 }
+
+/** One readable line for the failures a user can cause or fix: no record, not a camp, no network. */
+function describe(error: unknown): string {
+  const message = error instanceof Error ? error.message : JSON.stringify(error);
+  const code = (e: unknown) => (e as { code?: unknown } | null)?.code;
+  if (code(error) === "ENOENT" && message.includes("config/")) {
+    return `no deployment record config/${values.network}.json yet`;
+  }
+  if (message.includes("MissingValue") && values.camp !== undefined) {
+    return `${values.camp} is not a Bondfire camp`;
+  }
+  const cause = (error as { cause?: unknown } | null)?.cause;
+  const offline = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "ERR_NETWORK"];
+  if (
+    message === "fetch failed" ||
+    offline.includes(String(code(error))) ||
+    offline.includes(String(code(cause)))
+  ) {
+    return "could not reach the Stellar network: check your network or proxy and run it again";
+  }
+  return message;
+}
+
 command().catch((error: unknown) => {
-  process.stderr.write(
-    `error: ${error instanceof Error ? error.message : JSON.stringify(error)}\n`,
-  );
+  process.stderr.write(`error: ${describe(error)}\n`);
   process.exit(1);
 });

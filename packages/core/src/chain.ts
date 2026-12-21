@@ -6,6 +6,7 @@
 import {
   Address,
   BASE_FEE,
+  type Account,
   Horizon,
   Keypair,
   Networks,
@@ -18,7 +19,9 @@ import {
   type xdr,
 } from "@stellar/stellar-sdk";
 
-import { TransactionFailedError } from "./entry/failure.ts";
+import { TransactionFailedError, TransactionTimeError } from "./entry/failure.ts";
+import { CLASSIC_TX_FEE } from "./entry/reserve.ts";
+import { LEDGER_SECONDS } from "./entry/time.ts";
 import { fromHex, toHex } from "./hex.ts";
 
 import type { Network } from "./keys.ts";
@@ -110,6 +113,61 @@ export function assembleWithMargin(
   return rpc
     .assembleTransaction(tx, { ...sim, transactionData, minResourceFee: raised.toString() })
     .build();
+}
+
+/** Seconds a transaction stays valid after the network's current time. */
+export const TX_VALID_SECONDS = 120;
+
+/**
+ * The inclusion fee (stroops) of every classic transaction: ten times the
+ * protocol minimum of 100. Without surge pricing the network charges only
+ * the minimum; under surge pricing this keeps a conversion or a send to an
+ * exchange from being the first transaction left out of a full ledger.
+ */
+export const CLASSIC_FEE = Number(CLASSIC_TX_FEE);
+
+/** Lowest and highest Soroban inclusion fee (stroops) offered; see {@link sorobanInclusionFee}. */
+export const SOROBAN_INCLUSION_FEE = { min: 100, max: 10_000 } as const;
+
+/**
+ * The Soroban inclusion fee to offer: the 90th percentile of recent Soroban
+ * inclusion fees (RPC `getFeeStats`), at least {@link SOROBAN_INCLUSION_FEE}
+ * `min` and at most its `max` (0.001 XLM). Null or unreadable stats give the
+ * minimum.
+ */
+export function sorobanInclusionFee(p90: string | null | undefined): number {
+  const n = Number(p90);
+  if (p90 === null || p90 === undefined || !Number.isFinite(n)) return SOROBAN_INCLUSION_FEE.min;
+  return Math.min(Math.max(Math.ceil(n), SOROBAN_INCLUSION_FEE.min), SOROBAN_INCLUSION_FEE.max);
+}
+
+/** How long a network-time reading is reused before it is read again. */
+const NETWORK_TIME_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * How far a device clock ahead of the network time may extend a
+ * transaction's upper time bound (seconds). The later of the two times is
+ * used, so a network reading that is behind does not make a transaction
+ * too late; this cap keeps a clock that is far ahead from making a
+ * transaction valid, and polled, for hours.
+ */
+export const DEVICE_AHEAD_MAX_SECONDS = 600;
+
+/** A device clock this far from the network time (ms) is named in a {@link TransactionTimeError}. */
+const CLOCK_OFF_MS = 60 * 1000;
+/** How long a fee-stats reading is reused. */
+const FEE_STATS_TTL_MS = 60 * 1000;
+/** Simulations of one call while a contract it reads changed in the simulated ledger. */
+export const SETTLE_SIMULATIONS = 4;
+
+/**
+ * The contract instances in a simulation's footprint, read-only and
+ * read-write.
+ */
+export function footprintInstances(data: SorobanDataBuilder): xdr.LedgerKey[] {
+  return [...data.getReadOnly(), ...data.getReadWrite()].filter(
+    (k) => k.type === "contractData" && k.contractData.key.type === "scvLedgerKeyContractInstance",
+  );
 }
 
 /** Tries of one RPC read before its refusal is thrown. */
@@ -225,6 +283,9 @@ class RetryingRpcServer extends rpc.Server {
 export class Chain {
   readonly rpc: rpc.Server;
   readonly horizon: Horizon.Server;
+  /** Network time minus device time, ms, and when it was read (device ms). */
+  private clock: { offsetMs: number; readAt: number } | null = null;
+  private fees: { inclusion: number; readAt: number } | null = null;
 
   constructor(
     readonly network: NetworkSettings,
@@ -235,9 +296,136 @@ export class Chain {
     this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp });
   }
 
-  /** Simulates `tx` and assembles it with the instruction margin; throws on a simulation error. */
+  /**
+   * The network's time, Unix seconds: the device clock corrected by the
+   * offset to the latest ledger's close time on Horizon, read at most every
+   * five minutes. When Horizon's latest ledger is behind the RPC server's,
+   * the missing ledgers are added at {@link LEDGER_SECONDS} each, so a
+   * Horizon that lags does not hold the time back. A ledger's close time is
+   * at most a few seconds old, so the result errs early. Falls back to the
+   * device clock when Horizon cannot be read.
+   */
+  async networkNow(): Promise<number> {
+    const fresh = this.clock !== null && Date.now() - this.clock.readAt < NETWORK_TIME_TTL_MS;
+    if (!fresh) {
+      try {
+        const [page, latest] = await Promise.all([
+          this.horizon.ledgers().order("desc").limit(1).call(),
+          this.rpc.getLatestLedger().catch(() => null),
+        ]);
+        const record = page.records[0];
+        const closed = Date.parse(record?.closed_at ?? "");
+        if (record !== undefined && Number.isFinite(closed)) {
+          const behind = latest === null ? 0 : Math.max(0, latest.sequence - record.sequence);
+          const now = closed + behind * LEDGER_SECONDS * 1000;
+          this.clock = { offsetMs: now - Date.now(), readAt: Date.now() };
+        }
+      } catch {
+        // Keep the last offset, or none: the device clock is used.
+      }
+    }
+    return Math.floor((Date.now() + (this.clock?.offsetMs ?? 0)) / 1000);
+  }
+
+  /**
+   * Time bounds for a new transaction: valid from now until `seconds` after
+   * the later of the network's time ({@link networkNow}) and the device
+   * clock, the device clock counting for at most
+   * {@link DEVICE_AHEAD_MAX_SECONDS} ahead of the network. A device clock
+   * that is behind, or a network reading that is behind, does not make
+   * every transaction too late.
+   */
+  async timeBounds(seconds = TX_VALID_SECONDS): Promise<{ minTime: number; maxTime: number }> {
+    const network = await this.networkNow();
+    const device = Math.floor(Date.now() / 1000);
+    const now = Math.min(Math.max(network, device), network + DEVICE_AHEAD_MAX_SECONDS);
+    return { minTime: 0, maxTime: now + seconds };
+  }
+
+  /**
+   * The {@link TransactionTimeError} for a refusal Stellar gave for a
+   * transaction's time bounds. Drops the network-time reading, so the next
+   * transaction reads it again, and names the device clock only when it is
+   * more than a minute away from the network's time.
+   */
+  timeRefusal(kind: "late" | "early", hash: string | null = null): TransactionTimeError {
+    const clockOff = this.clock !== null && Math.abs(this.clock.offsetMs) > CLOCK_OFF_MS;
+    this.clock = null;
+    return new TransactionTimeError(kind, hash, clockOff);
+  }
+
+  /** The Soroban inclusion fee to offer now ({@link sorobanInclusionFee}), stroops, as a string. */
+  async inclusionFee(): Promise<string> {
+    if (this.fees === null || Date.now() - this.fees.readAt >= FEE_STATS_TTL_MS) {
+      let p90: string | null;
+      try {
+        p90 = (await this.rpc.getFeeStats()).sorobanInclusionFee.p90;
+      } catch {
+        p90 = null;
+      }
+      this.fees = { inclusion: sorobanInclusionFee(p90), readAt: Date.now() };
+    }
+    return String(this.fees.inclusion);
+  }
+
+  /** Waits until the RPC server's latest ledger is at least `ledger` (about 15 s at most). */
+  async waitForLedger(ledger: number, attempts = 15, delayMs = 1_000): Promise<void> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if ((await this.rpc.getLatestLedger()).sequence >= ledger) return;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+
+  /** Waits for the ledger after the latest one. */
+  async nextLedger(): Promise<void> {
+    await this.waitForLedger((await this.rpc.getLatestLedger()).sequence + 1);
+  }
+
+  /**
+   * Simulates `tx` and, while a contract instance in its footprint was last
+   * changed in the very ledger the simulation ran on, waits for the next
+   * ledger and simulates again (at most {@link SETTLE_SIMULATIONS} times).
+   *
+   * Why: the testnet pool's `get_reserves` simulated in a ledger in which the
+   * pool itself changed returns a shorter footprint (the pool instance only)
+   * than one simulated a ledger later (the pool, both token instances and
+   * the pool's token balances). A transaction can only be applied in a later
+   * ledger, so one built from the short simulation fails on chain with
+   * "trying to access contract instance outside of the footprint"
+   * (testnet transactions 2528e9cb...8ef3 and 0ab85dff...89e9, a keeper's
+   * pass; 27 of 27 probes at delta 0 were short, 42 of 43 later ones full).
+   * Every call that reads the pool (the keeper's pass, a keeper buy, a sale)
+   * goes through here. RPC nodes are not always in step, so this lowers the
+   * miss rate; the footprint-miss retry ({@link isFootprintMiss}) remains.
+   */
+  async simulateSettled(tx: Transaction): Promise<rpc.Api.SimulateTransactionResponse> {
+    for (let attempt = 1; ; attempt++) {
+      const sim = await this.rpc.simulateTransaction(tx);
+      if (!rpc.Api.isSimulationSuccess(sim) || attempt >= SETTLE_SIMULATIONS) return sim;
+      const keys = footprintInstances(sim.transactionData);
+      if (keys.length === 0) return sim;
+      const { entries } = await this.rpc.getLedgerEntries(...keys);
+      const touched = entries.some((e) => (e.lastModifiedLedgerSeq ?? 0) >= sim.latestLedger);
+      if (!touched) return sim;
+      await this.waitForLedger(sim.latestLedger + 1);
+    }
+  }
+
+  /** A new transaction builder from `account` with the network's fee and time bounds. */
+  async builder(
+    account: Account,
+    kind: "soroban" | "classic" = "soroban",
+  ): Promise<TransactionBuilder> {
+    return new TransactionBuilder(account, {
+      fee: kind === "classic" ? String(CLASSIC_FEE) : await this.inclusionFee(),
+      networkPassphrase: this.network.passphrase,
+      timebounds: await this.timeBounds(),
+    });
+  }
+
+  /** Simulates `tx` ({@link simulateSettled}) and assembles it with the instruction margin; throws on a simulation error. */
   async prepare(tx: Transaction): Promise<Transaction> {
-    const sim = await this.rpc.simulateTransaction(tx);
+    const sim = await this.simulateSettled(tx);
     if (rpc.Api.isSimulationError(sim)) throw new Error(`simulation failed: ${sim.error}`);
     if (!rpc.Api.isSimulationSuccess(sim)) throw new Error("simulation returned no result");
     return assembleWithMargin(tx, sim);
@@ -287,13 +475,7 @@ export class Chain {
    */
   async submitSoroban(source: Keypair, operation: xdr.Operation): Promise<SorobanResult> {
     const account = await this.rpc.getAccount(source.publicKey());
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.network.passphrase,
-    })
-      .addOperation(operation)
-      .setTimeout(120)
-      .build();
+    const tx = (await this.builder(account)).addOperation(operation).build();
     const prepared = await this.prepare(tx);
     prepared.sign(source);
     return this.send(prepared);
@@ -302,13 +484,7 @@ export class Chain {
   /** Like {@link submitSoroban}, with the envelope signed by `signer` (e.g. a key worker). */
   async submitSorobanWith(signer: TxSigner, operation: xdr.Operation): Promise<SorobanResult> {
     const account = await this.rpc.getAccount(signer.publicKey());
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.network.passphrase,
-    })
-      .addOperation(operation)
-      .setTimeout(120)
-      .build();
+    const tx = (await this.builder(account)).addOperation(operation).build();
     const prepared = await this.prepare(tx);
     return this.send(await signer.signTransaction(prepared));
   }
@@ -326,25 +502,44 @@ export class Chain {
     );
   }
 
-  /** Sends a signed transaction and waits for its final status. */
+  /**
+   * Sends a signed transaction and waits for its final status, for as long
+   * as its time bound lasts plus a few ledgers, so an outcome is reported
+   * unknown only once the transaction can no longer land.
+   */
   async send(tx: Transaction): Promise<SorobanResult> {
     const sent = await this.rpc.sendTransaction(tx);
     if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
+      const code = sent.errorResult?.result.type;
+      if (code === "txTooLate" || code === "txTooEarly") {
+        throw this.timeRefusal(code === "txTooLate" ? "late" : "early", sent.hash);
+      }
       const detail = sent.errorResult
         ? ` ${JSON.stringify(sent.errorResult.toXdrObject(), (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))}`
         : "";
       throw new Error(`send failed (${sent.status}) for ${sent.hash}${detail}`);
     }
-    const final = await this.rpc.pollTransaction(sent.hash, { attempts: 60 });
+    const final = await this.rpc.pollTransaction(sent.hash, {
+      attempts: await this.pollAttempts(tx),
+    });
     if (final.status === rpc.Api.GetTransactionStatus.FAILED) {
-      // An RPC that omits the diagnostic events gives `footprintMiss: false`,
-      // so such a failure is never retried.
-      throw new TransactionFailedError(sent.hash, isFootprintMiss(final.diagnosticEventsXdr ?? []));
+      // An RPC that omits the diagnostic events gives `footprintMiss: false`
+      // and no contract codes, so such a failure is never retried and never
+      // read as a price refusal.
+      const events = final.diagnosticEventsXdr ?? [];
+      throw new TransactionFailedError(sent.hash, isFootprintMiss(events), diagnosticCodes(events));
     }
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       throw new Error(`transaction ${sent.hash} ended ${final.status}`);
     }
     return { hash: sent.hash, ledger: final.ledger, returnValue: final.returnValue ?? null };
+  }
+
+  /** One-second polls until `tx`'s upper time bound has passed, plus 20 (at least 30). */
+  private async pollAttempts(tx: Transaction): Promise<number> {
+    const maxTime = Number(tx.timeBounds?.maxTime ?? 0);
+    if (maxTime === 0) return 60;
+    return Math.max(30, maxTime - (await this.networkNow()) + 20);
   }
 
   /** Read-only call: simulates `method` on `contract` and decodes the result. */
@@ -463,6 +658,23 @@ function wireStrings(v: WireVal | undefined): string[] {
   if (v.type === SCV_STRING && v.str !== undefined) return [v.str.toString()];
   if (v.type === SCV_VEC && Array.isArray(v.vec)) return v.vec.flatMap(wireStrings);
   return [];
+}
+
+/** Contract error codes found in diagnostic events, innermost first. */
+export function diagnosticCodes(events: xdr.DiagnosticEvent[]): number[] {
+  const codes: number[] = [];
+  for (const ev of events) {
+    const text = JSON.stringify(ev.toXdrObject(), (_k, v: unknown) =>
+      typeof v === "bigint" ? v.toString() : v,
+    );
+    for (const m of text.matchAll(
+      /"contractCode":(\d+)|"contract":\{"code":(\d+)\}|"code":(\d+),"type":"sceContract"/g,
+    )) {
+      const n = Number(m[1] ?? m[2] ?? m[3]);
+      if (!codes.includes(n)) codes.push(n);
+    }
+  }
+  return codes;
 }
 
 /**

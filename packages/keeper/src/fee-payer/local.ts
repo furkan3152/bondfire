@@ -8,6 +8,7 @@
  * other failure after sending is an {@link OutcomeUnknownError}.
  */
 import {
+  TransactionTimeError,
   prepareCampCall,
   type Chain,
   type ContractCall,
@@ -19,7 +20,10 @@ import type { Keypair } from "@stellar/stellar-sdk";
 import type { FeePayer } from "./index.ts";
 import { OutcomeUnknownError } from "./outcome.ts";
 
-/** `Chain.send` failures that prove the transaction was not applied, or was applied and failed. */
+/**
+ * `Chain.send` failures that prove the transaction was not applied, or was
+ * applied and failed (a {@link TransactionTimeError} is a refusal too).
+ */
 const KNOWN_OUTCOME =
   /^send failed \((ERROR|TRY_AGAIN_LATER)\)|^transaction [0-9a-f]{64} ended FAILED$/;
 
@@ -39,6 +43,7 @@ export class LocalAccountFeePayer implements FeePayer {
       try {
         return await chain.send(prepared);
       } catch (error) {
+        if (error instanceof TransactionTimeError) throw error;
         if (error instanceof Error && KNOWN_OUTCOME.test(error.message)) throw error;
         throw new OutcomeUnknownError(
           error instanceof Error ? error.message.slice(0, 120) : "send failed",

@@ -8,7 +8,9 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   Chain,
+  LEDGER_SECONDS,
   SimulationError,
+  TransactionFailedError,
   agentSigner,
   calls,
   toHex,
@@ -52,8 +54,6 @@ import {
 import { route, ruleDecision, type RuleCause } from "./route.ts";
 import { validateAnswer } from "./validate.ts";
 
-/** Seconds per ledger used only to turn `recheck_after_hours` into ledgers. */
-const LEDGER_SECONDS = 5;
 const RECENT_PRICES = 12;
 
 export interface KeeperOptions {
@@ -478,6 +478,11 @@ export async function submitBuy(
     } catch (error) {
       if (error instanceof OutcomeUnknownError || attempt >= 2) throw error;
       onRetry(error);
+      // A footprint miss means the pool changed in the simulated ledger: the
+      // next simulation waits for a later ledger (Chain.simulateSettled).
+      if (error instanceof TransactionFailedError && error.footprintMiss) {
+        await b.chain.nextLedger();
+      }
     }
   }
 }

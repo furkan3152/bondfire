@@ -6,6 +6,7 @@
  * nothing is signed and no leaf is spent.
  */
 import { BASE_RESERVE, availableXlm, type EntryAccount } from "./reserve.ts";
+import { ceilDiv, toDecimal } from "./units.ts";
 
 /** A classic asset the entry account must trust to receive a call's output. */
 export interface TrustAsset {
@@ -15,18 +16,28 @@ export interface TrustAsset {
 
 export type PreflightRefusal = "noAccount" | "fee" | "trustline" | "notAuthorized";
 
-/** The pre-flight refused. `message` is the one-line error of SPEC 5.2; nothing was signed. */
+/** XLM with two decimals, rounded up to the next cent of an XLM (100,000 stroops). */
+const xlmUp = (stroops: bigint): string =>
+  toDecimal(ceilDiv(stroops, 100_000n) * 100_000n).slice(0, -5);
+
+/**
+ * The pre-flight refused. `message` is the one-line error of SPEC 5.2; nothing was signed.
+ * `missing` is how much XLM the entry account lacks for a `fee` refusal, in stroops.
+ */
 export class PreflightError extends Error {
   constructor(
     readonly reason: PreflightRefusal,
     readonly detail = "",
+    readonly missing: bigint | null = null,
   ) {
     super(
-      reason === "fee" || reason === "noAccount"
-        ? "Add XLM to your entry wallet. Nothing was signed."
-        : reason === "trustline"
-          ? `Your entry wallet cannot receive ${detail} yet. Nothing was signed.`
-          : `The issuer paused this token (${detail}). Nothing was signed.`,
+      reason === "fee" && missing !== null && missing > 0n
+        ? `Add at least ${xlmUp(missing)} XLM to your entry wallet. Nothing was signed.`
+        : reason === "fee" || reason === "noAccount"
+          ? "Add XLM to your entry wallet. Nothing was signed."
+          : reason === "trustline"
+            ? `Your entry wallet cannot receive ${detail} yet. Nothing was signed.`
+            : `The issuer paused this token (${detail}). Nothing was signed.`,
     );
   }
 }
@@ -47,9 +58,9 @@ export function ownerPreflight(
   receiver: EntryAccount | null = account,
 ): PreflightError | null {
   if (account === null) return new PreflightError("noAccount");
-  if (availableXlm(account) < fee + BigInt(newEntries) * BASE_RESERVE) {
-    return new PreflightError("fee");
-  }
+  const needed = fee + BigInt(newEntries) * BASE_RESERVE;
+  const available = availableXlm(account);
+  if (available < needed) return new PreflightError("fee", "", needed - available);
   for (const asset of needs) {
     const line = receiver?.trustlines.find(
       (t) => t.code === asset.code && t.issuer === asset.issuer,
