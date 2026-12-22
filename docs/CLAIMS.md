@@ -48,7 +48,7 @@ Another account pays the network fee, so the camp's money is spent only on bonds
 
 All fees are in [COSTS.md](COSTS.md).
 
-## How many people hold USTRY
+## How many accounts can hold USTRY
 
 On 20 Dec 2026 Horizon listed 1,197 accounts with a USTRY trustline and 81 contracts, holding about 11.2 million USTRY (`accounts.authorized`, `num_contracts`, and `balances.authorized` + `contracts_amount` + `liquidity_pools_amount` in the reply):
 
