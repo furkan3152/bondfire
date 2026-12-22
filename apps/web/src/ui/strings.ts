@@ -30,7 +30,7 @@ const PRACTICE_STRINGS = {
   refused: "refused",
   /** Said once under the five lines, when all five were refused. */
   rogueHow:
-    "5 of 5 refused. Each request was signed with the keeper's real key and checked against the live contracts, without being submitted.",
+    "5 of 5 refused. Signed with the keeper's real key and checked against the live contracts, not submitted.",
   notRun: "Not run: the camp's balance cannot cover it",
   notRunWhy:
     "Not run means the camp's balance cannot cover the request, so the pass is never reached. With bonds and USDC in camp (a $5 or $10 pass, after the keeper's first buy) all five run.",
@@ -38,9 +38,9 @@ const PRACTICE_STRINGS = {
     "The allowance of this period is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice camp before its first buy.",
   /** Which of the camp's controls refused a rogue request (packages/practice rogue.ts). */
   refusedBy: {
-    "spending limit": "by the spending limit (OpenZeppelin)",
-    "swap guard": "by the swap guard (buy only)",
-    "camp rules": "by the camp's rules (no rule allows it)",
+    "spending limit": "by the spending limit",
+    "swap guard": "by the swap guard",
+    "camp rules": "by the camp's rules",
     other: "by another check",
   },
   askingFriendbot: "The test faucet is sending XLM…",

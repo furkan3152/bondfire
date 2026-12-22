@@ -122,15 +122,15 @@ describe("keeper replies", () => {
     expect(r.allRefused).toBe(false);
     // Only the error is a link, to the line of the swap guard's source that defines it.
     expect(r.lines[0]).toEqual({
-      text: "buy below the price floor: refused by the swap guard (buy only) · ",
+      text: "buy below the price floor: refused by the swap guard · ",
       error: {
-        label: "#5205 MinOutTooLow",
+        label: "#5205",
         link: expect.stringMatching(
           /^https:\/\/github\.com\/furkan3152\/bondfire\/blob\/[0-9a-f]{40}\/contracts\/core\/swap-guard\/src\/lib\.rs#L57$/,
         ) as unknown,
       },
     });
-    expect(r.lines[1]?.error?.label).toBe("#5202 WrongAccount");
+    expect(r.lines[1]?.error?.label).toBe("#5202");
     expect(r.lines[2]).toEqual({ text: `Take your bonds: ${t.notRun}` });
     expect(r.lines.at(-1)).toEqual({ text: t.notRunWhy, note: true });
     // Nothing reached the pass: nothing is counted as refused, and nothing flares.
@@ -158,7 +158,7 @@ describe("keeper replies", () => {
       () => undefined,
     );
     expect(r.lines.map((l) => l.text + (l.error?.label ?? ""))).toEqual([
-      `${SEND_AWAY}: refused by the spending limit (OpenZeppelin) · #3221 SpendingLimitExceeded`,
+      `${SEND_AWAY}: refused by the spending limit · #3221`,
       "odd: refused by another check · #9999",
       `leak: ${t.notRefused}`,
       t.sendAwayBySpendingLimit,
@@ -183,7 +183,7 @@ describe("keeper replies", () => {
         () => "https://guard",
       ).lines[0]?.error,
     ).toEqual({
-      label: "#5214 SwapInLedger",
+      label: "#5214",
       link: "https://github.com/furkan3152/bondfire/blob/main/contracts/core/swap-guard/src/lib.rs",
     });
     expect(r.summary).toBe("Rogue keeper: 2 refused, 1 NOT refused");

@@ -183,7 +183,7 @@ export interface RogueText {
 
 /**
  * The rogue keeper's result in words: one line per request naming the
- * control that refused it and the contract's error by number and name; the
+ * control that refused it and the contract's error by number; the
  * error links to its definition in the contract's source, or, for a code
  * the page does not know, to the refusing contract where `link` knows one.
  * Then a note when a request was not run, and one when the send away was
@@ -204,7 +204,7 @@ export function describeRogue(
     if (x.code === null) return { text };
     const known = ERRORS[x.code];
     const to = known?.source ?? (x.control === null ? undefined : link(x.control));
-    const label = `#${String(x.code)}${known ? ` ${known.name}` : ""}`;
+    const label = `#${String(x.code)}`;
     return { text: `${text} · `, error: to ? { label, link: to } : { label } };
   });
   const notRun = results.filter((x) => x.outcome === "not_run").length;
