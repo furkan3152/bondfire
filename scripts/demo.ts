@@ -14,7 +14,8 @@
  *    testnet USDC on the DEX.
  * 4. The camp is deployed through the factory with both proofs of
  *    possession, and the USDC is swept into it.
- * 5. The owner grants a keeper's pass (rule 0: ML-DSA-65 + LMS).
+ * 5. The owner grants a keeper's pass (rule 0: ML-DSA-65 + LMS): $10 every
+ *    week, and one more $10 on a dip.
  * 6. The keeper buys pUSTRY through the pool, signed by its ML-DSA key and
  *    bounded by the spending limit and the swap guard.
  * 7. Rogue keeper: five out-of-bounds requests, each rejected by the
@@ -50,6 +51,7 @@ import {
   ownerMlDsa,
   seedToWords,
 } from "../packages/core/src/keys.ts";
+import { PERIOD_WEEK } from "../packages/core/src/entry/plan.ts";
 import { addr, i128, u128, u32 } from "../packages/core/src/scval.ts";
 import {
   TransactionFailedError,
@@ -60,15 +62,20 @@ import {
   toUnits,
 } from "../packages/core/src/entry/index.ts";
 import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts";
-import { PERIOD } from "../packages/keeper/src/constants.ts";
 import { submitBuy } from "../packages/keeper/src/keeper.ts";
-import { rogueKeeper } from "../packages/practice/src/rogue.ts";
+import { rogueKeeper, rogueTarget } from "../packages/practice/src/rogue.ts";
 import { isTransportError, unreachable } from "./cli.ts";
 
 const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
 ) as {
-  contracts: { factory: string; mldsaVerifier: string; lmsVerifier: string };
+  contracts: {
+    factory: string;
+    mldsaVerifier: string;
+    lmsVerifier: string;
+    swapGuard: string;
+    spendingLimit: string;
+  };
   assets: { usdc: string; usdcIssuer: string; ustry: string };
   pool: { address: string; usdcIdx: number; ustryIdx: number };
 };
@@ -242,21 +249,21 @@ async function main(): Promise<void> {
   const reserves = (await chain.read(camp.pool, "get_reserves")) as bigint[];
   const spot = ((reserves[camp.usdcIdx] ?? 0n) * UNIT) / (reserves[camp.ustryIdx] ?? 1n);
   const maxPrice = (spot * 103n) / 100n;
-  const weekly = 20n * UNIT;
+  const plan = { amount: 10n * UNIT, buys: 2, period: PERIOD_WEEK };
   const latest = (await chain.rpc.getLatestLedger()).sequence;
-  const validUntil = latest + PERIOD;
+  const validUntil = latest + PERIOD_WEEK;
   const grantLeaf = await nextLeaf(chain, vault);
   const grant = await submitCampCall(
     chain,
     entry,
-    calls.grantKeeper(vault, mlDsaKeyHash(agent.publicKey), weekly, maxPrice, validUntil),
+    calls.grantKeeper(vault, mlDsaKeyHash(agent.publicKey), plan, maxPrice, validUntil),
     vault,
     ownerSigner(chain, camp, keys, grantLeaf),
   );
   landed(
     "keeper's pass granted",
     grant.hash,
-    `${usd(weekly)} USDC a week, ceiling ${usd(maxPrice)}, LMS leaf ${grantLeaf}`,
+    `up to ${usd(plan.amount)} USDC a week and one more ${usd(plan.amount)} on a dip, ceiling ${usd(maxPrice)}, LMS leaf ${grantLeaf}`,
   );
   const keeper = (await chain.read(vault, "keeper")) as {
     buy_rule: number;
@@ -269,7 +276,7 @@ async function main(): Promise<void> {
   run.step = 6;
   const feePayer = Keypair.random();
   await chain.friendbot(feePayer.publicKey());
-  const amount = 10n * UNIT;
+  const { amount } = plan;
   const buyer = { chain, feePayer: new LocalAccountFeePayer(feePayer), config: camp, agent };
   const buy = await submitBuy(buyer, vault, keeper, amount, (error) => {
     if (error instanceof TransactionFailedError) triedAgain(error.hash, "quoted again");
@@ -285,15 +292,17 @@ async function main(): Promise<void> {
   // Each request is outside the pass and must be refused by the contracts,
   // with the error code the rule implies.
   run.step = 7;
-  const rules = { buy: keeper.buy_rule, pay: keeper.pay_rule };
-  const rogue = await rogueKeeper(chain, camp, agent, feePayer.publicKey(), {
-    camp: vault,
-    rules,
-    maxPrice,
-    remaining: weekly - amount,
-    ustryHeld: ustryBought,
-    usdcHeld: await balance(camp.usdc, vault),
-  });
+  const target = await rogueTarget(
+    chain,
+    {
+      ...camp,
+      spendingLimit: config.contracts.spendingLimit,
+      swapGuard: config.contracts.swapGuard,
+    },
+    vault,
+    buy.ledger,
+  );
+  const rogue = await rogueKeeper(chain, camp, agent, feePayer.publicKey(), target);
   for (const r of rogue) {
     if (r.outcome !== "refused") {
       throw new Error(

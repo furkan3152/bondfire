@@ -18,12 +18,20 @@ import { parseArgs } from "node:util";
 import { StrKey, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry } from "../packages/core/src/auth.ts";
-import { calls, prepareCampCall, SimulationError } from "../packages/core/src/camp.ts";
+import { calls, minOutFloor, prepareCampCall, SimulationError } from "../packages/core/src/camp.ts";
 import { Chain, NETWORKS, RpcRefusedError } from "../packages/core/src/chain.ts";
 import { fromHex, toHex } from "../packages/core/src/hex.ts";
 import { addr, u32 } from "../packages/core/src/scval.ts";
 import { toDecimal } from "../packages/core/src/entry/units.ts";
-import { PERIOD } from "../packages/keeper/src/constants.ts";
+import {
+  PERIOD_DAY,
+  PERIOD_MONTH,
+  PERIOD_WEEK,
+  decodeKeeperInfo,
+  periodTotal,
+  planError,
+  type Plan,
+} from "../packages/core/src/entry/plan.ts";
 import { isTransportError, unreachable } from "./cli.ts";
 
 const USAGE = "usage: npm run proof [-- --camp C...]";
@@ -67,19 +75,38 @@ function units(raw: unknown, code: string): string {
   return n === null ? `${text(raw) || "?"} ${code} units` : `${n} (${decimal(n)} ${code})`;
 }
 
+/** `up to 2 USDC every day, and one more on a dip`. */
+function planWords(plan: Plan): string {
+  const every =
+    { [PERIOD_DAY]: "day", [PERIOD_WEEK]: "week", [PERIOD_MONTH]: "30 days" }[plan.period] ??
+    `${plan.period} ledgers`;
+  return `up to ${decimal(plan.amount)} USDC every ${every}${plan.buys === 2 ? ", and one more on a dip" : ""}`;
+}
+
 /**
  * Transactions on record, each with the shape it must have, read back from
  * Horizon, which keeps the full history (RPC keeps about 7 days). The first
  * four are one run of `npm run demo` on 22 Dec 2026, so the keeper's key is
- * that run's throwaway one: the key its recorded pass names. The last is a
- * keeper's transaction that the swap guard refused on the ledger.
+ * that run's throwaway one: the key its recorded pass names.
+ * `secondSwapRefused` is a keeper's transaction that the swap guard refused
+ * on the ledger. `plan` is one camp with a daily plan and dip buying: its
+ * pass, both buys and a third the spending limit refused on the ledger, all
+ * by the keeper key the pass names. `change` is a weekly plan that bought and
+ * was then changed to a daily one.
  */
 const RECORDED = {
-  campDeploy: "f9ceb67e0bc7f7597b66f4a0554f931dba4c1c57839761a8c673f93a88eabb1a",
-  ownerGrant: "87d47726451011287f8050c66781468114c77a1f7592bdc7f8cd007292fc23cd",
-  keeperBuy: "701121ce684afdb84532306aa12a4dc3353c9e785216d82f6e3e4b0acdd6bdce",
-  ownerTakeOut: "6cee105675427d1b73514885b38dd4d3899da91b695cfc68eac95d42ce499c5b",
-  secondSwapRefused: "2f85332ac7c04da43676c5846254a98e490c3c82a9b6cd479e723356bf6ebeda",
+  campDeploy: "0583de3afa762875003c2a11c8afe05811628cf0506f74f1131d6bd75727eb4c",
+  ownerGrant: "b616870fb7012516dc3cf2c0ce10a62f8f8f36e944a8abc3bcc9b9b6451a5ac0",
+  keeperBuy: "6d3e2880032d00f6e8017fca02ecab4655c7900b905fc32bfe942126a436349f",
+  ownerTakeOut: "8cb20f280ec59b40a876bf05f8d2a7e06ca902bcf0db833e58f1c93b5ddbedbb",
+  secondSwapRefused: "97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11",
+  plan: {
+    grant: "99649092a73861cbae736050b39eb73ab3c895fd025f630151a6edc326f6118f",
+    regular: "225779e00e27a3b9440c4b4e4e4b5e13dbe680d301e90a272c3d723c21f36acb",
+    dip: "c8195def1050d49cdb99f243d4732b4616a8d619c06dc73a6fccd77048aca116",
+    thirdRefused: "bfc9967c2b41207f62b91d44d964212424517f7e1d9dd6002de3dde54f79ce21",
+  },
+  change: "b885c642fb1ff4599b4f1d09e43d36dbe33ff9f40578eba527096a294243c8d8",
 };
 
 let failures = 0;
@@ -282,10 +309,22 @@ async function owner(camp: Camp): Promise<void> {
 
 async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
   section("3. The keeper can only buy, inside limits the chain enforces");
-  const buy = Number(field(camp.keeper, "buy_rule"));
-  const pay = Number(field(camp.keeper, "pay_rule"));
-  const weekly = field(camp.keeper, "weekly_limit") as bigint;
-  const maxPrice = field(camp.keeper, "max_price") as bigint;
+  const pass = decodeKeeperInfo(camp.keeper);
+  if (pass === null) throw new Error("the camp has no keeper's pass");
+  const { buyRule: buy, payRule: pay, maxPrice } = pass;
+  await attempt("the camp's pass is a plan inside the factory's maximum", async () => {
+    const most = field(await chain.read(config.contracts.factory, "config"), "max_weekly_limit");
+    check(
+      typeof most === "bigint" && planError(pass, most) === null,
+      "the camp's pass is a plan inside the factory's maximum",
+      [
+        `keeper(): ${planWords(pass)}, ceiling ${units(maxPrice, "USDC per pUSTRY")}, until ledger ${pass.validUntil}`,
+        `the most its buys may spend together: ${units(periodTotal(pass), "USDC")} in any ${pass.period} ledgers`,
+        `factory max_weekly_limit ${units(most, "USDC")}: the maximum for a week or 30 days, a seventh of it for a day`,
+        "the chain cannot tell a dip buy from a regular one: only the keeper's own rule keeps the second buy for a dip",
+      ],
+    );
+  });
   await attempt("the camp has exactly three rules", async () => {
     const count = Number(await chain.read(camp.id, "get_context_rules_count"));
     check(count === 3, "the camp has exactly three rules: owner, keeper buy, keeper pay", [
@@ -305,7 +344,7 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
       signers[0].key === config.agent.keyHash &&
       policies.length === 1 &&
       policies[0] === config.contracts.swapGuard &&
-      field(terms, "per_buy_max") === weekly &&
+      field(terms, "per_buy_max") === pass.amount &&
       field(terms, "max_price") === maxPrice;
     check(
       ok,
@@ -330,14 +369,14 @@ async function keeperRules(camp: Camp): Promise<{ buy: number; pay: number }> {
       policies.length === 2 &&
       policies.includes(config.contracts.spendingLimit) &&
       policies.includes(config.contracts.swapGuard) &&
-      field(limit, "spending_limit") === weekly &&
-      field(limit, "period_ledgers") === PERIOD;
+      field(limit, "spending_limit") === periodTotal(pass) &&
+      field(limit, "period_ledgers") === pass.period;
     check(
       ok,
       "the keeper pay rule covers only USDC calls, under the spending-limit policy and the swap guard",
       [
         `get_context_rule(${pay}): CallContract ${text(field(rule, "context_type", 1))}`,
-        `spending limit ${config.contracts.spendingLimit}: ${units(field(limit, "spending_limit"), "USDC")} per ${text(field(limit, "period_ledgers"))} ledgers (one week)`,
+        `spending limit ${config.contracts.spendingLimit}: ${units(field(limit, "spending_limit"), "USDC")} per ${text(field(limit, "period_ledgers"))} ledgers`,
         `spent in the current window: ${units(field(limit, "cached_total_spent"), "USDC")}`,
       ],
     );
@@ -480,7 +519,7 @@ async function noWithdraw(camp: Camp, rules: { buy: number; pay: number }): Prom
         "this rule does cover USDC calls, so the call reaches the signature check, which the",
         "placeholder signature fails (#5101 is the ML-DSA verifier's BadSigLength). With a valid",
         "keeper signature it is still refused: #3221 from the spending limit when the amount is",
-        "more than what is left of the weekly limit, otherwise #5202 from the swap guard; so do",
+        "more than what is left of the plan's total, otherwise #5202 from the swap guard; so do",
         "the Rust tests vault agent_transfer_without_swap_fails and swap-guard",
         "agent_transfer_to_stranger_fails",
       ],
@@ -587,7 +626,7 @@ async function history(camp: string | undefined): Promise<void> {
         both(r.signers),
       "the owner granted a keeper's pass, signed under rule 0 by ML-DSA-65 and LMS",
       [
-        `${r.contract}.grant_keeper(agent ${hex(r.args[0])}, weekly ${units(r.args[1], "USDC")}, ceiling ${units(r.args[2], "USDC per pUSTRY")}, until ledger ${text(r.args[3])})`,
+        `${r.contract}.grant_keeper(agent ${hex(r.args[0])}, ${units(r.args[1], "USDC")} a buy, ${text(r.args[2])} buys per ${text(r.args[3])} ledgers, ceiling ${units(r.args[4], "USDC per pUSTRY")}, until ledger ${text(r.args[5])})`,
         `camp auth: rules [${r.ruleIds.join(", ")}], verifiers ${r.signers.map((s) => s.verifier).join(" + ")}`,
         when(r.tx),
         txLink(RECORDED.ownerGrant),
@@ -662,6 +701,8 @@ async function history(camp: string | undefined): Promise<void> {
     );
   });
 
+  await planHistory(when, both);
+
   // Recent activity: the swap guard emits `buy` for every keeper buy it lets
   // through. RPC keeps about 7 days of events, so this line is informational.
   try {
@@ -694,6 +735,109 @@ async function history(camp: string | undefined): Promise<void> {
     process.stdout.write(`[INFO] camp checked above: ${contractLink(camp)}\n`);
 }
 
+/** The daily plan with dip buying and the change of period, from {@link RECORDED}. */
+async function planHistory(
+  when: (t: HorizonTx) => string,
+  both: (s: { verifier: string }[]) => boolean,
+): Promise<void> {
+  const { plan: made } = RECORDED;
+  await attempt("a daily plan bought twice and no more", async () => {
+    const pass = await recorded(made.grant);
+    const plan = {
+      amount: pass.args[1] as bigint,
+      buys: Number(pass.args[2]),
+      period: Number(pass.args[3]),
+    };
+    const keeper = hex(pass.args[0]);
+    const [regular, dip, third] = await Promise.all(
+      [made.regular, made.dip, made.thirdRefused].map(recorded),
+    );
+    if (!regular || !dip || !third) throw new Error("missing transactions");
+    const byKeeper = [regular, dip, third].every(
+      (r) =>
+        r.contract === config.pool.address &&
+        r.method === "swap" &&
+        r.account === pass.contract &&
+        r.signers.length === 1 &&
+        r.signers[0]?.key === keeper,
+    );
+    const [first, second, more] = [regular, dip, third].map((r) => r.args[3] as bigint);
+    if (first === undefined || second === undefined || more === undefined) {
+      throw new Error("missing amounts");
+    }
+    /** The most a buy can have paid for one bond: what it spent over its `out_min`. */
+    const paid = (r: typeof regular) =>
+      ((r.args[3] as bigint) * 10_000_000n) / (r.args[4] as bigint);
+    check(
+      pass.tx.successful &&
+        pass.method === "grant_keeper" &&
+        both(pass.signers) &&
+        plan.buys === 2 &&
+        plan.period === PERIOD_DAY &&
+        byKeeper &&
+        regular.tx.successful &&
+        dip.tx.successful &&
+        // The keeper marks a dip buy by an odd number of base units (packages/keeper/src/due.ts).
+        first === plan.amount &&
+        second === plan.amount - 1n &&
+        paid(dip) < paid(regular),
+      "a daily plan with dip buying made its regular buy and, in a dip, one more",
+      [
+        `the owner signed: ${planWords(plan)}, for camp ${pass.contract}`,
+        `regular buy: ${units(first, "USDC")}, at most ${decimal(paid(regular))} USDC a bond by its out_min; ${when(regular.tx)}`,
+        `dip buy:     ${units(second, "USDC")}, at most ${decimal(paid(dip))} USDC a bond by its out_min; ${when(dip.tx)}`,
+        "the dip was made for this test, by selling practice bonds into the practice pool",
+        ...[made.grant, made.regular, made.dip].map(txLink),
+      ],
+    );
+    check(
+      !third.tx.successful &&
+        third.balances.length === 0 &&
+        third.signed.join() === "swap,transfer" &&
+        more <= plan.amount &&
+        first + second + more > periodTotal(plan) &&
+        third.tx.ledger - regular.tx.ledger < plan.period &&
+        minOutFloor(more, pass.args[4] as bigint) <= (third.args[4] as bigint),
+      "a third buy in the same day, signed by the same keeper, was refused on the ledger",
+      [
+        `${units(more, "USDC")} more than the ${units(first + second, "USDC")} spent, over the plan's ${units(periodTotal(plan), "USDC")} a day; no USDC moved`,
+        "the code, #3221 (OpenZeppelin SpendingLimitExceeded), is in the diagnostic events, which RPC keeps about 7 days",
+        when(third.tx),
+        txLink(made.thirdRefused),
+      ],
+    );
+  });
+  await attempt("a change of period waits after the last buy", async () => {
+    const r = await recorded(RECORDED.change);
+    const guard = config.contracts.swapGuard;
+    const pass = decodeKeeperInfo(await chain.read(r.contract, "keeper"));
+    if (pass === null) throw new Error("the camp has no keeper's pass");
+    const stats = await chain.read(guard, "stats", [addr(r.contract)]);
+    const terms = await chain.read(guard, "rule", [addr(r.contract), u32(pass.buyRule)]);
+    const last = Number(field(stats, "last_buy_ledger"));
+    const opens = Number(field(terms, "not_before"));
+    check(
+      r.tx.successful &&
+        r.method === "update_keeper" &&
+        r.contract === r.account &&
+        r.ruleIds.every((id) => id === 0) &&
+        both(r.signers) &&
+        Number(r.args[2]) === PERIOD_DAY &&
+        pass.period === PERIOD_DAY &&
+        Number(field(stats, "buys")) === 1 &&
+        last < r.tx.ledger &&
+        opens === last + PERIOD_WEEK,
+      "an owner changed a weekly plan to a daily one with one signature, and the first daily buy waits a week after the weekly one",
+      [
+        `${r.contract}.update_keeper(${units(r.args[0], "USDC")} a buy, ${text(r.args[1])} buys per ${text(r.args[2])} ledgers)`,
+        `read now: the camp's last buy was in ledger ${last}; the swap guard's not_before is ${opens}, ${opens - last} ledgers later`,
+        when(r.tx),
+        txLink(RECORDED.change),
+      ],
+    );
+  });
+}
+
 // ---------- main ----------
 
 /** The camp named on the command line, if any. Exits 2 with the usage on anything else. */
@@ -723,7 +867,7 @@ async function main(): Promise<void> {
   const chosen = chosenCamp();
   const replacedAt = config.replaced?.at(-1)?.at;
   process.stdout.write(
-    `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt}${replacedAt === undefined ? "" : `; swap guard and factory ${replacedAt}`})\n`,
+    `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt}${replacedAt === undefined ? "" : `; replaced since, last ${replacedAt}: docs/DEPLOYMENTS.md`})\n`,
   );
   // One read first: a network that cannot be reached prints one line, not a FAIL per claim.
   const latest = (await chain.rpc.getLatestLedger()).sequence;

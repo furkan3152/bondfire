@@ -23,7 +23,9 @@
  *   not rent is priced the same on both networks and is taken as charged.
  *   The rent is priced anew with mainnet's own settings: the bytes of each
  *   entry the transaction creates, for mainnet's minimum lifetime of a new
- *   entry. The extensions a testnet transaction also pays for do not happen
+ *   entry, and the bytes by which an entry the camp already has grows (its
+ *   own instance by the pass's rules, the spending limit's record by a buy),
+ *   for what is left of that lifetime: all of it on a new camp. The extensions a testnet transaction also pays for do not happen
  *   on a new mainnet camp: its entries start with about 120 days, more than
  *   the contracts extend them to.
  *
@@ -82,38 +84,43 @@ export const MAINNET_WASM = [
 ] as const;
 
 /**
- * Transactions of the rehearsal of 21 Dec 2026 (one camp, read from the
- * chain): the stroops charged that are not rent, and the bytes of the
- * persistent and temporary ledger entries each created.
+ * Transactions of the rehearsal of 22 Dec 2026 with the final contracts (one
+ * camp, read from the chain): the stroops charged that are not rent, the
+ * bytes of the persistent and temporary ledger entries each created, and the
+ * bytes by which a persistent entry it found there grew.
  */
-const REHEARSAL = [
+export const REHEARSAL = [
   {
     step: "team camp: deploy the camp (owner's entry wallet pays)",
-    tx: "b9e19a8fcc41f1fc89851a7d67bc03c6d7516deed1f532be80276cf62147bae8",
-    other: 41_076,
+    tx: "f5c213b62299f6cb6b4aaac562a20514d0041281a4526f613e788bf8bb15044d",
+    other: 41_565,
     persistent: 2_356,
     temporary: 0,
+    grown: 0,
   },
   {
     step: "team camp: grant the keeper's pass (entry wallet pays)",
-    tx: "fa7cfd7e1761d2bee93937c3f2bb0b4103e6423e455683ab8d3145c323b02513",
-    other: 56_058,
+    tx: "b3e87a1201fcf7a10fe9d78d4545be9edaf500794f57ca20221e89c43794b087",
+    other: 56_399,
     persistent: 2_928,
     temporary: 72,
+    grown: 480,
   },
   {
     step: "team camp: first USDC sweep into the camp (entry wallet pays)",
-    tx: "2f3312fea69d63b1746e1a34ce48d4d2c75427d97bde493e0ffbf05bd313309d",
+    tx: "860599181781d30ad9b7c4a61d67e45d738545e1cfd16f1f5d37f3456777285f",
     other: 7_890,
     persistent: 224,
     temporary: 0,
+    grown: 0,
   },
   {
     step: "first keeper buy (the keeper's fee payer pays)",
-    tx: "785791c23cfc9b190c4de010e145d0a3daaf47f4ff0f0026a28a3dde1fcd70b9",
-    other: 40_213,
+    tx: "b2e91e8319de9714a388a1cef959c5d292db73d8102ad3ff845f41b9b7ff9990",
+    other: 40_228,
     persistent: 448,
     temporary: 72,
+    grown: 80,
   },
 ] as const;
 
@@ -192,6 +199,24 @@ export const SHARED_CODE = [
  */
 export const FALLBACK_INSTANTIATION = 5_000_000;
 
+/**
+ * The bound of an instantiation simulated on testnet at `fee`: scaled, and at
+ * most {@link FALLBACK_INSTANTIATION}. Testnet's rent price can rise far
+ * above mainnet's (from 22 Dec 2026 its state is over its target size);
+ * `scale` is never under 1, so without the cap that price would end up in the
+ * mainnet figures.
+ */
+export function instantiationBound(
+  fee: number,
+  scale: number,
+): { stroops: number; method: string } {
+  const scaled = Math.ceil(fee * scale);
+  const method = `testnet simulation ${fee} x ${scale.toFixed(3)}`;
+  return scaled <= FALLBACK_INSTANTIATION
+    ? { stroops: scaled, method }
+    : { stroops: FALLBACK_INSTANTIATION, method: `fixed bound; ${method} is above it` };
+}
+
 const xlm = (stroops: number) => (stroops / STROOPS).toFixed(4);
 
 interface Archival {
@@ -234,10 +259,19 @@ async function rentPrice(chain: Chain): Promise<RentPrice> {
 }
 
 /** The team camp and first buy lines (see the header), at `perKb` stroops per KB of rent. */
-function campLines(perKb: bigint, ttl: Archival): CostLine[] {
+export function campLines(
+  perKb: bigint,
+  ttl: Pick<
+    Archival,
+    | "minPersistentTtl"
+    | "minTemporaryTtl"
+    | "persistentRentRateDenominator"
+    | "tempRentRateDenominator"
+  >,
+): CostLine[] {
   return REHEARSAL.map((r) => {
     const persistent =
-      (BigInt(r.persistent) * BigInt(ttl.minPersistentTtl) * perKb) /
+      (BigInt(r.persistent + r.grown) * BigInt(ttl.minPersistentTtl) * perKb) /
       (1024n * ttl.persistentRentRateDenominator);
     const temporary =
       (BigInt(r.temporary) * BigInt(ttl.minTemporaryTtl) * perKb) /
@@ -246,7 +280,7 @@ function campLines(perKb: bigint, ttl: Archival): CostLine[] {
       step: r.step,
       stroops: r.other + Number(persistent + temporary),
       kind: "estimate",
-      method: `${r.persistent + r.temporary} new bytes at ${perKb} stroops/KB; testnet tx ${r.tx.slice(0, 8)}`,
+      method: `${r.persistent + r.temporary + r.grown} new bytes at ${perKb} stroops/KB; testnet tx ${r.tx.slice(0, 8)}`,
       payer: "camp",
     };
   });
@@ -446,9 +480,8 @@ async function testnetPart(
     );
     lines.push({
       step: `instantiate ${name}`,
-      stroops: Math.ceil(fee * scale),
+      ...instantiationBound(fee, scale),
       kind: "bound",
-      method: `testnet simulation ${fee} x ${scale.toFixed(3)}`,
       payer: "deployer",
     });
   }
@@ -549,7 +582,7 @@ export function printEstimate(e: Estimate, out: (line: string) => void): void {
   }
   if (e.lines.some((l) => l.kind === "estimate")) {
     out(
-      "  (estimates: the entries each step created in the testnet rehearsal, against the mainnet " +
+      "  (estimates: the entries each step wrote in the testnet rehearsal, against the mainnet " +
         "pool's code and a classic bond, at mainnet's rent price)",
     );
   }

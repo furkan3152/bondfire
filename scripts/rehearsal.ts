@@ -46,6 +46,7 @@ import {
   EntryWallet,
   MemoryEntryStore,
   NETWORKS,
+  PERIOD_WEEK,
   SimulationError,
   UNIT,
   addr,
@@ -75,7 +76,6 @@ import {
   type Network,
 } from "../packages/core/src/index.ts";
 import { loadConfig, referenceFor } from "../packages/keeper/src/config.ts";
-import { PERIOD } from "../packages/keeper/src/constants.ts";
 import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts";
 import { runKeeper, submitBuy, type CampOutcome } from "../packages/keeper/src/keeper.ts";
 import { DecisionLog } from "../packages/keeper/src/log.ts";
@@ -101,7 +101,7 @@ const AQUARIUS = {
 const BOND_CODE = "RHRSL";
 const MAX_WEEKLY_LIMIT = 100n * UNIT;
 /** The pass of the rehearsal: below the camp cap, so some USDC stays in the camp. */
-const WEEKLY = 20n * UNIT;
+const PLAN = { amount: 20n * UNIT, buys: 1, period: PERIOD_WEEK };
 
 const chain = new Chain(NETWORKS.testnet);
 const usdcAsset = new Asset(TESTNET_USDC.code, TESTNET_USDC.issuer);
@@ -470,11 +470,11 @@ async function campOf(r: Rehearsal, name: string, network: Network = "mainnet"):
 async function grant(r: Rehearsal, c: Camp): Promise<void> {
   const { pool, usdc } = c.wallet.config.camp;
   const ceiling = percentOf(await spotPrice(pool, usdc), 103n);
-  const until = (await chain.rpc.getLatestLedger()).sequence + 4 * PERIOD;
+  const until = (await chain.rpc.getLatestLedger()).sequence + 4 * PERIOD_WEEK;
   const hash = mlDsaKeyHash(mlDsaFromSeed(r.secret("agent")).publicKey);
   const done = await c.wallet.ownerCall(
     c.camp,
-    calls.grantKeeper(c.camp, hash, WEEKLY, ceiling, until),
+    calls.grantKeeper(c.camp, hash, PLAN, ceiling, until),
   );
   await r.landed("grant the keeper's pass", done.result.hash);
 }

@@ -4,6 +4,7 @@
  *
  *   npx tsx scripts/deploy.ts testnet
  *   npx tsx scripts/deploy.ts testnet --replace-guard
+ *   npx tsx scripts/deploy.ts testnet --replace-vault
  *   npx tsx scripts/deploy.ts --network mainnet [--deployer G...]   (dry run)
  *   npx tsx scripts/deploy.ts --network mainnet --confirm --agent-public-key FILE
  *
@@ -34,7 +35,9 @@
  * deployed; the verifiers, the spending limit, the vault wasm, pUSTRY and
  * the pool of the existing record stay. A camp keeps the guard it was made
  * with, so the old two are listed in the record under `replaced`. The old
- * guard and factory have no admin, so any account can do this.
+ * guard and factory have no admin, so any account can do this. With
+ * `--replace-vault` only the vault wasm is uploaded and a factory that pins
+ * it is deployed; every other contract stays, and the old factory is listed.
  *
  * Mainnet (docs/MAINNET.md is the runbook): no practice token, no pool and
  * no DEX purchase. The real assets and pool are pinned in
@@ -175,20 +178,28 @@ export interface Replaced {
   /** The account that deployed the new two. */
   by: string;
   factory: string;
-  swapGuard: string;
-  swapGuardWasm: string;
+  /** With `--replace-guard`: the old guard and its wasm. */
+  swapGuard?: string;
+  swapGuardWasm?: string;
+  /** With `--replace-vault`: the vault wasm the old factory deploys. */
+  vaultWasm?: string;
 }
 
 const GUARD = "bondfire_swap_guard";
+const VAULT = "bondfire_vault";
 
 /**
- * Why the guard of `record` cannot be replaced on its own; null when it can:
- * every other wasm must be the committed one, and the guard's must not.
+ * Why `changed` of `record` cannot be replaced on its own; null when it can:
+ * every other wasm must be the committed one, and this one must not.
  */
-export function replaceProblem(record: TestnetRecord, sums: Record<string, string>): string | null {
-  const other = TESTNET_WASM.find((name) => name !== GUARD && record.wasm[name] !== sums[name]);
+export function replaceProblem(
+  record: TestnetRecord,
+  sums: Record<string, string>,
+  changed: typeof GUARD | typeof VAULT = GUARD,
+): string | null {
+  const other = TESTNET_WASM.find((name) => name !== changed && record.wasm[name] !== sums[name]);
   if (other !== undefined) return `${other} changed too: run the full testnet deploy`;
-  if (record.wasm[GUARD] === sums[GUARD]) return "testnet already runs this swap guard";
+  if (record.wasm[changed] === sums[changed]) return `testnet already runs this ${changed}`;
   return null;
 }
 
@@ -207,21 +218,51 @@ export function withNewGuard(
   };
 }
 
-async function replaceGuard(): Promise<void> {
-  const wasm = checkedWasm([GUARD]).get(GUARD) ?? new Uint8Array();
+/** `record` with the new vault wasm and factory, and the old factory under `replaced`. */
+export function withNewVault(
+  record: TestnetRecord,
+  next: { at: string; by: string; factory: string; vaultWasm: string },
+): TestnetRecord {
+  const old = { factory: record.contracts.factory, vaultWasm: record.wasm[VAULT] ?? "" };
+  return {
+    ...record,
+    wasm: { ...record.wasm, [VAULT]: next.vaultWasm },
+    contracts: { ...record.contracts, factory: next.factory },
+    replaced: [...(record.replaced ?? []), { at: next.at, by: next.by, ...old }],
+  };
+}
+
+/** Uploads the one changed wasm of the testnet record, after checking that it is the only one. */
+async function uploadChanged(changed: typeof GUARD | typeof VAULT) {
+  const wasm = checkedWasm([changed]).get(changed) ?? new Uint8Array();
   const sums = readWasmSums();
   const file = join(ROOT, "config", "testnet.json");
   const record = JSON.parse(readFileSync(file, "utf8")) as TestnetRecord;
-  const problem = replaceProblem(record, sums);
+  const problem = replaceProblem(record, sums, changed);
   if (problem !== null) throw new Error(problem);
   const chain = new Chain(NETWORKS.testnet);
   const deployer = deployerKey();
   const by = deployer.publicKey();
   log("deployer", by);
   if (!(await chain.accountExists(by))) await chain.friendbot(by);
+  const hash = await chain.uploadWasm(deployer, wasm);
+  if (hash !== sums[changed]) throw new Error(`uploaded ${changed} has hash ${hash}`);
+  return { chain, deployer, by, file, record, hash };
+}
 
-  const swapGuardWasm = await chain.uploadWasm(deployer, wasm);
-  if (swapGuardWasm !== sums[GUARD]) throw new Error(`uploaded ${GUARD} has hash ${swapGuardWasm}`);
+async function replaceVault(): Promise<void> {
+  const { chain, deployer, by, file, record, hash } = await uploadChanged(VAULT);
+  log("vault wasm", hash);
+  const wasm = { ...record.wasm, [VAULT]: hash };
+  const factory = await deployFactory(chain, deployer, { ...record, wasm });
+  log("factory", factory);
+  const next = { at: new Date().toISOString(), by, factory, vaultWasm: hash };
+  writeFileSync(file, JSON.stringify(withNewVault(record, next), null, 2) + "\n");
+  log("wrote", "config/testnet.json; its registry entries still name the old ones");
+}
+
+async function replaceGuard(): Promise<void> {
+  const { chain, deployer, by, file, record, hash: swapGuardWasm } = await uploadChanged(GUARD);
   const swapGuard = await chain.deploy(deployer, swapGuardWasm, []);
   log("swap guard", `${swapGuard} ${swapGuardWasm}`);
   const contracts = { ...record.contracts, swapGuard };
@@ -399,18 +440,19 @@ async function deployTestnet(): Promise<void> {
 }
 
 export type DeployCommand =
-  { network: "testnet"; replaceGuard?: true } | { network: "mainnet"; options: MainnetOptions };
+  | { network: "testnet"; replaceGuard?: true; replaceVault?: true }
+  | { network: "mainnet"; options: MainnetOptions };
 
 /** A finished record without the agent key opens no app and cannot be deployed again. */
 export const NEEDS_AGENT =
   "--confirm needs --agent-public-key FILE (docs/MAINNET.md, step 2). Nothing was sent.";
 
 export const USAGE =
-  "usage: tsx scripts/deploy.ts testnet [--replace-guard] | --network mainnet [--deployer G...] | --network mainnet --confirm --agent-public-key FILE; the dry run takes [--agent-public-key FILE] too, both take [--rpc URL]";
+  "usage: tsx scripts/deploy.ts testnet [--replace-guard | --replace-vault] | --network mainnet [--deployer G...] | --network mainnet --confirm --agent-public-key FILE; the dry run takes [--agent-public-key FILE] too, both take [--rpc URL]";
 
 /**
- * Command line: `testnet` or `--network testnet`, with `--replace-guard` or
- * not, or `--network mainnet [...]`. Mainnet is never selected by a bare positional, and mainnet flags
+ * Command line: `testnet` or `--network testnet`, with one of `--replace-guard`
+ * and `--replace-vault` or neither, or `--network mainnet [...]`. Mainnet is never selected by a bare positional, and mainnet flags
  * are refused for testnet; `--confirm` without the agent key is refused.
  * Throws the usage on anything else.
  */
@@ -425,6 +467,7 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
       "agent-public-key": { type: "string" },
       rpc: { type: "string" },
       "replace-guard": { type: "boolean", default: false },
+      "replace-vault": { type: "boolean", default: false },
     },
   });
   const mainnetFlags =
@@ -435,11 +478,13 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
   const testnet =
     (values.network === "testnet" && positionals.length === 0) ||
     (values.network === undefined && positionals.length === 1 && positionals[0] === "testnet");
-  const replace = values["replace-guard"];
-  if (testnet && !mainnetFlags) {
-    return replace ? { network: "testnet", replaceGuard: true } : { network: "testnet" };
+  const guard = values["replace-guard"];
+  const vault = values["replace-vault"];
+  if (testnet && !mainnetFlags && !(guard && vault)) {
+    if (guard) return { network: "testnet", replaceGuard: true };
+    return vault ? { network: "testnet", replaceVault: true } : { network: "testnet" };
   }
-  if (values.network === "mainnet" && positionals.length === 0 && !replace) {
+  if (values.network === "mainnet" && positionals.length === 0 && !guard && !vault) {
     if (values.confirm && !values["agent-public-key"]) throw new Error(NEEDS_AGENT);
     return {
       network: "mainnet",
@@ -457,7 +502,8 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
 async function main(argv: string[]): Promise<void> {
   const command = parseDeployArgs(argv);
   if (command.network === "testnet") {
-    return command.replaceGuard === true ? replaceGuard() : deployTestnet();
+    if (command.replaceGuard === true) return replaceGuard();
+    return command.replaceVault === true ? replaceVault() : deployTestnet();
   }
   return deployMainnet(command.options);
 }

@@ -15,11 +15,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { contractAddress, feeRefusal, stepBounds } from "./deploy-steps.ts";
 import { NEEDS_AGENT, USAGE, parseDeployArgs } from "./deploy.ts";
 import { tomlCurrencies } from "./mainnet-check.ts";
-import { FALLBACK_INSTANTIATION, MAINNET_WASM, rentFeePerKb } from "./mainnet-estimate.ts";
+import {
+  FALLBACK_INSTANTIATION,
+  MAINNET_WASM,
+  instantiationBound,
+  campLines,
+  rentFeePerKb,
+} from "./mainnet-estimate.ts";
+import { OWNER_RENT } from "../packages/core/src/entry/funding.ts";
 import { USAGE as RETURN_USAGE, parseReturnArgs } from "./return-xlm.ts";
 import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
+/** What the app asks for on mainnet for the deploy and the first pass: the maximum fees. */
+const OWNER_FEES = [OWNER_RENT.mainnet.deploy, OWNER_RENT.mainnet.grant];
 
 describe("parseDeployArgs", () => {
   it("routes testnet by positional or flag", () => {
@@ -220,6 +229,41 @@ describe("stepBounds", () => {
   it("has no bound for a step the deployer does not pay or the estimate does not list", () => {
     expect(bounds("camp")).toBeNull();
     expect(bounds("upload b")).toBeNull();
+  });
+});
+
+describe("instantiationBound", () => {
+  it("scales the testnet simulation to mainnet", () => {
+    expect(instantiationBound(860_814, 2.402)).toEqual({
+      stroops: 2_067_676,
+      method: "testnet simulation 860814 x 2.402",
+    });
+  });
+
+  it("never lets testnet's rent price push a line above the fixed bound", () => {
+    expect(instantiationBound(5_000_000, 1).stroops).toBe(FALLBACK_INSTANTIATION);
+    const line = instantiationBound(8_088_377, 1);
+    expect(line.stroops).toBe(FALLBACK_INSTANTIATION);
+    expect(line.method).toContain("fixed bound");
+  });
+});
+
+describe("campLines", () => {
+  // Mainnet's settings on 22 Dec 2026: the floor price and 120 days for a new entry.
+  const ttl = {
+    minPersistentTtl: 2_073_600,
+    minTemporaryTtl: 17_280,
+    persistentRentRateDenominator: 1_215n,
+    tempRentRateDenominator: 2_430n,
+  };
+
+  it("prices the bytes an entry grows by, not only new entries", () => {
+    const at = campLines(1_000n, ttl).map((l) => l.stroops);
+    // docs/MAINNET.md shows these to four decimals.
+    expect(at.map((s) => (s / 1e7).toFixed(4))).toEqual(["0.3968", "0.5737", "0.0381", "0.0921"]);
+    const [deploy, grant] = OWNER_FEES;
+    expect(Number(deploy)).toBeGreaterThan((at[0] ?? 0) * 1.15);
+    expect(Number(grant)).toBeGreaterThan((at[1] ?? 0) * 1.15);
   });
 });
 

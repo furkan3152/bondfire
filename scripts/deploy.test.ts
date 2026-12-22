@@ -1,4 +1,4 @@
-/** Unit tests of `deploy.ts testnet --replace-guard`: the command line and the record. No network. */
+/** Unit tests of `deploy.ts testnet --replace-guard` and `--replace-vault`: the command line and the record. No network. */
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +6,7 @@ import {
   parseDeployArgs,
   replaceProblem,
   withNewGuard,
+  withNewVault,
   type TestnetRecord,
 } from "./deploy.ts";
 
@@ -61,5 +62,38 @@ describe("--replace-guard", () => {
     });
     const again = withNewGuard(withNewGuard(record, next), { ...next, factory: "F3" });
     expect(again.replaced?.map((r) => r.factory)).toEqual(["F1", "F2"]);
+  });
+});
+
+describe("--replace-vault", () => {
+  const old = { ...record, wasm: { ...sums, bondfire_vault: "v1" } };
+
+  it("is for testnet only, and not together with --replace-guard", () => {
+    expect(parseDeployArgs(["testnet", "--replace-vault"])).toEqual({
+      network: "testnet",
+      replaceVault: true,
+    });
+    for (const argv of [
+      ["testnet", "--replace-vault", "--replace-guard"],
+      ["--network", "mainnet", "--replace-vault"],
+    ]) {
+      expect(() => parseDeployArgs(argv), argv.join(" ")).toThrow(USAGE);
+    }
+  });
+
+  it("refuses when another wasm changed or the vault did not", () => {
+    expect(replaceProblem(old, sums, "bondfire_vault")).toBeNull();
+    expect(replaceProblem(record, sums, "bondfire_vault")).toMatch(/bondfire_swap_guard/);
+    expect(replaceProblem({ ...old, wasm: sums }, sums, "bondfire_vault")).toMatch(/already runs/);
+  });
+
+  it("names the new vault wasm and factory, keeps the guard and lists the old factory", () => {
+    const now = { at: "now", by: "G", factory: "F2", vaultWasm: "a4" };
+    expect(withNewVault(old, now)).toEqual({
+      ...old,
+      wasm: sums,
+      contracts: { ...old.contracts, factory: "F2" },
+      replaced: [{ at: "now", by: "G", factory: "F1", vaultWasm: "v1" }],
+    });
   });
 });
