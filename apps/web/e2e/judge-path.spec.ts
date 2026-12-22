@@ -197,7 +197,17 @@ test("judge path on testnet", async ({ page }) => {
     await axe(page, "take out");
     await out.getByRole("textbox", { name: "Memo" }).fill("424242");
     await hold(page, out);
-    await expect(signing.getByText(/Goes to exchange .*, memo 424242/)).toBeVisible();
+    // The pool is shared: when its price moved since the sheet was read, the app signs
+    // nothing and asks for another hold.
+    const goes = signing.getByText(/Goes to exchange .*, memo 424242/);
+    const again = out.getByText(/^Price changed: .* Hold again\.$/);
+    for (let i = 0; i < 3; i++) {
+      await expect(goes.or(again)).toBeVisible();
+      if (await goes.isVisible()) break;
+      await hold(page, out);
+      await expect(again).toBeHidden();
+    }
+    await expect(goes).toBeVisible();
     // Bonds, the sale, fuel (when the camp holds some): the count varies; the send is last,
     // then one line that counts the linked transactions.
     await expect(out.locator(".results li:not(.note)").last()).toContainText("memo 424242", {
