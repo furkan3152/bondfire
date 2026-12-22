@@ -28,7 +28,9 @@ Before 22 Dec a gap in the swap guard allowed more. It was found in our own revi
 
 ## What post-quantum covers
 
-Only the camp's own authorization: your keys and the keeper's key. These still use ordinary Ed25519 keys:
+Only the camp's own authorization: your keys and the keeper's key. Your two signatures use unrelated mathematics, but both sign a digest made with SHA-256, so they share that one assumption.
+
+These still use ordinary Ed25519 keys:
 
 - **your entry wallet**, which money passes through on its way in and out;
 - the accounts that pay fees, and Stellar's own consensus;
