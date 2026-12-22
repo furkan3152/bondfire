@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { LEDGER_SECONDS, PERIOD_DAY, PERIOD_MONTH, PERIOD_WEEK } from "@bondfire/core/entry";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -19,10 +20,13 @@ import {
   MIN_BUY,
   MODEL_MIN_CAP,
   UNIT,
+  deadlineOf,
+  graceOf,
 } from "../src/constants.ts";
 import { agentFromSecret, campConfigOf, loadConfig } from "../src/config.ts";
 import { DecisionLog, parseRecordLine } from "../src/log.ts";
 import {
+  RECORD_VERSION,
   canonical,
   recordHash,
   signRecord,
@@ -98,6 +102,7 @@ describe("route and the fixed rule", () => {
     modelConfigured: true,
     cap: 10n * UNIT,
     waiting: 3600,
+    deadline: DEADLINE,
     modelCallsInWindow: 0,
     tokenBudgetLeft: true,
     recheckAt: null,
@@ -135,19 +140,35 @@ describe("route and the fixed rule", () => {
     });
   });
 
+  it("never makes a daily plan wait for the model as long as a weekly one", () => {
+    expect([graceOf(PERIOD_WEEK), deadlineOf(PERIOD_WEEK)]).toEqual([GRACE, DEADLINE]);
+    expect([graceOf(PERIOD_MONTH), deadlineOf(PERIOD_MONTH)]).toEqual([GRACE, DEADLINE]);
+    const day = PERIOD_DAY * LEDGER_SECONDS;
+    expect(graceOf(PERIOD_DAY)).toBeLessThan(day / 6);
+    expect(deadlineOf(PERIOD_DAY)).toBeLessThan(day / 2);
+  });
+
   it("buys the cap at once without a model, for small amounts and at the deadline", () => {
     for (const cause of ["no_model_configured", "small_amount", "deadline"] as const) {
-      expect(ruleDecision(cause, 7n * UNIT, 0)).toEqual({ action: "buy", amount: 7n * UNIT });
+      expect(ruleDecision(cause, 7n * UNIT, 0, GRACE)).toEqual({
+        action: "buy",
+        amount: 7n * UNIT,
+      });
     }
   });
 
   it("after a model failure it waits out GRACE, then buys", () => {
     for (const cause of ["model_timeout", "model_invalid", "log_unreachable", "budget"] as const) {
-      expect(ruleDecision(cause, 7n * UNIT, GRACE - 1)).toEqual({
+      expect(ruleDecision(cause, 7n * UNIT, GRACE - 1, GRACE)).toEqual({
         action: "skip",
         reason: "grace",
       });
-      expect(ruleDecision(cause, 7n * UNIT, GRACE)).toEqual({ action: "buy", amount: 7n * UNIT });
+      expect(ruleDecision(cause, 7n * UNIT, GRACE, GRACE)).toEqual({
+        action: "buy",
+        amount: 7n * UNIT,
+      });
+      // A dip buy has no grace.
+      expect(ruleDecision(cause, 7n * UNIT, 0, 0)).toEqual({ action: "buy", amount: 7n * UNIT });
     }
   });
 });
@@ -213,14 +234,17 @@ describe("model answer validation (nothing is clamped or repaired)", () => {
 
 function sampleRecord(ledger: number): DecisionRecord {
   return {
-    v: 1,
+    v: RECORD_VERSION,
     network: "testnet",
     camp: CAMP,
     ledger,
+    kind: "regular",
     inputs: {
       fuel: 23n * UNIT,
       remaining: 20n * UNIT,
-      weekly_limit: 20n * UNIT,
+      amount: 20n * UNIT,
+      buys: 1,
+      period: PERIOD_WEEK,
       max_price: 11_509_976n,
       cap: 20n * UNIT,
       waiting_hours: 0,

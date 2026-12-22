@@ -41,6 +41,7 @@ import { deployedCommit } from "./routes.ts";
 const KEEPER_PERIOD_MS = 15 * 60_000;
 const FIRST_RUN_MS = 60_000;
 const FEE_STATUS_MS = 60_000;
+/** At 96 runs a day, 960 buys: about as many as FEE_DAILY_CAP_XLM pays for (README, "Limits on the fee account"). */
 const BUYS_PER_RUN = 10;
 const UNIT = 10_000_000n;
 

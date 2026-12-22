@@ -1,13 +1,21 @@
 /**
  * One keeper run over every camp of the factory (SPEC 3.7). Code decides
- * eligibility, hard stops, the clock and the route; the model (or the fixed
- * rule) decides only whether to buy now and how much; the contracts bound
- * whatever is submitted.
+ * eligibility, which of the plan's buys is due (`due.ts`), hard stops, the
+ * clock and the route; the model (or the fixed rule) decides only whether to
+ * make that buy now and how much; the contracts bound whatever is submitted.
+ *
+ * The rule: regular buys of up to `amount` in all a period (one, when the
+ * USDC is there), and with dip buying
+ * one more in the period when its full price, pool fee included, is at
+ * least 0.25% below the bond's value. The chain bounds the sum of a
+ * period's buys but cannot tell a dip buy from a regular one: only this
+ * code keeps the second buy for a dip.
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   Chain,
+  LEDGERS_PER_DAY,
   LEDGER_SECONDS,
   SimulationError,
   TransactionFailedError,
@@ -21,11 +29,13 @@ import {
 } from "@bondfire/core";
 
 import {
+  DIP_BPS,
   NAV_MAX_AGE,
   NAV_PREMIUM_BPS,
-  PERIOD,
   QUOTE_SLIPPAGE_BPS,
   SWAP_IN_LEDGER,
+  deadlineOf,
+  graceOf,
 } from "./constants.ts";
 import {
   decide,
@@ -35,6 +45,7 @@ import {
   type PricePoint,
 } from "./decider.ts";
 import { campConfigOf } from "./config.ts";
+import { leastBuy, markedAmount, type BuyKind } from "./due.ts";
 import type { FeePayer } from "./fee-payer/index.ts";
 import { OutcomeUnknownError } from "./fee-payer/outcome.ts";
 import type { DecisionLog } from "./log.ts";
@@ -48,6 +59,7 @@ import {
   poolProblem,
   quote,
   readCamp,
+  readDue,
   reserves,
   type CampState,
   type KeeperInfo,
@@ -55,6 +67,7 @@ import {
   type Quote,
 } from "./reader.ts";
 import {
+  RECORD_VERSION,
   signRecord,
   type DecisionInputs,
   type DecisionRecord,
@@ -107,8 +120,8 @@ const errorKind = (error: unknown) =>
 
 export type CampOutcome =
   | { camp: string; result: "skipped"; reason: string }
-  | { camp: string; result: "waited"; record: SignedRecord }
-  | { camp: string; result: "bought"; record: SignedRecord; hash: string };
+  | { camp: string; result: "waited"; kind: BuyKind; record: SignedRecord }
+  | { camp: string; result: "bought"; kind: BuyKind; record: SignedRecord; hash: string };
 
 export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   const { chain, cfg } = o;
@@ -131,7 +144,7 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   const waitingOf = (state: CampState): Promise<number> =>
     o.anthropic === null
       ? Promise.resolve(Number.POSITIVE_INFINITY)
-      : campWaiting(chain, cfg, state, clock);
+      : waitingFor(chain, cfg, state, clock);
 
   // Steps 1 and 3 for every camp first, so the run serves the oldest wait first.
   const ready: { state: CampState; waiting: number }[] = [];
@@ -152,8 +165,14 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
       outcomes.push({ camp: read.camp, result: "skipped", reason: read.skipped });
     } else ready.push(read);
   }
-  ready.sort((a, b) =>
-    a.waiting === b.waiting ? a.state.lastBuyLedger - b.state.lastBuyLedger : b.waiting - a.waiting,
+  // Every regular buy before any dip buy: a run's buys are limited, and the plan comes first.
+  const dips = (r: { state: CampState }) => (r.state.kind === "dip" ? 1 : 0);
+  ready.sort(
+    (a, b) =>
+      dips(a) - dips(b) ||
+      (a.waiting === b.waiting
+        ? a.state.lastBuyLedger - b.state.lastBuyLedger
+        : b.waiting - a.waiting),
   );
   if (ready.length === 0) return outcomes;
 
@@ -234,6 +253,16 @@ interface RunBudget {
   reference: NavView | null;
 }
 
+/** {@link campWaiting} for a regular buy. A dip buy waits for a price, not for a time. */
+function waitingFor(
+  chain: Chain,
+  cfg: NetworkConfig,
+  state: CampState,
+  clock: LedgerClock,
+): Promise<number> {
+  return state.kind === "dip" ? Promise.resolve(0) : campWaiting(chain, cfg, state, clock);
+}
+
 /** Steps 2 and 4-8 for one camp. Throws only on a read error before any buy. */
 async function serveCamp(
   o: KeeperOptions,
@@ -252,6 +281,23 @@ async function serveCamp(
   }
   // Step 2: the price test the chain applies, on a quote for the whole cap.
   const capQuote = await quote(chain, cfg, state.cap, state.keeper.max_price);
+  const readReference = () =>
+    o.reference().catch((error: unknown) => {
+      alert("nav_unreadable", { camp, error: errorKind(error) });
+      return null;
+    });
+
+  // A dip buy must be cheap against the bond's value. No dip is the normal case, so no alert.
+  let limit: bigint | undefined;
+  if (state.kind === "dip") {
+    budget.reference ??= await readReference();
+    const dip = dipLimit(budget.reference, cfg.network);
+    if (dip === null) return { camp, result: "skipped", reason: "nav_stale" };
+    if (capQuote.out < minOutFloor(state.cap, dip)) {
+      return { camp, result: "skipped", reason: "no_dip" };
+    }
+    limit = dip;
+  }
   if (capQuote.out < capQuote.guardFloor) {
     alert("price_above_cap", { camp, price: Number(capQuote.price) });
     return { camp, result: "skipped", reason: "price_above_cap" };
@@ -259,12 +305,9 @@ async function serveCamp(
 
   // The owner's ceiling follows the pool price of the day the pass was signed, and anyone
   // can push that pool: on mainnet the fund's own price bounds every buy as well.
-  let limit: bigint | undefined;
-  if (cfg.network === "mainnet") {
-    budget.reference ??= await o.reference().catch((error: unknown) => {
-      alert("nav_unreadable", { camp, error: errorKind(error) });
-      return null;
-    });
+  // The dip limit is the tighter of the two.
+  if (cfg.network === "mainnet" && limit === undefined) {
+    budget.reference ??= await readReference();
     const fresh = navLimit(budget.reference);
     if (fresh === null) return { camp, result: "skipped", reason: "nav_stale" };
     if (capQuote.out < minOutFloor(state.cap, fresh)) {
@@ -280,7 +323,10 @@ async function serveCamp(
   } catch {
     history = null;
   }
-  const lastModel = history?.filter((r) => r.record.decider === "model").at(-1)?.record;
+  // The model's "look again later" is about the buy it was asked for.
+  const lastModel = history
+    ?.filter((r) => r.record.decider === "model" && r.record.kind === state.kind)
+    .at(-1)?.record;
   const r: ReturnType<typeof route> =
     o.ruleNow === true
       ? { path: "rule", cause: "practice_request" }
@@ -288,12 +334,8 @@ async function serveCamp(
           modelConfigured: o.anthropic !== null,
           cap: state.cap,
           waiting,
-          modelCallsInWindow:
-            history === null
-              ? null
-              : history.filter(
-                  (h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD,
-                ).length,
+          deadline: deadlineOf(state.keeper.period),
+          modelCallsInWindow: modelCalls(history, ledger - state.keeper.period),
           tokenBudgetLeft: budget.modelCallsLeft > 0,
           recheckAt:
             lastModel?.recheck_after_hours != null
@@ -313,7 +355,9 @@ async function serveCamp(
   const inputs: DecisionInputs = {
     fuel: state.fuel,
     remaining: state.remaining,
-    weekly_limit: state.keeper.weekly_limit,
+    amount: state.keeper.amount,
+    buys: state.keeper.buys,
+    period: state.keeper.period,
     max_price: state.keeper.max_price,
     cap: state.cap,
     waiting_hours: Number.isFinite(waiting) ? Math.floor(waiting / 3600) : null,
@@ -361,6 +405,12 @@ async function serveCamp(
         alert("buy_outcome_unknown", { camp, hash: error.hash ?? "" });
         return { camp, result: "skipped", reason: "buy_outcome_unknown" };
       }
+      if (error instanceof NotDueError) {
+        return { camp, result: "skipped", reason: "already_bought" };
+      }
+      if (error instanceof PriceAboveNavError && state.kind === "dip") {
+        return { camp, result: "skipped", reason: "no_dip" };
+      }
       if (error instanceof PriceAboveNavError) {
         alert("price_above_nav", { camp, price: Number(error.price) });
         return { camp, result: "skipped", reason: "price_above_nav" };
@@ -376,10 +426,11 @@ async function serveCamp(
   }
 
   const record: DecisionRecord = {
-    v: 1,
+    v: RECORD_VERSION,
     network: cfg.network,
     camp,
     ledger,
+    kind: state.kind,
     inputs,
     immediate_quote: capQuote.out,
     action: decision.action,
@@ -402,8 +453,14 @@ async function serveCamp(
     alert("record_refused", { camp, reason: "log_write" });
   }
   return hash === null
-    ? { camp, result: "waited", record: signed }
-    : { camp, result: "bought", record: signed, hash };
+    ? { camp, result: "waited", kind: state.kind, record: signed }
+    : { camp, result: "bought", kind: state.kind, record: signed, hash };
+}
+
+/** Model decisions recorded after `since`; `null` when the log could not be read. */
+function modelCalls(history: SignedRecord[] | null, since: number): number | null {
+  if (history === null) return null;
+  return history.filter((h) => h.record.decider === "model" && h.record.ledger > since).length;
 }
 
 interface Decision {
@@ -423,7 +480,8 @@ function byRule(
   waiting: number,
   response: Decision["response"],
 ): Decision {
-  const rule = ruleDecision(cause, state.cap, waiting);
+  const grace = state.kind === "dip" ? 0 : graceOf(state.keeper.period);
+  const rule = ruleDecision(cause, state.cap, waiting, grace);
   return {
     action: rule.action,
     amount: rule.action === "buy" ? rule.amount : 0n,
@@ -467,9 +525,11 @@ async function decideFor(
     return byRule("model_invalid", state, waiting, result.response);
   }
   const a = checked.answer;
+  // The cap is never under the kind's smallest buy (`readCamp`).
+  const least = leastBuy(state.kind);
   return {
     action: a.action,
-    amount: a.amount,
+    amount: a.action === "buy" ? markedAmount(state.kind, a.amount < least ? least : a.amount) : 0n,
     decider: "model",
     cause: null,
     reason: a.reasonCode,
@@ -493,7 +553,25 @@ async function buy(
     agent: o.agent,
     navLimit: limit,
   };
-  return submitBuy(buyer, state.camp, state.keeper, amount);
+  // The camp's buys are read again before each try and before it is sent: another instance of
+  // this keeper may have made this buy since, and the plan may have room for a second one.
+  // The transaction's sequence number was read before the last of these checks, so no answer
+  // from an older ledger than the newest one seen by then may stand for the camp's buys.
+  const confirmDue = async () => {
+    const since = o.chain.newestLedger;
+    const ledger = Math.max(await latestLedger(o.chain), since);
+    const { due } = await readDue(o.chain, o.cfg, state.camp, state.keeper, ledger, since);
+    if (!("kind" in due) || due.kind !== state.kind || amount > due.most) throw new NotDueError();
+  };
+  return submitBuy(buyer, state.camp, state.keeper, amount, undefined, confirmDue);
+}
+
+/** The buy was made by someone else since the decision; nothing was sent. */
+export class NotDueError extends Error {
+  constructor() {
+    super("this buy of the plan is already made");
+    this.name = "NotDueError";
+  }
 }
 
 /** What a keeper buy needs besides the camp and the amount. */
@@ -502,7 +580,10 @@ export interface Buyer {
   feePayer: FeePayer;
   config: CampConfig;
   agent: MlDsaKeyPair;
-  /** Mainnet: the most a bond may cost ({@link navLimit}), in USDC with 7 decimals. */
+  /**
+   * The most a bond may cost against its value, in USDC with 7 decimals:
+   * {@link dipLimit} for a dip buy, else {@link navLimit} on mainnet.
+   */
   navLimit?: bigint | undefined;
 }
 
@@ -512,13 +593,37 @@ export interface Buyer {
  * the clock; nothing is bought then, and the USDC waits in the camp.
  */
 export function navLimit(reference: NavView | null): bigint | null {
+  const nav = freshNav(reference);
+  return nav === null ? null : (nav * (10_000n + NAV_PREMIUM_BPS)) / 10_000n;
+}
+
+function freshNav(reference: NavView | null): bigint | null {
   if (reference === null || reference.nav === null || reference.age_seconds === null) return null;
   if (reference.nav <= 0) return null;
   if (reference.age_seconds < 0 || reference.age_seconds > NAV_MAX_AGE) return null;
-  return (BigInt(reference.nav) * (10_000n + NAV_PREMIUM_BPS)) / 10_000n;
+  return BigInt(reference.nav);
 }
 
-/** The pool price rose over the NAV limit between the decision and the signature; nothing was signed. */
+/**
+ * The most a dip buy may pay for a bond, pool fee included: the bond's value
+ * less `DIP_BPS`. The value is the fresh NAV on mainnet; on testnet it is
+ * the practice pool's target price, the one the rebalancer moves the pool
+ * to. Null when there is no such value; nothing is bought on a dip then.
+ */
+export function dipLimit(
+  reference: NavView | null,
+  network: NetworkConfig["network"],
+): bigint | null {
+  const value =
+    network === "mainnet"
+      ? freshNav(reference)
+      : reference?.reference_source === "testnet_rebalancer_target"
+        ? BigInt(reference.reference_price)
+        : null;
+  return value === null || value <= 0n ? null : (value * (10_000n - DIP_BPS)) / 10_000n;
+}
+
+/** The pool price rose over the limit ({@link Buyer.navLimit}) between the decision and the signature; nothing was signed. */
 export class PriceAboveNavError extends Error {
   constructor(readonly price: bigint) {
     super("the pool price is above the NAV limit");
@@ -531,8 +636,8 @@ export class PriceAboveNavError extends Error {
  * instance of this keeper bought first (two run for a moment during a
  * redeploy). Seen in simulation or on a transaction that landed and failed.
  * An RPC that omits the diagnostic events of a failed transaction hides the
- * code: that buy is signed once more and then reported as `buy_failed`. It
- * cannot buy twice: the first buy used up the camp's USDC or weekly limit.
+ * code: before the second try the camp's buys are read again, which finds
+ * the other instance's buy ({@link NotDueError}).
  */
 function alreadyBought(error: unknown): boolean {
   if (error instanceof SimulationError) return error.contractCode === SWAP_IN_LEDGER;
@@ -544,7 +649,11 @@ function alreadyBought(error: unknown): boolean {
  * key under the pass's buy and pay rules, with
  * `out_min = max(guard floor, NAV floor, quote x 0.995)`; the NAV floor
  * applies with a `navLimit`, and a quote below it throws
- * {@link PriceAboveNavError} before anything is signed. A second attempt, on
+ * {@link PriceAboveNavError} before anything is signed. `confirmDue` throws
+ * when the buy is no longer due. It runs before each try, to save the work,
+ * and again when the transaction is ready to be sent: only there does the
+ * local fee account's sequence number keep a second instance's buy out
+ * (`fee-payer/local.ts`). A second attempt, on
  * a fresh quote and a fresh signature, follows only a failure that proves
  * nothing landed; `onRetry` hears that first failure. An
  * {@link OutcomeUnknownError} is thrown at once: a buy that may have landed
@@ -558,6 +667,7 @@ export async function submitBuy(
   keeper: Pick<KeeperInfo, "buy_rule" | "pay_rule" | "max_price">,
   amount: bigint,
   onRetry: (error: unknown) => void = () => undefined,
+  confirmDue: () => Promise<void> = () => Promise.resolve(),
 ): Promise<SorobanResult & { outMin: bigint }> {
   const rules = { buy: keeper.buy_rule, pay: keeper.pay_rule };
   for (let attempt = 1; ; attempt++) {
@@ -567,16 +677,19 @@ export async function submitBuy(
     if (q.out < navFloor) throw new PriceAboveNavError(q.price);
     const floor = navFloor > q.guardFloor ? navFloor : q.guardFloor;
     const outMin = fromQuote > floor ? fromQuote : floor;
+    await confirmDue();
     try {
       const result = await b.feePayer.submit(
         b.chain,
         calls.swap(b.config, camp, b.config.usdcIdx, b.config.ustryIdx, amount, outMin),
         camp,
         agentSigner(b.chain, b.config, b.agent, rules),
+        confirmDue,
       );
       return { ...result, outMin };
     } catch (error) {
-      if (error instanceof OutcomeUnknownError || alreadyBought(error) || attempt >= 2) throw error;
+      if (error instanceof OutcomeUnknownError || error instanceof NotDueError) throw error;
+      if (alreadyBought(error) || attempt >= 2) throw error;
       onRetry(error);
       // A footprint miss means the pool changed in the simulated ledger: the
       // next simulation waits for a later ledger (Chain.simulateSettled).
@@ -631,7 +744,10 @@ function deciderData(
     camp: {
       fuel: Number(state.fuel),
       remaining: Number(state.remaining),
-      weekly_limit: Number(state.keeper.weekly_limit),
+      amount: Number(state.keeper.amount),
+      buys: state.keeper.buys,
+      period_days: state.keeper.period / LEDGERS_PER_DAY,
+      buy_kind: state.kind,
       max_price: Number(state.keeper.max_price),
       window_ledgers_left: state.windowLedgersLeft,
       hours_fuel_waiting: Number.isFinite(waiting) ? Math.floor(waiting / 3600) : null,
@@ -651,6 +767,7 @@ export type Preview =
   | {
       camp: string;
       result: "decided";
+      kind: BuyKind;
       route: "model" | "rule";
       action: Decision["action"];
       amount: bigint;
@@ -675,10 +792,17 @@ export async function previewDecision(o: KeeperOptions, camp: string): Promise<P
   const ledger = await latestLedger(chain);
   const state = await readCamp(chain, cfg, camp, ledger);
   if ("skip" in state) return { camp, result: "skipped", reason: state.skip };
-  const waiting = await campWaiting(chain, cfg, state, new LedgerClock(chain));
+  const waiting = await waitingFor(chain, cfg, state, new LedgerClock(chain));
   const problem = await poolProblem(chain, cfg);
   if (problem !== null) return { camp, result: "skipped", reason: problem };
   const capQuote = await quote(chain, cfg, state.cap, state.keeper.max_price);
+  const reference = await o.reference();
+  if (state.kind === "dip") {
+    const dip = dipLimit(reference, cfg.network);
+    if (dip === null) return { camp, result: "skipped", reason: "nav_stale" };
+    if (capQuote.out < minOutFloor(state.cap, dip))
+      return { camp, result: "skipped", reason: "no_dip" };
+  }
   if (capQuote.out < capQuote.guardFloor)
     return { camp, result: "skipped", reason: "price_above_cap" };
   let history: SignedRecord[] | null;
@@ -691,11 +815,8 @@ export async function previewDecision(o: KeeperOptions, camp: string): Promise<P
     modelConfigured: o.anthropic !== null,
     cap: state.cap,
     waiting,
-    modelCallsInWindow:
-      history === null
-        ? null
-        : history.filter((h) => h.record.decider === "model" && h.record.ledger > ledger - PERIOD)
-            .length,
+    deadline: deadlineOf(state.keeper.period),
+    modelCallsInWindow: modelCalls(history, ledger - state.keeper.period),
     tokenBudgetLeft: o.modelCallsLeft > 0,
     // A preview always asks: a pending re-check only delays the hosted run.
     recheckAt: null,
@@ -707,7 +828,7 @@ export async function previewDecision(o: KeeperOptions, camp: string): Promise<P
     r,
     state,
     waiting,
-    await o.reference(),
+    reference,
     history ?? [],
     capQuote,
     await reserves(chain, cfg),
@@ -718,6 +839,7 @@ export async function previewDecision(o: KeeperOptions, camp: string): Promise<P
   return {
     camp,
     result: "decided",
+    kind: state.kind,
     route: r.path,
     action: d.action,
     amount: d.amount,

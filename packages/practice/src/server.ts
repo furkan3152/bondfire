@@ -1,9 +1,8 @@
 /**
  * The testnet service (SPEC 3.7, `practice.<domain>`): the practice routes,
  * an in-process keeper loop (first a minute after start, then every 15
- * minutes) over every camp, with the rebalancer before each camp's turn
- * (loop.ts), so the rebalancer runs before every hosted keeper buy
- * (SPEC 3.3; there is no separate hourly rebalance).
+ * minutes) over every camp, with the rebalancer before each camp's turn and
+ * after the run (loop.ts; there is no separate hourly rebalance).
  * It holds testnet secrets only and refuses to start on mainnet.
  *
  *   GET  /healthz                              also `nextRunAt` (Unix ms), `buyByRule: true`,
@@ -16,6 +15,10 @@
  *   GET  /api/practice/decision?vault=C...     the keeper's decision without acting
  *   POST /api/practice/rogue        { camp }   the five rogue-keeper requests
  *   POST /api/practice/rebalance              move the practice pool back to NAV
+ *   POST /api/practice/dip                    sell the service's practice bonds into the practice
+ *                                              pool until it is 3% under NAV: a dip to buy, gone after
+ *                                              the next loop run (packages/practice/README.md); at
+ *                                              most one in 5 minutes for the whole service
  *
  * Environment: AGENT_SECRET, FEE_PAYER_SECRET, REBALANCER_SECRET, optional
  * ANTHROPIC_API_KEY (without it every decision is the fixed rule, and the
@@ -46,13 +49,14 @@ import {
   referenceFor,
   runKeeper,
   selectFeePayer,
+  type Ineligible,
   type KeeperOptions,
 } from "@bondfire/keeper";
 
 import { PROXY_HOPS, createApp } from "./http.ts";
 import { keeperLoop } from "./loop.ts";
-import { rebalance } from "./rebalance.ts";
-import { rogueKeeper } from "./rogue.ts";
+import { makeDip, rebalance, type RebalanceFrom } from "./rebalance.ts";
+import { rogueKeeper, rogueTarget } from "./rogue.ts";
 import {
   ModelBudget,
   ModelWaits,
@@ -152,9 +156,9 @@ const poolRef = {
   ustryIdx: cfg.ustryIdx,
 };
 
-async function rebalanceNow() {
+async function rebalanceNow(from: RebalanceFrom = "either") {
   const nav = await readMainnetNav();
-  return rebalance(chain, poolRef, rebalancer, nav.nav7);
+  return rebalance(chain, poolRef, rebalancer, nav.nav7, from);
 }
 
 /** JSON with bigints as decimal strings. */
@@ -223,7 +227,7 @@ function latestRecord(camp: string): LatestRecord {
 const modelWaits = new ModelWaits(latestRecord);
 
 const runForRoute = keeperRun({
-  rebalance: rebalanceNow,
+  rebalance: () => rebalanceNow("above"),
   runKeeper,
   options: (camp, mode, ip) => keeperOptions([camp], undefined, mode, ip),
   modelAvailable: (ip) => anthropic !== null && budget.mayAsk(ip),
@@ -240,6 +244,12 @@ keeperRoutes(app, {
   serial,
   run: async (camp: string, mode: KeeperMode, ip: string) =>
     json(await modelWaits.track(camp, mode, ip, () => runForRoute(camp, mode, ip))),
+  rebalance: async () => json(await rebalanceNow()),
+  dip: async () => {
+    const nav = await readMainnetNav();
+    const dip = await makeDip(chain, poolRef, rebalancer, nav.nav7);
+    return { traded: dip.hash !== null, reply: json({ ...dip, value: nav.nav7 }) };
+  },
   health: () => ({
     ok: true,
     network: "testnet",
@@ -265,13 +275,20 @@ app.get("/api/practice/decision", async (req, reply) => {
   return json({ ...preview, model: anthropic !== null && before > 0 ? "available" : "fixed rule" });
 });
 
+/** Why a camp whose pass is in force has no buy due; its pass can still be attacked. */
+const PASS_IN_FORCE = new Set<Ineligible>([
+  "bought_this_period",
+  "history_unclear",
+  "below_min_buy",
+]);
+
 app.post("/api/practice/rogue", async (req, reply) => {
   const camp = (req.body as { camp?: unknown } | null)?.camp;
   if (!isCamp(camp)) return reply.code(400).send({ error: "camp" });
   if (!(await knownCamp(camp))) return reply.code(404).send({ error: "not_a_camp" });
   const ledger = await latestLedger(chain);
   const state = await readCamp(chain, cfg, camp, ledger);
-  if ("skip" in state && state.skip !== "below_min_buy") {
+  if ("skip" in state && !PASS_IN_FORCE.has(state.skip)) {
     // A pass that has not started names its first ledger, so the app can say when it starts.
     const notBefore =
       state.skip === "not_yet_valid"
@@ -283,14 +300,6 @@ app.post("/api/practice/rogue", async (req, reply) => {
       ...(notBefore === null ? {} : { notBefore, ledger }),
     });
   }
-  const keeper = "skip" in state ? null : state.keeper;
-  const info =
-    keeper ??
-    ((await chain.read(camp, "keeper")) as {
-      buy_rule: number;
-      pay_rule: number;
-      max_price: bigint;
-    });
   const results = await rogueKeeper(
     chain,
     {
@@ -301,20 +310,11 @@ app.post("/api/practice/rogue", async (req, reply) => {
     },
     agent,
     feePayer.publicKey(),
-    {
-      camp,
-      rules: { buy: info.buy_rule, pay: info.pay_rule },
-      maxPrice: info.max_price,
-      remaining: "skip" in state ? 0n : state.remaining,
-      ustryHeld: (await chain.read(cfg.ustry, "balance", [addr(camp)])) as bigint,
-      usdcHeld: (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint,
-    },
+    await rogueTarget(chain, cfg, camp, ledger),
   );
   // Each result names the control that refused it (rogue.ts `controlFor`); the web app explains.
   return json({ results });
 });
-
-app.post("/api/practice/rebalance", async () => serial(async () => json(await rebalanceNow())));
 
 const staticDir = resolve(process.env["STATIC_DIR"] ?? "apps/web/dist");
 if (existsSync(staticDir)) {

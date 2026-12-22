@@ -11,6 +11,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { minOutFloor, type Chain, type ContractCall } from "@bondfire/core";
+import { PERIOD_WEEK } from "@bondfire/core/entry";
 import { StrKey, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { expect } from "vitest";
 
@@ -51,9 +52,18 @@ export const poolOut = (amount: bigint) => (amount * 10n) / 11n;
 
 export interface CampFixture {
   fuel: bigint;
-  weeklyLimit: bigint;
-  /** Buys already counted against the weekly limit. */
+  /** The plan; one buy a week unless the fixture says otherwise. */
+  amount: bigint;
+  buys?: number;
+  period?: number;
+  /** Buys in the spending-limit policy's history; by default one, whose period ended 100 ledgers ago. */
   spent?: { amount: bigint; ledger_sequence: number }[];
+}
+
+function historyOf(camp: CampFixture | undefined) {
+  if (camp === undefined) return [];
+  const ledger_sequence = LEDGER - (camp.period ?? PERIOD_WEEK) - 100;
+  return camp.spent ?? [{ amount: camp.amount, ledger_sequence }];
 }
 
 export interface ChainDouble {
@@ -81,7 +91,9 @@ export function chainDouble(camps: Record<string, CampFixture>): ChainDouble {
             buy_rule: 1,
             pay_rule: 2,
             agent_key_hash: sha256(agent.publicKey),
-            weekly_limit: camp.weeklyLimit,
+            amount: camp.amount,
+            buys: camp.buys ?? 1,
+            period: camp.period ?? PERIOD_WEEK,
             max_price: MAX_PRICE,
             valid_until: LEDGER + 100_000,
           },
@@ -92,7 +104,7 @@ export function chainDouble(camps: Record<string, CampFixture>): ChainDouble {
           usdc: cfg.usdc,
           usdc_idx: cfg.usdcIdx,
           ustry_idx: cfg.ustryIdx,
-          per_buy_max: camp?.weeklyLimit,
+          per_buy_max: camp?.amount,
           max_price: MAX_PRICE,
           not_before: 0,
         });
@@ -110,14 +122,19 @@ export function chainDouble(camps: Record<string, CampFixture>): ChainDouble {
         });
       case "balance":
         return Promise.resolve(camp?.fuel ?? 0n);
-      case "get_spending_limit_data":
+      case "get_spending_limit_data": {
+        const of = camps[String(native(args)[1])];
         return Promise.resolve({
-          spending_limit: camps[String(native(args)[1])]?.weeklyLimit ?? 0n,
-          period_ledgers: 120_960,
-          spending_history: camps[String(native(args)[1])]?.spent ?? [],
+          spending_limit: (of?.amount ?? 0n) * BigInt(of?.buys ?? 1),
+          period_ledgers: of?.period ?? PERIOD_WEEK,
+          spending_history: historyOf(of),
         });
-      case "stats":
-        return Promise.resolve({ buys: 1, last_buy_ledger: LEDGER - 100 });
+      }
+      case "stats": {
+        const history = historyOf(camp);
+        const last = history.at(-1)?.ledger_sequence ?? 0;
+        return Promise.resolve({ buys: history.length, last_buy_ledger: last });
+      }
       case "get_is_killed_swap":
         return Promise.resolve(false);
       case "get_reserves":
@@ -130,6 +147,7 @@ export function chainDouble(camps: Record<string, CampFixture>): ChainDouble {
   };
   double.chain = {
     network: { passphrase: "Test SDF Network ; September 2015" },
+    newestLedger: LEDGER,
     read,
     rpc: {
       getLatestLedger: () => Promise.resolve({ sequence: LEDGER }),

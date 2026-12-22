@@ -34,7 +34,7 @@ import {
   type FeePayer,
 } from "../src/fee-payer/index.ts";
 
-import { runKeeper, submitBuy } from "../src/keeper.ts";
+import { NotDueError, runKeeper, submitBuy } from "../src/keeper.ts";
 
 import { UNIT } from "../src/constants.ts";
 import {
@@ -347,6 +347,36 @@ describe("LocalAccountFeePayer", () => {
   });
 });
 
+describe("a check that fails before the transaction is sent", () => {
+  const stop = new Error("already made");
+  const beforeSend = () => Promise.reject(stop);
+
+  it("stops both payers with its own error, and the fallback is not asked", async () => {
+    let sent = 0;
+    const chain = { send: () => Promise.resolve(sent++) } as unknown as Chain;
+    const prepare = () => Promise.resolve(preparedSwap());
+    const client = { submitSorobanTransaction: () => Promise.reject(new Error(String(sent++))) };
+    const own = new LocalAccountFeePayer(local, prepare);
+    const channels = new ChannelsFeePayer(client, local.publicKey(), prepare);
+    for (const payer of [own, channels, new FallbackFeePayer(channels, own)]) {
+      await expect(payer.submit(chain, call, CAMP, signCamp, beforeSend)).rejects.toBe(stop);
+    }
+    expect(sent).toBe(0);
+  });
+
+  it("is handed to the fallback too", async () => {
+    const refusing: FeePayer = {
+      kind: "channels",
+      submit: () => Promise.reject(new PluginExecutionError("refused", { code: "POOL_CAPACITY" })),
+    };
+    const both = new FallbackFeePayer(
+      refusing,
+      new LocalAccountFeePayer(local, () => Promise.resolve(preparedSwap())),
+    );
+    await expect(both.submit(noChain, call, CAMP, signCamp, beforeSend)).rejects.toBe(stop);
+  });
+});
+
 describe("keeper buy after an unknown outcome", () => {
   const CAMP_A = contractId("camp-a");
   const good = {
@@ -358,7 +388,7 @@ describe("keeper buy after an unknown outcome", () => {
   };
 
   async function runWithPayer(error: Error) {
-    const double = chainDouble({ [CAMP_A]: { fuel: 50n * UNIT, weeklyLimit: 20n * UNIT } });
+    const double = chainDouble({ [CAMP_A]: { fuel: 50n * UNIT, amount: 20n * UNIT } });
     let attempts = 0;
     const failing: FeePayer = {
       kind: "channels",
@@ -427,6 +457,28 @@ describe("submitBuy (the hosted keeper's buy, also used by npm run demo)", () =>
     const quoted = (poolOut(10n * UNIT) * 9_950n) / 10_000n;
     expect(outMins).toEqual([quoted, quoted]);
     expect(result.outMin).toBe(quoted);
+  });
+
+  it("does not try again once the buy was found made, whatever a later read says", async () => {
+    const chain = Object.assign(chainDouble({}).chain, {
+      send: () => Promise.reject(new Error("must not send")),
+    });
+    const own = new LocalAccountFeePayer(local, () => Promise.resolve(preparedSwap()));
+    let checks = 0;
+    const confirmDue = () =>
+      ++checks === 2 ? Promise.reject(new NotDueError()) : Promise.resolve();
+    const heard: unknown[] = [];
+    const buy = submitBuy(
+      { ...buyer(own), chain },
+      CAMP_A,
+      pass,
+      10n * UNIT,
+      (e) => heard.push(e),
+      confirmDue,
+    );
+    await expect(buy).rejects.toBeInstanceOf(NotDueError);
+    expect(checks).toBe(2);
+    expect(heard).toEqual([]);
   });
 
   it("never signs again after an unknown outcome, and stops after the second failure", async () => {

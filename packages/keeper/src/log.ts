@@ -14,7 +14,7 @@ import { recordHash, toJsonLine, verifyRecord, type SignedRecord } from "./recor
 const BIGINT_INPUTS = [
   "fuel",
   "remaining",
-  "weekly_limit",
+  "amount",
   "max_price",
   "cap",
   "quote_out",

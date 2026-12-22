@@ -3,11 +3,11 @@ import type { Chain } from "@bondfire/core";
 import { Account, Keypair, Networks, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
-import { controlFor, rogueKeeper } from "../src/rogue.ts";
+import { controlFor, rogueKeeper, rogueTarget } from "../src/rogue.ts";
 
 const id = (byte: number) => StrKey.encodeContract(Buffer.alloc(32, byte));
 
-/** The attack over the weekly limit, with one refusal per simulation: `codes` in turn. */
+/** The attack over the plan, with one refusal per simulation: `codes` in turn. */
 async function overLimit(codes: number[]) {
   const left = [...codes];
   let ledgers = 0;
@@ -58,7 +58,7 @@ async function overLimit(codes: number[]) {
   return { first, ledgers };
 }
 
-describe("the attack over the weekly limit", () => {
+describe("the attack over the plan", () => {
   it("is tried again a ledger later when a buy in the same ledger hid the limit", async () => {
     const { first, ledgers } = await overLimit([5214, 3221]);
     expect(first).toMatchObject({ code: 3221, control: "spending limit", outcome: "refused" });
@@ -74,6 +74,57 @@ describe("the attack over the weekly limit", () => {
     const { first, ledgers } = await overLimit([3221]);
     expect(first).toMatchObject({ code: 3221, outcome: "refused" });
     expect(ledgers).toBe(0);
+  });
+});
+
+describe("rogueTarget", () => {
+  const LEDGER = 1_000_000;
+  const cfg = { spendingLimit: id(8), swapGuard: id(9), usdc: id(5), ustry: id(6) };
+  const target = (spent: bigint[]) => {
+    const read = (contract: string, method: string) =>
+      Promise.resolve(
+        {
+          keeper: {
+            buy_rule: 3,
+            pay_rule: 4,
+            max_price: 12_000_000n,
+            amount: 100_000_000n,
+            buys: 2,
+            period: 17_280,
+          },
+          get_spending_limit_data: {
+            spending_limit: 200_000_000n,
+            period_ledgers: 17_280,
+            spending_history: spent.map((amount) => ({ amount, ledger_sequence: LEDGER - 9 })),
+          },
+          stats: { buys: spent.length, last_buy_ledger: LEDGER - 9 },
+          balance: contract === cfg.usdc ? 500_000_000n : 7n,
+        }[method],
+      );
+    return rogueTarget({ read } as unknown as Chain, cfg, id(7), LEDGER);
+  };
+
+  it("asks for more than one buy may spend, or than the period has left", async () => {
+    expect(await target([])).toEqual({
+      camp: id(7),
+      rules: { buy: 3, pay: 4 },
+      maxPrice: 12_000_000n,
+      remaining: 100_000_000n,
+      ustryHeld: 7n,
+      usdcHeld: 500_000_000n,
+    });
+    // After the regular buy a second one still fits the plan: only more than that is refused.
+    expect((await target([100_000_000n])).remaining).toBe(100_000_000n);
+    expect((await target([100_000_000n, 60_000_001n])).remaining).toBe(39_999_999n);
+    expect((await target([100_000_000n, 100_000_000n])).remaining).toBe(0n);
+  });
+
+  it("names the attack after the plan", async () => {
+    expect((await overLimit([5204])).first).toMatchObject({
+      name: "spend over the plan",
+      control: "swap guard",
+      outcome: "refused",
+    });
   });
 });
 

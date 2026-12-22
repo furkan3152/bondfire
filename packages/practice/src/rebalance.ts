@@ -1,9 +1,15 @@
 /**
  * The practice pool's rebalancer (SPEC 3.7, testnet only). Keeper buys push
- * the pUSTRY price up; before every keeper run (the service's 15-minute loop
- * and each `Run the keeper now`) the rebalancer trades the pool back to the
- * target, which is the USTRY NAV read from mainnet. It trades with its
- * own testnet inventory (play money) and only on the practice pool.
+ * the pUSTRY price up, sales by visitors push it down; the rebalancer trades
+ * the pool back to the target, which is the USTRY NAV read from mainnet. It
+ * trades with its own testnet inventory (play money) and only on the
+ * practice pool.
+ *
+ * A pool under the target is what the keeper calls a dip, so before a keeper
+ * turn only a pool above the target is moved back (`from: "above"`), and the
+ * turn sees a dip there is. After each run of the keeper loop the pool is
+ * moved back from either side, so no dip outlasts the next loop run. `makeDip`
+ * makes one on purpose.
  */
 import type { Keypair } from "@stellar/stellar-sdk";
 import { Chain, addr, u128, u32 } from "@bondfire/core";
@@ -78,12 +84,34 @@ export interface RebalanceResult {
   hash: string | null;
 }
 
-/** Reads the pool, trades once if outside the band, and reports the prices. */
+/** Which side of the target the pool is moved back from. */
+export type RebalanceFrom = "either" | "above";
+
+/** How far under the target {@link makeDip} moves the pool: 3%, so a buy of up to about 2% of the pool's USDC is still a dip after the 0.3% pool fee and its own effect on the price. */
+export const PRACTICE_DIP_BPS = 300n;
+
+/**
+ * Sells practice bonds into the practice pool until its price is
+ * `PRACTICE_DIP_BPS` under the target. Trades nothing when the pool is
+ * already that low, so asking again does not push it further.
+ */
+export function makeDip(
+  chain: Chain,
+  pool: PoolRef,
+  trader: Keypair,
+  target7: bigint,
+): Promise<RebalanceResult> {
+  const low = (target7 * (10_000n - PRACTICE_DIP_BPS)) / 10_000n;
+  return rebalance(chain, pool, trader, low, "above");
+}
+
+/** Reads the pool, trades once if outside the band on a side named by `from`, and reports the prices. */
 export async function rebalance(
   chain: Chain,
   pool: PoolRef,
   trader: Keypair,
   target7: bigint,
+  from: RebalanceFrom = "either",
 ): Promise<RebalanceResult> {
   const price = async () => {
     const r = (await chain.read(pool.pool, "get_reserves")) as bigint[];
@@ -92,7 +120,8 @@ export async function rebalance(
   const before = await price();
   const plan = rebalancePlan(before.usdc, before.ustry, target7);
   const priceBefore = (before.usdc * UNIT) / before.ustry;
-  if (plan === null) return { priceBefore, priceAfter: priceBefore, target: target7, hash: null };
+  if (plan === null || (from === "above" && plan.sell === "usdc"))
+    return { priceBefore, priceAfter: priceBefore, target: target7, hash: null };
 
   const [inIdx, outIdx, inToken] =
     plan.sell === "usdc"

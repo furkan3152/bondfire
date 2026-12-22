@@ -27,7 +27,7 @@ import {
 } from "@openzeppelin/relayer-plugin-channels";
 import { inspectAuthEntry, rpc, type Transaction } from "@stellar/stellar-sdk";
 
-import type { FeePayer } from "./index.ts";
+import type { BeforeSend, FeePayer } from "./index.ts";
 import { OutcomeUnknownError, channelsErrorInfo, channelsRefused } from "./outcome.ts";
 
 /** The part of `ChannelsClient` the keeper uses. */
@@ -68,9 +68,11 @@ export class ChannelsFeePayer implements FeePayer {
     call: ContractCall,
     camp: string,
     signCamp: EntrySigner,
+    beforeSend?: BeforeSend,
   ): Promise<SorobanResult> {
     const prepared = await this.prepare(chain, this.simulationSource, call, camp, signCamp);
     const request = funcAndAuth(prepared);
+    await beforeSend?.();
     let sent: ChannelsTransactionResponse;
     try {
       sent = await this.client.submitSorobanTransaction(request);

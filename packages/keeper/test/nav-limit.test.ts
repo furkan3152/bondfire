@@ -40,7 +40,7 @@ const nav = (over: Partial<NavView> = {}): NavView => ({
 
 /** One mainnet run for one camp; the pool asks `prices[i]` at the i-th quote, then the last one. */
 async function run(prices: bigint[], over: Partial<KeeperOptions> = {}) {
-  const double = chainDouble({ [CAMP]: { fuel: 50n * UNIT, weeklyLimit: CAP } });
+  const double = chainDouble({ [CAMP]: { fuel: 50n * UNIT, amount: CAP } });
   const base = double.chain.read.bind(double.chain);
   let quotes = 0;
   const read = (contract: string, method: string, args: xdr.ScVal[] = []) => {

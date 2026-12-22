@@ -1,7 +1,11 @@
 /**
  * `LocalAccountFeePayer`: one self-funded G account is the transaction
  * source and pays the fee. Submissions run one at a time, so two buys never
- * build on the same account sequence.
+ * build on the same account sequence. Two instances that share the account
+ * share that sequence too: `beforeSend` runs after it was read into the
+ * transaction, so whatever the other instance lands before that read is there
+ * for `beforeSend` to see, and whatever it lands later makes this one's
+ * sequence number wrong and the network refuses it.
  *
  * A failure while preparing (simulation, auth signing) or a send that RPC
  * rejects, or a transaction that landed and failed, is rethrown as is. Any
@@ -17,7 +21,7 @@ import {
 } from "@bondfire/core";
 import type { Keypair } from "@stellar/stellar-sdk";
 
-import type { FeePayer } from "./index.ts";
+import type { BeforeSend, FeePayer } from "./index.ts";
 import { OutcomeUnknownError } from "./outcome.ts";
 
 /**
@@ -36,9 +40,16 @@ export class LocalAccountFeePayer implements FeePayer {
     private readonly prepare: typeof prepareCampCall = prepareCampCall,
   ) {}
 
-  submit(chain: Chain, call: ContractCall, camp: string, signCamp: EntrySigner) {
+  submit(
+    chain: Chain,
+    call: ContractCall,
+    camp: string,
+    signCamp: EntrySigner,
+    beforeSend?: BeforeSend,
+  ) {
     const run = async (): Promise<SorobanResult> => {
       const prepared = await this.prepare(chain, this.account.publicKey(), call, camp, signCamp);
+      await beforeSend?.();
       prepared.sign(this.account);
       try {
         return await chain.send(prepared);

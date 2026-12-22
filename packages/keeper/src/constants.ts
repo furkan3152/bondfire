@@ -2,18 +2,29 @@
  * Keeper constants (SPEC, conventions and section 3.7). Amounts are USDC
  * base units (7 decimals); times are seconds.
  */
+import { LEDGER_SECONDS } from "@bondfire/core/entry";
+
 export const UNIT = 10_000_000n;
 /** Smallest buy: 1 USDC. */
 export const MIN_BUY = UNIT;
 /** Below this cap the rule buys at once; the model is not asked. */
 export const MODEL_MIN_CAP = 5n * UNIT;
-/** The spending-limit window, in ledgers (vault `PERIOD`). */
-export const PERIOD = 120_960;
-/** After a model failure the rule waits this long before it buys. */
+/** After a model failure the rule waits this long before it buys, or less in a daily plan ({@link graceOf}). */
 export const GRACE = 24 * 3600;
-/** Fuel never waits longer than this. */
+/** A regular buy never waits for the model longer than this, or less in a daily plan ({@link deadlineOf}). */
 export const DEADLINE = 72 * 3600;
-/** Model calls per camp per spending window. */
+/**
+ * At most a seventh of the plan's period, so a daily plan waits about three
+ * and a half hours and not the whole day; a week gives {@link GRACE}.
+ */
+export const graceOf = (period: number): number =>
+  Math.min(GRACE, Math.floor((period * LEDGER_SECONDS) / 7));
+/** At most three sevenths of the plan's period; a week gives {@link DEADLINE}. */
+export const deadlineOf = (period: number): number =>
+  Math.min(DEADLINE, Math.floor((period * LEDGER_SECONDS * 3) / 7));
+/** A dip buy costs at least this much (0.25%) less than the bond's value, pool fee included, in basis points. */
+export const DIP_BPS = 25n;
+/** Model calls per camp per period of its plan. */
 export const MAX_MODEL_CALLS = 8;
 /** On mainnet nothing is bought against a NAV older than this (shared with the entry wallet). */
 export { NAV_MAX_AGE } from "@bondfire/core/entry";

@@ -1,5 +1,5 @@
 /**
- * The service's keeper loop: a rebalance runs before every camp's turn,
+ * The service's keeper loop: a rebalance from above runs before every camp's turn and one from either side after the run,
  * inside the same queued task (one buy pushes the shallow practice pool over
  * the next camp's ceiling), a failed rebalance still lets the turn run, and
  * a rebalance that ended FAILED is tried once more, runs never overlap, and
@@ -25,21 +25,24 @@ function setup(over: Partial<KeeperLoopDeps> = {}) {
   let price = 0;
   const loop = keeperLoop({
     // Each buy moves the pool; the rebalance trades only when it has moved.
-    rebalance: () => {
-      order.push("rebalance");
+    rebalance: (from) => {
+      order.push(`rebalance from ${from}`);
       const moved = price > 0;
       price = 0;
       return Promise.resolve({ hash: moved ? "ab".repeat(32) : null });
     },
     runKeeper: async (campLock) => {
       const outcomes = [];
-      for (const camp of ["a", "b"]) {
+      for (const [camp, kind] of [
+        ["a", "regular"],
+        ["b", "dip"],
+      ] as const) {
         outcomes.push(
           await campLock(() => {
             // The camp's turn sees the pool as the rebalance left it.
             order.push(`${camp} at ${String(price)}`);
             price++;
-            return Promise.resolve({ result: "bought" });
+            return Promise.resolve({ result: "bought", kind });
           }),
         );
       }
@@ -58,14 +61,24 @@ describe("keeperLoop", () => {
     const { loop, order } = setup();
     expect(loop.last()).toEqual({ finished: null, running: null });
     expect(await loop.tick()).toBe(true);
-    expect(order).toEqual(["queued", "rebalance", "a at 0", "queued", "rebalance", "b at 0"]);
+    expect(order).toEqual([
+      "queued",
+      "rebalance from above",
+      "a at 0",
+      "queued",
+      "rebalance from above",
+      "b at 0",
+      "queued",
+      "rebalance from either",
+    ]);
     expect(loop.last().running).toBeNull();
     expect(loop.last().finished).toEqual({
       startedAt: 1_010,
       finishedAt: 1_020,
-      rebalances: 1,
+      rebalances: 2,
       rebalanceFailures: 0,
       bought: 2,
+      boughtBy: { regular: 1, dip: 1 },
       waited: 1,
       skipped: { no_keeper: 1 },
       failed: false,
@@ -96,11 +109,11 @@ describe("keeperLoop", () => {
       rebalance: () => Promise.reject(new Error("transaction ended FAILED")),
     });
     await loop.tick();
-    expect(order).toEqual(["queued", "a at 0", "queued", "b at 1"]);
-    expect(errors).toEqual(["rebalance", "rebalance"]);
+    expect(order).toEqual(["queued", "a at 0", "queued", "b at 1", "queued"]);
+    expect(errors).toEqual(["rebalance", "rebalance", "rebalance"]);
     expect(loop.last().finished).toMatchObject({
       rebalances: 0,
-      rebalanceFailures: 2,
+      rebalanceFailures: 3,
       bought: 2,
     });
   });
@@ -126,9 +139,12 @@ describe("keeperLoop", () => {
       "rebalance 3",
       "rebalance 4",
       "b at 1",
+      "queued",
+      "rebalance 5",
+      "rebalance 6",
     ]);
     expect(errors).toEqual([]);
-    expect(loop.last().finished).toMatchObject({ rebalances: 2, rebalanceFailures: 2 });
+    expect(loop.last().finished).toMatchObject({ rebalances: 3, rebalanceFailures: 3 });
   });
 
   it("tries a FAILED rebalance only once more, then alerts and runs the turn", async () => {
@@ -140,9 +156,21 @@ describe("keeperLoop", () => {
       },
     });
     await loop.tick();
-    expect(attempts).toBe(4);
-    expect(order).toEqual(["queued", "a at 0", "queued", "b at 1"]);
-    expect(errors).toEqual(["rebalance", "rebalance"]);
+    expect(attempts).toBe(6);
+    expect(order).toEqual(["queued", "a at 0", "queued", "b at 1", "queued"]);
+    expect(errors).toEqual(["rebalance", "rebalance", "rebalance"]);
+  });
+
+  it("ends a dip after the run also when no camp was served or the run failed", async () => {
+    const runs: KeeperLoopDeps["runKeeper"][] = [
+      () => Promise.resolve([{ result: "skipped", reason: "no_keeper" }]),
+      () => Promise.reject(new Error("rpc")),
+    ];
+    for (const runKeeper of runs) {
+      const { loop, order } = setup({ runKeeper });
+      await loop.tick();
+      expect(order).toEqual(["queued", "rebalance from either"]);
+    }
   });
 
   it("reports a failed keeper run and recovers on the next tick", async () => {

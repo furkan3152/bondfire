@@ -8,16 +8,20 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { toHex } from "@bondfire/core";
 
+import type { BuyKind } from "./due.ts";
 import type { RuleCause } from "./route.ts";
 import type { ReasonCode } from "./validate.ts";
 
-export const RECORD_VERSION = 1;
+export const RECORD_VERSION = 2;
 const DOMAIN = new TextEncoder().encode("bondfire/v1/decision\n");
 
 export interface DecisionInputs {
   fuel: bigint;
   remaining: bigint;
-  weekly_limit: bigint;
+  /** The plan: at most `amount` a buy, `buys` buys in any `period` ledgers. */
+  amount: bigint;
+  buys: number;
+  period: number;
   max_price: bigint;
   cap: bigint;
   /** Hours, or `null` when older than the chain reports. */
@@ -43,6 +47,8 @@ export interface DecisionRecord {
   camp: string;
   ledger: number;
   inputs: DecisionInputs;
+  /** The period's regular buy, or the one more on a dip. */
+  kind: BuyKind;
   /** USTRY an immediate buy of `cap` would have received. */
   immediate_quote: bigint;
   action: "buy" | "wait" | "skip";

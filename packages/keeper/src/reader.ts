@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { scValToNative, xdr } from "@stellar/stellar-sdk";
 import { Chain, addr, minOutFloor, toHex, u128, u32 } from "@bondfire/core";
+import { decodeKeeperInfo, periodTotal, type Plan } from "@bondfire/core/entry";
 
 import {
   allowanceSince,
@@ -14,7 +15,17 @@ import {
   type Spending,
   type Transfer,
 } from "./clock.ts";
-import { DEADLINE, MIN_BUY, UNIT } from "./constants.ts";
+import { DEADLINE, UNIT } from "./constants.ts";
+import {
+  dueBuy,
+  judgedAt,
+  leastBuy,
+  markedAmount,
+  regularSince,
+  type BuyKind,
+  type BuyStats,
+  type Due,
+} from "./due.ts";
 
 /** Lower bound of a ledger's close interval, for converting a time span into ledgers. */
 const MIN_LEDGER_SECONDS = 5;
@@ -41,17 +52,24 @@ export interface NetworkConfig {
   agentKeyHash: string;
 }
 
-export interface KeeperInfo {
+/** The vault's `keeper()`, with the chain's names. */
+export interface KeeperInfo extends Plan {
   buy_rule: number;
   pay_rule: number;
   agent_key_hash: Uint8Array;
-  weekly_limit: bigint;
   max_price: bigint;
   valid_until: number;
 }
 
 export type Ineligible =
-  "no_keeper" | "other_agent" | "expired" | "not_yet_valid" | "camp_mismatch" | "below_min_buy";
+  | "no_keeper"
+  | "other_agent"
+  | "expired"
+  | "not_yet_valid"
+  | "camp_mismatch"
+  | "bought_this_period"
+  | "history_unclear"
+  | "below_min_buy";
 
 /** The fields of the vault's `config()` that a keeper buy depends on. */
 interface VaultContracts {
@@ -79,8 +97,13 @@ export interface CampState {
   camp: string;
   ledger: number;
   keeper: KeeperInfo;
+  /** The first ledger the guard lets this pass buy; 0 when it never waited. */
+  notBefore: number;
   fuel: bigint;
+  /** What the plan still lets the keeper spend in this window. */
   remaining: bigint;
+  /** The buy that is due now, and the most it may spend. */
+  kind: BuyKind;
   cap: bigint;
   buys: number;
   lastBuyLedger: number;
@@ -123,7 +146,7 @@ export async function latestLedger(chain: Chain): Promise<number> {
   return (await chain.rpc.getLatestLedger()).sequence;
 }
 
-/** Steps 1 and the cap: eligibility, fuel, allowance. */
+/** Steps 1 and the cap: eligibility, the buy that is due, fuel, allowance. */
 export async function readCamp(
   chain: Chain,
   cfg: NetworkConfig,
@@ -132,6 +155,12 @@ export async function readCamp(
 ): Promise<CampState | { camp: string; skip: Ineligible }> {
   const keeper = (await chain.read(camp, "keeper")) as KeeperInfo | null | undefined;
   if (!keeper) return { camp, skip: "no_keeper" };
+  try {
+    decodeKeeperInfo(keeper);
+  } catch {
+    // Not a pass of this vault (an older vault, or any other contract).
+    return { camp, skip: "camp_mismatch" };
+  }
   if (toHex(keeper.agent_key_hash) !== cfg.agentKeyHash) return { camp, skip: "other_agent" };
   if (keeper.valid_until <= ledger) return { camp, skip: "expired" };
   const rule = (await chain.read(cfg.swapGuard, "rule", [
@@ -143,27 +172,56 @@ export async function readCamp(
     return { camp, skip: "camp_mismatch" };
   }
 
+  const { due, spending, stats, remaining } = await readDue(chain, cfg, camp, keeper, ledger);
+  if (spending.limit !== periodTotal(keeper) || spending.periodLedgers !== keeper.period) {
+    return { camp, skip: "camp_mismatch" };
+  }
+  if ("none" in due) return { camp, skip: due.none };
   const fuel = (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint;
-  const spending = await readSpending(chain, cfg, camp, keeper.pay_rule);
-  const remaining = remainingAt(spending, ledger);
-  const cap = fuel < remaining ? fuel : remaining;
-  if (cap < MIN_BUY) return { camp, skip: "below_min_buy" };
-  const stats = (await chain.read(cfg.swapGuard, "stats", [addr(camp)])) as {
-    buys: number;
-    last_buy_ledger: number;
-  };
+  const most = [fuel, remaining, due.most].reduce((a, b) => (a < b ? a : b));
+  if (most < leastBuy(due.kind)) return { camp, skip: "below_min_buy" };
   const oldest = spending.history[0]?.ledger;
   return {
     camp,
     ledger,
     keeper,
+    notBefore: rule.not_before,
     fuel,
     remaining,
-    cap,
+    kind: due.kind,
+    cap: markedAmount(due.kind, most),
     buys: stats.buys,
     lastBuyLedger: stats.last_buy_ledger,
     windowLedgersLeft:
       oldest === undefined ? 0 : Math.max(0, oldest + spending.periodLedgers - ledger),
+  };
+}
+
+/**
+ * The camp's buys as the chain holds them, and which buy they leave due. No
+ * answer from a ledger before `since` is used ({@link Chain.read}).
+ */
+export async function readDue(
+  chain: Chain,
+  cfg: Pick<NetworkConfig, "spendingLimit" | "swapGuard">,
+  camp: string,
+  keeper: Pick<KeeperInfo, "pay_rule" | "amount" | "buys" | "period">,
+  ledger: number,
+  since = 0,
+): Promise<{ due: Due; spending: Spending; stats: BuyStats; remaining: bigint }> {
+  const spending = await readSpending(chain, cfg, camp, keeper.pay_rule, since);
+  const stats = (await chain.read(
+    cfg.swapGuard,
+    "stats",
+    [addr(camp)],
+    undefined,
+    since,
+  )) as BuyStats;
+  return {
+    due: dueBuy(spending, keeper, stats, ledger),
+    spending,
+    stats,
+    remaining: remainingAt(spending, judgedAt(spending, ledger)),
   };
 }
 
@@ -194,21 +252,25 @@ async function matchesDeployment(
     rule.usdc === cfg.usdc &&
     rule.usdc_idx === cfg.usdcIdx &&
     rule.ustry_idx === cfg.ustryIdx &&
-    rule.per_buy_max === keeper.weekly_limit &&
+    rule.per_buy_max === keeper.amount &&
     rule.max_price === keeper.max_price
   );
 }
 
 export async function readSpending(
   chain: Chain,
-  cfg: NetworkConfig,
+  cfg: Pick<NetworkConfig, "spendingLimit">,
   camp: string,
   payRule: number,
+  since = 0,
 ): Promise<Spending> {
-  const data = (await chain.read(cfg.spendingLimit, "get_spending_limit_data", [
-    u32(payRule),
-    addr(camp),
-  ])) as {
+  const data = (await chain.read(
+    cfg.spendingLimit,
+    "get_spending_limit_data",
+    [u32(payRule), addr(camp)],
+    undefined,
+    since,
+  )) as {
     spending_limit: bigint;
     period_ledgers: number;
     spending_history: { amount: bigint; ledger_sequence: number }[];
@@ -302,7 +364,11 @@ export async function transfersIn(
   return out;
 }
 
-/** Step 3: seconds the camp's fuel has been waiting, from chain data only. */
+/**
+ * Step 3: seconds the camp's regular buy has been waiting, from chain data
+ * only: since the USDC was there, the plan had room, the earlier regular
+ * buys left some of the amount and the pass was open.
+ */
 export async function campWaiting(
   chain: Chain,
   cfg: NetworkConfig,
@@ -310,7 +376,12 @@ export async function campWaiting(
   clock: LedgerClock,
 ): Promise<number> {
   const spending = await readSpending(chain, cfg, state.camp, state.keeper.pay_rule);
-  const tAllow = allowanceSince(spending, state.ledger);
+  const starts = [
+    allowanceSince(spending, state.ledger),
+    regularSince(spending, state.keeper.amount, state.ledger),
+    state.notBefore > 0 ? state.notBefore : null,
+  ].filter((l) => l !== null);
+  const tAllow = starts.length === 0 ? null : Math.max(...starts);
   const arrivals = await transfersIn(chain, cfg, state.camp, state.lastBuyLedger);
   const tFuel = fuelSince(state.fuel, state.lastBuyLedger, arrivals);
   await clock.load([tAllow, tFuel, state.ledger]);

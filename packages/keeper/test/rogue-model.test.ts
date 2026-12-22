@@ -5,6 +5,7 @@
  * asked to sign or asked to sign one swap inside I14.
  */
 import Anthropic from "@anthropic-ai/sdk";
+import { PERIOD_WEEK } from "@bondfire/core/entry";
 import { nativeToScVal } from "@stellar/stellar-sdk";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -12,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { MAX_MODEL_CALLS, MAX_TOOL_ROUNDS, MIN_BUY, UNIT } from "../src/constants.ts";
 import { decide, type DeciderData } from "../src/decider.ts";
 import { runKeeper, type CampOutcome } from "../src/keeper.ts";
-import { signRecord, type DecisionRecord } from "../src/record.ts";
+import { RECORD_VERSION, signRecord, type DecisionRecord } from "../src/record.ts";
 import { NOTE_TEMPLATE, REASON_CODES, validateAnswer } from "../src/validate.ts";
 
 import {
@@ -30,7 +31,7 @@ import {
 
 const CAMP = contractId("camp-a");
 const CAP = 20n * UNIT;
-const camps = { [CAMP]: { fuel: 50n * UNIT, weeklyLimit: CAP } };
+const camps = { [CAMP]: { fuel: 50n * UNIT, amount: CAP } };
 
 const good = {
   action: "buy",
@@ -208,7 +209,10 @@ describe("tool errors reach the model only as a fixed code", () => {
     camp: {
       fuel: 1,
       remaining: 1,
-      weekly_limit: 1,
+      amount: 1,
+      buys: 1,
+      period_days: 7,
+      buy_kind: "regular",
       max_price: 1,
       window_ledgers_left: 1,
       hours_fuel_waiting: 0,
@@ -335,8 +339,8 @@ describe("budgets and the fixed rule", () => {
 describe("one camp's RPC error does not stop the run", () => {
   const B = contractId("camp-b");
   const both = {
-    [CAMP]: { fuel: 50n * UNIT, weeklyLimit: CAP },
-    [B]: { fuel: 50n * UNIT, weeklyLimit: 10n * UNIT },
+    [CAMP]: { fuel: 50n * UNIT, amount: CAP },
+    [B]: { fuel: 50n * UNIT, amount: 10n * UNIT },
   };
 
   it("a failed read while serving camp A still serves camp B", async () => {
@@ -458,14 +462,17 @@ function u128Xdr(n: bigint): string {
 
 function modelRecord(ledger: number): DecisionRecord {
   return {
-    v: 1,
+    v: RECORD_VERSION,
     network: "testnet",
     camp: CAMP,
     ledger,
+    kind: "regular",
     inputs: {
       fuel: 50n * UNIT,
       remaining: CAP,
-      weekly_limit: CAP,
+      amount: CAP,
+      buys: 1,
+      period: PERIOD_WEEK,
       max_price: 12_000_000n,
       cap: CAP,
       waiting_hours: 0,

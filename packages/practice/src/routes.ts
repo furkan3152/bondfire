@@ -1,6 +1,6 @@
 /**
- * The two practice routes that run the keeper for one camp, and the health
- * route. Both keeper routes take the same path: the per-IP limit of
+ * The two practice routes that run the keeper for one camp, the two that
+ * move the practice pool, and the health route. Both keeper routes take the same path: the per-IP limit of
  * `http.ts` applies first, then a bound on waiting jobs, then the camp must
  * be one the factory made (`is_vault`), and the work runs in the service's
  * one serial queue (the fee account's sequence is shared). They differ only
@@ -22,7 +22,18 @@
  * model budget ({@link ModelBudget}); past it, its runs are decided by the
  * fixed rule. Today no model key is set and every run is the fixed rule.
  *
- * Both reply `{ rebalanced, outcomes, model }`; the web app reads `outcomes`.
+ * The pool routes send real swaps, so they share the bound on waiting jobs
+ * and the queue:
+ *
+ *   POST /api/practice/rebalance  the practice pool back to its target
+ *   POST /api/practice/dip        the pool under its target, for a dip buy
+ *
+ * Alternating them would trade on every call, so the whole service makes at
+ * most one dip per {@link DIP_EVERY_MS}; until then 429 `dip_wait` with
+ * `nextAt` (Unix ms) and a Retry-After header. A dip that traded nothing or
+ * failed does not count.
+ *
+ * Both keeper routes reply `{ rebalanced, outcomes, model }`; the web app reads `outcomes`.
  * Refusals: 400 `camp`, 404 `not_a_camp`, 409 `no_model_wait`, 429
  * `rate_limited` (http.ts), 503 `busy` when {@link MAX_WAITING_JOBS} jobs
  * are already waiting.
@@ -33,8 +44,10 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 
 export type KeeperMode = "keeper" | "rule";
 
-/** Keeper-route jobs (from the `is_vault` read to the end of the run) that may wait at once. */
+/** Jobs of the keeper and pool routes that may wait at once, the running one included. */
 export const MAX_WAITING_JOBS = 4;
+/** The practice pool is pushed under its target at most this often, for all visitors together. */
+export const DIP_EVERY_MS = 5 * 60_000;
 
 export interface KeeperRouteDeps {
   /** Whether `camp` was made by this network's factory (`is_vault`). */
@@ -45,10 +58,15 @@ export interface KeeperRouteDeps {
   serial: <T>(task: () => Promise<T>) => Promise<T>;
   /** Rebalance, then one keeper run for `camp` asked by `ip`; resolves to the route's reply. */
   run: (camp: string, mode: KeeperMode, ip: string) => Promise<unknown>;
+  /** Moves the practice pool back to its target; resolves to the route's reply. */
+  rebalance: () => Promise<unknown>;
+  /** Pushes the practice pool under its target; `traded` is false when it already was. */
+  dip: () => Promise<{ traded: boolean; reply: unknown }>;
   /** The `/healthz` fields that are not about the keeper routes. */
   health: () => Record<string, unknown>;
   /** Unix ms of the next in-process keeper loop run. */
   nextRunAt: () => number;
+  now?: () => number;
 }
 
 /**
@@ -76,20 +94,50 @@ export function keeperRoutes(app: FastifyInstance, deps: KeeperRouteDeps): void 
     return deps.serial(() => deps.run(camp, mode, ip));
   };
   let waiting = 0;
+  /** `work` as one of at most {@link MAX_WAITING_JOBS} jobs, else 503. */
+  const bounded = async (reply: FastifyReply, work: () => Promise<unknown>) => {
+    if (waiting >= MAX_WAITING_JOBS) return reply.code(503).send({ error: "busy" });
+    waiting++;
+    try {
+      return await work();
+    } finally {
+      waiting--;
+    }
+  };
   const route = (path: string, mode: KeeperMode) =>
     app.post(path, async (req, reply) => {
       const camp = (req.body as { camp?: unknown } | null)?.camp;
       if (!isCamp(camp)) return reply.code(400).send({ error: "camp" });
-      if (waiting >= MAX_WAITING_JOBS) return reply.code(503).send({ error: "busy" });
-      waiting++;
-      try {
-        return await job(camp, mode, req.ip, reply);
-      } finally {
-        waiting--;
-      }
+      return bounded(reply, () => job(camp, mode, req.ip, reply));
     });
   route("/api/practice/run-keeper", "keeper");
   route("/api/practice/buy-by-rule", "rule");
+
+  app.post("/api/practice/rebalance", (_req, reply) =>
+    bounded(reply, () => deps.serial(deps.rebalance)),
+  );
+
+  const now = deps.now ?? Date.now;
+  let nextDipAt = 0;
+  app.post("/api/practice/dip", (_req, reply) =>
+    bounded(reply, async () => {
+      const at = now();
+      if (at < nextDipAt) {
+        void reply.header("Retry-After", String(Math.ceil((nextDipAt - at) / 1000)));
+        return reply.code(429).send({ error: "dip_wait", nextAt: nextDipAt });
+      }
+      // Taken before the work, so dips asked for at once do not queue behind each other.
+      nextDipAt = at + DIP_EVERY_MS;
+      let traded = false;
+      try {
+        const dip = await deps.serial(deps.dip);
+        traded = dip.traded;
+        return dip.reply;
+      } finally {
+        if (!traded) nextDipAt = 0;
+      }
+    }),
+  );
 }
 
 /**
@@ -190,6 +238,7 @@ export class ModelWaits {
 }
 
 export interface KeeperRunDeps<O> {
+  /** Moves a pool above its target back; one under it is a dip, left for the keeper to see. */
   rebalance: () => Promise<unknown>;
   runKeeper: (options: O) => Promise<unknown[]>;
   /** The keeper options for one camp in `mode`, asked by `ip` (built with {@link modeOptions}). */

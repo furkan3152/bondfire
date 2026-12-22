@@ -13,6 +13,7 @@ import {
   MIN_BUY,
   MODEL_TIMEOUT_MS,
 } from "./constants.ts";
+import type { BuyKind } from "./due.ts";
 import type { ModelResponseInfo } from "./record.ts";
 import { ANSWER_SCHEMA } from "./validate.ts";
 
@@ -20,7 +21,12 @@ import { ANSWER_SCHEMA } from "./validate.ts";
 export interface CampView {
   fuel: number;
   remaining: number;
-  weekly_limit: number;
+  /** The plan: the most one buy may spend, buys per period (2 with dip buying), days of a period. */
+  amount: number;
+  buys: number;
+  period_days: number;
+  /** Which of the plan's buys this decision is about; our code decides it, not the model. */
+  buy_kind: BuyKind;
   max_price: number;
   window_ledgers_left: number;
   hours_fuel_waiting: number | null;
@@ -69,9 +75,10 @@ export type DeciderResult =
     };
 
 const SYSTEM = `You are the keeper of a savings camp on Stellar. The camp holds USDC ("fuel") and buys USTRY, a tokenised US Treasury fund, from an on-chain pool.
-The owner has already set hard limits on chain: a weekly spending limit and a price ceiling (max_price). Any buy you choose must stay inside them; the contracts reject anything else.
+The owner has already set hard limits on chain: the most one buy may spend, the most all buys of a period may spend, and a price ceiling (max_price). Any buy you choose must stay inside them; the contracts reject anything else.
+The plan spends up to its amount per period in regular buys and, with dip buying on, up to the amount once more in the same period while the pool sells the bond for at least 0.25% less than its value. Our code has already found which of the two is due (buy_kind) and you decide about that one only. What a regular buy leaves unspent stays due in the period; a dip buy is made once.
 You decide two things only: whether to buy now or wait, and how much (an integer amount of USDC base units, 7 decimals, between ${MIN_BUY.toString()} and the camp's cap).
-Waiting is useful only when the pool price is unusually high against the reference price or the data looks wrong; fuel that waits too long is bought by a fixed rule anyway.
+Waiting is useful only when the pool price is unusually high against the reference price or the data looks wrong; a regular buy that waits too long is made by a fixed rule anyway.
 Amounts and prices are integers with 7 decimals (10000000 = 1.0). Use the tools to read the camp, a quote and the reference price, then give the final answer.
 The note is one plain sentence of at most 160 characters for the owner: no links, no addresses, no advice.`;
 
@@ -79,7 +86,7 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: "get_camp_state",
     description:
-      "Fuel (USDC in the camp), remaining weekly allowance, weekly limit, price ceiling, ledgers left in the spending window and hours the fuel has been waiting.",
+      "Fuel (USDC in the camp), what the plan still allows in this period, the plan (amount per buy, buys per period, days per period), which buy is due, price ceiling, ledgers left in the spending window and hours the buy has been waiting.",
     input_schema: {
       type: "object",
       properties: { camp_alias: { type: "string" } },

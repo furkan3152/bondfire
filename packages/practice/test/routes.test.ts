@@ -11,6 +11,7 @@ import { API_LIMIT, createApp } from "../src/http.ts";
 import { TransactionFailedError } from "@bondfire/core/entry";
 
 import {
+  DIP_EVERY_MS,
   MAX_WAITING_JOBS,
   ModelBudget,
   ModelWaits,
@@ -36,6 +37,8 @@ function setup() {
   let release: () => void = () => undefined;
   let hold = false;
   const waited = new Set([CAMP]);
+  const clock = { now: 1_797_766_000_000 };
+  const dip = { traded: true, fails: false };
   keeperRoutes(app, {
     knownCamp: (camp) => Promise.resolve(camp === CAMP || camp === NO_WAIT),
     modelWaited: (camp) => waited.has(camp),
@@ -55,6 +58,17 @@ function setup() {
         model: mode === "rule" ? "fixed rule" : "available",
       };
     },
+    rebalance: async () => {
+      order.push("start rebalance");
+      if (hold) await new Promise<void>((r) => (release = r));
+      return { target: "11070000" };
+    },
+    dip: () => {
+      order.push("dip");
+      if (dip.fails) return Promise.reject(new Error("RPC"));
+      return Promise.resolve({ traded: dip.traded, reply: { priceAfter: "10730000" } });
+    },
+    now: () => clock.now,
     health: () => ({ ok: true, network: "testnet" }),
     nextRunAt: () => 1_797_766_161_000,
   });
@@ -62,6 +76,8 @@ function setup() {
     app,
     runs,
     order,
+    clock,
+    dip,
     holdNext: () => (hold = true),
     releaseHeld: () => {
       hold = false;
@@ -83,6 +99,68 @@ const post = (route: string, camp: unknown, ip = "198.51.100.10") =>
     headers: { "x-forwarded-for": ip },
     payload: { camp },
   });
+
+describe("POST /api/practice/dip and /api/practice/rebalance", () => {
+  const pool = (route: "dip" | "rebalance", ip = IP) =>
+    s.app.inject({
+      method: "POST",
+      url: `/api/practice/${route}`,
+      headers: { "x-forwarded-for": ip },
+    });
+
+  it("makes one dip per five minutes for all visitors, whatever is rebalanced between", async () => {
+    const first = await pool("dip");
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ priceAfter: "10730000" });
+    expect((await pool("rebalance")).json()).toEqual({ target: "11070000" });
+    s.clock.now += 1_000;
+    const again = await pool("dip", "198.51.100.77");
+    expect(again.statusCode).toBe(429);
+    expect(again.json()).toEqual({ error: "dip_wait", nextAt: s.clock.now - 1_000 + DIP_EVERY_MS });
+    expect(again.headers["retry-after"]).toBe("299");
+    expect(s.order.filter((o) => o === "dip")).toHaveLength(1);
+    s.clock.now += DIP_EVERY_MS - 1_000;
+    expect((await pool("dip")).statusCode).toBe(200);
+  });
+
+  it("makes one dip when several are asked for at once", async () => {
+    const codes = (await Promise.all([pool("dip"), pool("dip"), pool("dip")])).map(
+      (r) => r.statusCode,
+    );
+    expect(codes.sort()).toEqual([200, 429, 429]);
+    expect(s.order).toEqual(["dip"]);
+  });
+
+  it("does not count a dip that failed or traded nothing", async () => {
+    s.dip.fails = true;
+    expect((await pool("dip")).statusCode).toBe(500);
+    s.dip.fails = false;
+    s.dip.traded = false;
+    expect((await pool("dip")).statusCode).toBe(200);
+    expect((await pool("dip")).statusCode).toBe(200);
+  });
+
+  it("shares the bound on waiting jobs and the queue with the keeper routes", async () => {
+    s.holdNext();
+    const held = Array.from({ length: MAX_WAITING_JOBS }, (_, i) =>
+      pool("rebalance", `198.51.100.${String(50 + i)}`),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(s.order).toEqual(["start rebalance"]);
+    for (const busy of [
+      await pool("rebalance", "198.51.100.60"),
+      await pool("dip", "198.51.100.61"),
+      await post("run-keeper", CAMP, "198.51.100.62"),
+    ]) {
+      expect(busy.statusCode).toBe(503);
+      expect(busy.json()).toEqual({ error: "busy" });
+    }
+    s.releaseHeld();
+    await Promise.all(held);
+    // A dip refused as busy did not use up the five minutes.
+    expect((await pool("dip", "198.51.100.63")).statusCode).toBe(200);
+  });
+});
 
 describe("POST /api/practice/buy-by-rule", () => {
   it("runs the keeper for the camp in rule mode and replies { outcomes } like run-keeper", async () => {
@@ -181,6 +259,8 @@ describe("buy-by-rule after a stranger's wait", () => {
       },
       serial: (task) => task(),
       run: () => Promise.resolve({ rebalanced: null, outcomes: [], model: "fixed rule" }),
+      rebalance: () => Promise.resolve(null),
+      dip: () => Promise.resolve({ traded: false, reply: null }),
       health: () => ({}),
       nextRunAt: () => 0,
     });

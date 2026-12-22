@@ -21,7 +21,7 @@ import {
 const camps = Array.from({ length: 12 }, (_, i) => contractId(`camp ${String(i)}`));
 const fixtures = Object.fromEntries(
   // Every third camp has nothing to spend.
-  camps.map((c, i) => [c, { fuel: i % 3 === 0 ? 0n : 5n * UNIT, weeklyLimit: 10n * UNIT }]),
+  camps.map((c, i) => [c, { fuel: i % 3 === 0 ? 0n : 5n * UNIT, amount: 10n * UNIT }]),
 );
 
 describe("mapAtOnce", () => {

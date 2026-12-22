@@ -33,7 +33,7 @@ function doubleWith(over: {
   isVault?: boolean;
   estimate?: (amount: bigint) => bigint;
 }) {
-  const double = chainDouble({ [CAMP]: { fuel: 50n * UNIT, weeklyLimit: 100n * UNIT } });
+  const double = chainDouble({ [CAMP]: { fuel: 50n * UNIT, amount: 100n * UNIT } });
   const base = double.chain.read.bind(double.chain);
   const read = async (contract: string, method: string, args: xdr.ScVal[] = []) => {
     if (method === "keeper" || method === "rule" || method === "config") {

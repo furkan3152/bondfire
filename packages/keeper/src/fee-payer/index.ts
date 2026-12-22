@@ -24,6 +24,12 @@ export { ChannelsFeePayer, funcAndAuth, type ChannelsSubmitter } from "./channel
 export { LocalAccountFeePayer } from "./local.ts";
 export { OutcomeUnknownError, channelsRefused } from "./outcome.ts";
 
+/**
+ * Runs once the transaction is prepared and before anything leaves this
+ * process; when it throws, nothing is sent and its error is rethrown as is.
+ */
+export type BeforeSend = () => Promise<void>;
+
 export interface FeePayer {
   readonly kind: "channels" | "local" | "channels_then_local";
   submit(
@@ -31,6 +37,7 @@ export interface FeePayer {
     call: ContractCall,
     camp: string,
     signCamp: EntrySigner,
+    beforeSend?: BeforeSend,
   ): Promise<SorobanResult>;
 }
 
@@ -48,13 +55,14 @@ export class FallbackFeePayer implements FeePayer {
     call: ContractCall,
     camp: string,
     signCamp: EntrySigner,
+    beforeSend?: BeforeSend,
   ): Promise<SorobanResult> {
     try {
-      return await this.primary.submit(chain, call, camp, signCamp);
+      return await this.primary.submit(chain, call, camp, signCamp, beforeSend);
     } catch (error) {
       if (!channelsRefused(error)) throw error;
       this.onFallback("channels_refused");
-      return this.fallback.submit(chain, call, camp, signCamp);
+      return this.fallback.submit(chain, call, camp, signCamp, beforeSend);
     }
   }
 }
