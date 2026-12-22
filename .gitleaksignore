@@ -7,3 +7,5 @@
 945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:96
 945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:97
 945699037a9892f59633ca705abb67658a25b42b:scripts/rehearsal.ts:generic-api-key:99
+# config/mainnet.json: sha256 of the published mainnet agent public key.
+392b280e8028fd5f3347c6fe8d1f9e32d27164aa:config/mainnet.json:generic-api-key:56
