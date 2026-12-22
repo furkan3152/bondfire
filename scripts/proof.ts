@@ -901,7 +901,7 @@ async function main(): Promise<void> {
 
   section("Not claimed (see README, 'Real, testnet stand-in, unfinished')");
   process.stdout.write(
-    "       no mainnet deployment yet; pUSTRY is a testnet stand-in for USTRY; unaudited\n",
+    "       this checks testnet only; pUSTRY is a testnet stand-in for USTRY; unaudited\n",
   );
   const lines: string[] = [];
   if (failures > 0) lines.push(`${failures} check(s) failed`);

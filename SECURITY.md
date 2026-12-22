@@ -12,7 +12,7 @@ In scope:
 
 - The Soroban contracts under `contracts/` (vault, factory, swap guard, the two signature verifiers, the testnet stand-in contracts).
 - The off-chain code under `packages/` and `scripts/`: key derivation and storage in the browser, transaction building and signing, the keeper and its validator, the exit script.
-- The deployed instances listed in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md) (testnet only at present) and the hosted testnet app.
+- The deployed instances listed in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md) (testnet and mainnet) and the hosted apps.
 
 Out of scope:
 

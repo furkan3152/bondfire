@@ -87,7 +87,8 @@ const PRACTICE_STRINGS = {
     ].join(", "),
   standInsLine: (ustry: string) =>
     `${ustry}, made by this project, and a labelled testnet Aquarius pool. USTRY is the mainnet asset.`,
-  noMainnetIds: "Mainnet contract IDs are not published yet.",
+  noMainnetIds:
+    "The mainnet contracts are listed in docs/DEPLOYMENTS.md; this site is the test one.",
   networkTest: "Stellar testnet. Play money: nothing here has value.",
   /** The gift page's wallet kit is only on the practice site: the origin of a mainnet build holds owner keys. */
   connect: "Connect a wallet",

@@ -4,7 +4,17 @@ Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The 
 
 ## Mainnet
 
-None yet. No Bondfire contract is deployed on mainnet, and there is no `config/mainnet.json`. The verified mainnet inputs, the dry-run cost estimate and the runbook are in [`MAINNET.md`](MAINNET.md); `npx tsx scripts/deploy.ts --network mainnet` is a dry run that signs and sends nothing. The testnet contracts of the [rehearsal](MAINNET.md#rehearsal) are throwaway ones and are listed there, not here.
+Deployed 2026-12-22T12:19:37.194Z by account [`GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH`](https://stellar.expert/explorer/public/account/GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH) for 104.97 XLM, from the same wasm as testnet (the hashes in the table below and in `wasm/SHA256SUMS`). The source of truth is [`config/mainnet.json`](../config/mainnet.json); `npx tsx scripts/check-deployment.ts mainnet` compares the chain with it, read-only. Assets, pool and runbook: [`MAINNET.md`](MAINNET.md).
+
+| Contract                                                 | ID                                                                                                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Factory                                                  | [`CDT7THCHU4PVXTZ4MZMA7TIATV53YJ77IKVOKO3ERG43NBSVJNVNBDVX`](https://stellar.expert/explorer/public/contract/CDT7THCHU4PVXTZ4MZMA7TIATV53YJ77IKVOKO3ERG43NBSVJNVNBDVX) |
+| ML-DSA-65 verifier                                       | [`CDKISOTQL4C5LZGWONPQTAZ7AD5WOA6IWUHVVFJJ6P7FSHZSX4ALMRX4`](https://stellar.expert/explorer/public/contract/CDKISOTQL4C5LZGWONPQTAZ7AD5WOA6IWUHVVFJJ6P7FSHZSX4ALMRX4) |
+| LMS verifier                                             | [`CCK74SU6DUNEILUSK3TEW3SS656ML7G7UUYH7EPBM2P6JEBUPLNRXVLT`](https://stellar.expert/explorer/public/contract/CCK74SU6DUNEILUSK3TEW3SS656ML7G7UUYH7EPBM2P6JEBUPLNRXVLT) |
+| Swap guard                                               | [`CCHRXUJKYK52IDXIA6IKRVANPMEA2UQVVEB4TTFAVYQCDBQAZVXQHINF`](https://stellar.expert/explorer/public/contract/CCHRXUJKYK52IDXIA6IKRVANPMEA2UQVVEB4TTFAVYQCDBQAZVXQHINF) |
+| Spending-limit policy (OpenZeppelin example, unmodified) | [`CDNVENOGDKPKJC6IZFHLZBMKHE2HV736GMEPFH772EDPO3ONIFMSKTO4`](https://stellar.expert/explorer/public/contract/CDNVENOGDKPKJC6IZFHLZBMKHE2HV736GMEPFH772EDPO3ONIFMSKTO4) |
+
+The Stellar Registry entries below are testnet only. The testnet contracts of the [rehearsal](MAINNET.md#rehearsal) are throwaway ones and are listed there, not here.
 
 ## Testnet
 
@@ -120,7 +130,7 @@ Not read by `npm run proof`: a third camp that made the same change, tried a buy
 
 The live testnet app and practice service, <https://bondfire-practice.onrender.com>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 21 Dec: the fixed rule).
 
-The mainnet service, described in [`render.mainnet.yaml`](../render.mainnet.yaml), is a separate one and does not exist yet.
+The mainnet service, described in [`render.mainnet.yaml`](../render.mainnet.yaml), is a separate one: <https://bondfire-mainnet.onrender.com>.
 
 ## Build verification (SEP-55)
 

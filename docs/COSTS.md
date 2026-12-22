@@ -1,6 +1,6 @@
 # Costs
 
-Fees and resource use of real Bondfire transactions on testnet, read from the chain on 20 to 22 Dec 2026. Each row is one transaction: the charged fee and the resources it reserved come from its envelope and result (Stellar RPC `getTransaction`, Horizon `/transactions/<hash>`). Nothing here is an estimate. Testnet and mainnet share the fee schedule mechanics, but resource prices are network settings and inclusion fees rise under load, so mainnet figures can differ. No mainnet transaction exists yet.
+Fees and resource use of real Bondfire transactions on testnet, read from the chain on 20 to 22 Dec 2026. Each row is one transaction: the charged fee and the resources it reserved come from its envelope and result (Stellar RPC `getTransaction`, Horizon `/transactions/<hash>`). Nothing here is an estimate. Testnet and mainnet share the fee schedule mechanics, but resource prices are network settings and inclusion fees rise under load, so mainnet figures can differ. The mainnet deploy of 2026-12-22 was charged 104.97 XLM ([IDs](DEPLOYMENTS.md#mainnet)); it is not in the tables below.
 
 1 XLM = 10,000,000 stroops. "Instructions" is the CPU budget the transaction reserved, which the SDK sets from simulation; the network does not report the amount actually used in the result.
 
