@@ -24,6 +24,11 @@
  *   reserves and both SAC balances held by the pool are above zero.
  * - RedStone feed: its wasm hash and a USTRY price; a price older than
  *   `NAV_MAX_AGE` is a warning (only the apps read the feed).
+ * - The second XLM price, that every conversion of the app is compared with:
+ *   the same feed's price of the native asset, whose contract is derived
+ *   from the passphrase, next to Horizon's quote. A price the app would not
+ *   use now (old, or more than 3% away) is a warning: it converts nothing
+ *   until the two agree.
  */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -32,11 +37,18 @@ import { Address, Asset, Networks, xdr } from "@stellar/stellar-sdk";
 
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
 import { NAV_MAX_AGE } from "../packages/core/src/entry/nav.ts";
-import { toDecimal } from "../packages/core/src/entry/units.ts";
+import {
+  XLM_PRICE_MAX_AGE,
+  checkXlmQuote,
+  freshXlmPrice,
+} from "../packages/core/src/entry/price.ts";
+import { UNIT, toDecimal, toUnits } from "../packages/core/src/entry/units.ts";
 import {
   MAINNET_REDSTONE_FEED,
   MAINNET_USTRY_SAC,
+  MAINNET_XLM_SAC,
   readMainnetNav,
+  readMainnetXlm,
 } from "../packages/core/src/nav.ts";
 import { addr, vec } from "../packages/core/src/scval.ts";
 
@@ -68,6 +80,8 @@ export interface MainnetInputs {
     ustryIdx: number;
   };
   navFeed: { address: string; wasmHash: string };
+  /** The second source of the XLM price: a feed, its name for XLM and the age it is used up to. */
+  xlmPrice: { feed: string; asset: string; maxAgeSeconds: number };
   assetList: string;
   maxWeeklyLimit: string;
 }
@@ -210,7 +224,7 @@ export async function checkMainnet(
   chain = new Chain(NETWORKS.mainnet),
 ): Promise<CheckedMainnet> {
   const inputs = loadMainnetInputs();
-  const { usdc, ustry, pool, navFeed } = inputs;
+  const { usdc, ustry, pool, navFeed, xlmPrice } = inputs;
 
   const network = await chain.rpc.getNetwork();
   const mainnetPassphrase: string = Networks.PUBLIC;
@@ -223,6 +237,12 @@ export async function checkMainnet(
   // The client code reads the same IDs from its own constants.
   expect(navFeed.address === MAINNET_REDSTONE_FEED, "feed differs from packages/core/src/nav.ts");
   expect(ustry.sac === MAINNET_USTRY_SAC, "USTRY SAC differs from packages/core/src/nav.ts");
+  expect(
+    xlmPrice.feed === navFeed.address &&
+      xlmPrice.asset === MAINNET_XLM_SAC &&
+      xlmPrice.maxAgeSeconds === XLM_PRICE_MAX_AGE,
+    "the XLM price source differs from packages/core/src/nav.ts and entry/price.ts",
+  );
 
   let assets: AssetList = null;
   try {
@@ -300,6 +320,23 @@ export async function checkMainnet(
   if (age > NAV_MAX_AGE) warn(`USTRY NAV is ${age} s old, over ${NAV_MAX_AGE}; not required`);
   log(
     `RedStone feed ${navFeed.address}: wasm ${feedHash}, USTRY NAV ${toDecimal(nav7)}, ${age} s old`,
+  );
+
+  const xlmSac = Asset.native().contractId(Networks.PUBLIC);
+  expect(xlmSac === xlmPrice.asset, `XLM's asset contract is ${xlmSac}`);
+  const xlm = await readMainnetXlm(chain);
+  const quote = await chain.horizon
+    .strictSendPaths(Asset.native(), "100", [new Asset(usdc.code, usdc.issuer)])
+    .call();
+  const quoted = toUnits(quote.records[0]?.destination_amount ?? "0");
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    checkXlmQuote(100n * UNIT, quoted, freshXlmPrice(xlm, now));
+  } catch (err) {
+    warn(`${err instanceof Error ? err.message : String(err)} The app converts nothing until then`);
+  }
+  log(
+    `RedStone feed XLM (${xlmSac}): ${toDecimal(xlm.nav7)} USD, ${now - xlm.timestamp} s old; Horizon quotes 100 XLM at ${toDecimal(quoted)} USDC`,
   );
 
   return { inputs, usdcIdx, ustryIdx, ledger: latest.sequence, nav7, navTimestamp: timestamp };

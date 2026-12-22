@@ -3,6 +3,7 @@
  * deployment record `config/<network>.json`.
  *
  *   npx tsx scripts/deploy.ts testnet
+ *   npx tsx scripts/deploy.ts testnet --replace-guard
  *   npx tsx scripts/deploy.ts --network mainnet [--deployer G...]   (dry run)
  *   npx tsx scripts/deploy.ts --network mainnet --confirm --agent-public-key FILE
  *
@@ -28,6 +29,12 @@
  * The testnet deployer's secret key is read from `BONDFIRE_DEPLOYER_SECRET`
  * or from `~/.config/bondfire/testnet-deployer.secret` (created and
  * friendbot-funded on first use); it is never written to the repository.
+ *
+ * With `--replace-guard` only the swap guard and a factory that names it are
+ * deployed; the verifiers, the spending limit, the vault wasm, pUSTRY and
+ * the pool of the existing record stay. A camp keeps the guard it was made
+ * with, so the old two are listed in the record under `replaced`. The old
+ * guard and factory have no admin, so any account can do this.
  *
  * Mainnet (docs/MAINNET.md is the runbook): no practice token, no pool and
  * no DEX purchase. The real assets and pool are pinned in
@@ -123,6 +130,107 @@ const TESTNET_WASM = [
   "bondfire_factory",
   "bondfire_practice_token",
 ] as const;
+
+/** The parts of `config/testnet.json` a factory's configuration is made of. */
+interface FactoryRecord {
+  wasm: Record<string, string>;
+  contracts: Record<"mldsaVerifier" | "lmsVerifier" | "swapGuard" | "spendingLimit", string>;
+  assets: { usdc: string; ustry: string };
+  pool: { address: string; usdcIdx: number; ustryIdx: number };
+  maxWeeklyLimit: string;
+}
+
+/** Deploys a factory for the vault wasm and the shared contracts `record` names. */
+function deployFactory(chain: Chain, deployer: Keypair, record: FactoryRecord): Promise<string> {
+  const { wasm, contracts, assets, pool } = record;
+  const hash = (name: string): string => {
+    const v = wasm[name];
+    if (v === undefined) throw new Error(`no hash for ${name}`);
+    return v;
+  };
+  return chain.deploy(deployer, hash("bondfire_factory"), [
+    bytes(Buffer.from(hash("bondfire_vault"), "hex")),
+    struct({
+      mldsa_verifier: addr(contracts.mldsaVerifier),
+      lms_verifier: addr(contracts.lmsVerifier),
+      spending_limit: addr(contracts.spendingLimit),
+      swap_guard: addr(contracts.swapGuard),
+      pool: addr(pool.address),
+      usdc: addr(assets.usdc),
+      ustry: addr(assets.ustry),
+      usdc_idx: u32(pool.usdcIdx),
+      ustry_idx: u32(pool.ustryIdx),
+      max_weekly_limit: i128(BigInt(record.maxWeeklyLimit)),
+    }),
+  ]);
+}
+
+/** What `--replace-guard` reads and changes in `config/testnet.json`; the rest is kept. */
+export interface TestnetRecord extends FactoryRecord {
+  contracts: FactoryRecord["contracts"] & { factory: string };
+  replaced?: Replaced[];
+}
+export interface Replaced {
+  at: string;
+  /** The account that deployed the new two. */
+  by: string;
+  factory: string;
+  swapGuard: string;
+  swapGuardWasm: string;
+}
+
+const GUARD = "bondfire_swap_guard";
+
+/**
+ * Why the guard of `record` cannot be replaced on its own; null when it can:
+ * every other wasm must be the committed one, and the guard's must not.
+ */
+export function replaceProblem(record: TestnetRecord, sums: Record<string, string>): string | null {
+  const other = TESTNET_WASM.find((name) => name !== GUARD && record.wasm[name] !== sums[name]);
+  if (other !== undefined) return `${other} changed too: run the full testnet deploy`;
+  if (record.wasm[GUARD] === sums[GUARD]) return "testnet already runs this swap guard";
+  return null;
+}
+
+/** `record` with the new guard and factory, and the old two under `replaced`. */
+export function withNewGuard(
+  record: TestnetRecord,
+  next: { at: string; by: string; factory: string; swapGuard: string; swapGuardWasm: string },
+): TestnetRecord {
+  const { factory, swapGuard } = record.contracts;
+  const old = { factory, swapGuard, swapGuardWasm: record.wasm[GUARD] ?? "" };
+  return {
+    ...record,
+    wasm: { ...record.wasm, [GUARD]: next.swapGuardWasm },
+    contracts: { ...record.contracts, factory: next.factory, swapGuard: next.swapGuard },
+    replaced: [...(record.replaced ?? []), { at: next.at, by: next.by, ...old }],
+  };
+}
+
+async function replaceGuard(): Promise<void> {
+  const wasm = checkedWasm([GUARD]).get(GUARD) ?? new Uint8Array();
+  const sums = readWasmSums();
+  const file = join(ROOT, "config", "testnet.json");
+  const record = JSON.parse(readFileSync(file, "utf8")) as TestnetRecord;
+  const problem = replaceProblem(record, sums);
+  if (problem !== null) throw new Error(problem);
+  const chain = new Chain(NETWORKS.testnet);
+  const deployer = deployerKey();
+  const by = deployer.publicKey();
+  log("deployer", by);
+  if (!(await chain.accountExists(by))) await chain.friendbot(by);
+
+  const swapGuardWasm = await chain.uploadWasm(deployer, wasm);
+  if (swapGuardWasm !== sums[GUARD]) throw new Error(`uploaded ${GUARD} has hash ${swapGuardWasm}`);
+  const swapGuard = await chain.deploy(deployer, swapGuardWasm, []);
+  log("swap guard", `${swapGuard} ${swapGuardWasm}`);
+  const contracts = { ...record.contracts, swapGuard };
+  const factory = await deployFactory(chain, deployer, { ...record, contracts });
+  log("factory", factory);
+  const next = { at: new Date().toISOString(), by, factory, swapGuard, swapGuardWasm };
+  writeFileSync(file, JSON.stringify(withNewGuard(record, next), null, 2) + "\n");
+  log("wrote", "config/testnet.json; its registry entries still name the old two");
+}
 
 async function deployTestnet(): Promise<void> {
   const wasm = checkedWasm(TESTNET_WASM);
@@ -247,22 +355,14 @@ async function deployTestnet(): Promise<void> {
   );
 
   // 5. Factory.
-  const config = struct({
-    mldsa_verifier: addr(mldsaVerifier),
-    lms_verifier: addr(lmsVerifier),
-    spending_limit: addr(spendingLimit),
-    swap_guard: addr(swapGuard),
-    pool: addr(pool),
-    usdc: addr(TESTNET_USDC_SAC),
-    ustry: addr(pUstry),
-    usdc_idx: u32(usdcIdx),
-    ustry_idx: u32(ustryIdx),
-    max_weekly_limit: i128(MAX_WEEKLY_LIMIT),
+  const maxWeeklyLimit = MAX_WEEKLY_LIMIT.toString();
+  const factory = await deployFactory(chain, deployer, {
+    wasm: hashes,
+    contracts: { mldsaVerifier, lmsVerifier, swapGuard, spendingLimit },
+    assets: { usdc: TESTNET_USDC_SAC, ustry: pUstry },
+    pool: { address: pool, usdcIdx, ustryIdx },
+    maxWeeklyLimit,
   });
-  const factory = await chain.deploy(deployer, h("bondfire_factory"), [
-    bytes(Buffer.from(h("bondfire_vault"), "hex")),
-    config,
-  ]);
   log("factory", factory);
 
   const poolWasm = await chain.rpc.getContractWasmByContractId(pool);
@@ -291,7 +391,7 @@ async function deployTestnet(): Promise<void> {
       // A display record, kept a JSON number as in the committed file; no amount is read from it.
       seededAtNav: Number(toDecimal(nav7)),
     },
-    maxWeeklyLimit: MAX_WEEKLY_LIMIT.toString(),
+    maxWeeklyLimit,
   };
   mkdirSync(join(ROOT, "config"), { recursive: true });
   writeFileSync(file, JSON.stringify({ ...kept, ...out }, null, 2) + "\n");
@@ -299,18 +399,18 @@ async function deployTestnet(): Promise<void> {
 }
 
 export type DeployCommand =
-  { network: "testnet" } | { network: "mainnet"; options: MainnetOptions };
+  { network: "testnet"; replaceGuard?: true } | { network: "mainnet"; options: MainnetOptions };
 
 /** A finished record without the agent key opens no app and cannot be deployed again. */
 export const NEEDS_AGENT =
   "--confirm needs --agent-public-key FILE (docs/MAINNET.md, step 2). Nothing was sent.";
 
 export const USAGE =
-  "usage: tsx scripts/deploy.ts testnet | --network mainnet [--deployer G...] | --network mainnet --confirm --agent-public-key FILE; the dry run takes [--agent-public-key FILE] too, both take [--rpc URL]";
+  "usage: tsx scripts/deploy.ts testnet [--replace-guard] | --network mainnet [--deployer G...] | --network mainnet --confirm --agent-public-key FILE; the dry run takes [--agent-public-key FILE] too, both take [--rpc URL]";
 
 /**
- * Command line: `testnet` or `--network testnet`, or `--network mainnet
- * [...]`. Mainnet is never selected by a bare positional, and mainnet flags
+ * Command line: `testnet` or `--network testnet`, with `--replace-guard` or
+ * not, or `--network mainnet [...]`. Mainnet is never selected by a bare positional, and mainnet flags
  * are refused for testnet; `--confirm` without the agent key is refused.
  * Throws the usage on anything else.
  */
@@ -324,6 +424,7 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
       deployer: { type: "string" },
       "agent-public-key": { type: "string" },
       rpc: { type: "string" },
+      "replace-guard": { type: "boolean", default: false },
     },
   });
   const mainnetFlags =
@@ -334,8 +435,11 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
   const testnet =
     (values.network === "testnet" && positionals.length === 0) ||
     (values.network === undefined && positionals.length === 1 && positionals[0] === "testnet");
-  if (testnet && !mainnetFlags) return { network: "testnet" };
-  if (values.network === "mainnet" && positionals.length === 0) {
+  const replace = values["replace-guard"];
+  if (testnet && !mainnetFlags) {
+    return replace ? { network: "testnet", replaceGuard: true } : { network: "testnet" };
+  }
+  if (values.network === "mainnet" && positionals.length === 0 && !replace) {
     if (values.confirm && !values["agent-public-key"]) throw new Error(NEEDS_AGENT);
     return {
       network: "mainnet",
@@ -352,7 +456,9 @@ export function parseDeployArgs(argv: string[]): DeployCommand {
 
 async function main(argv: string[]): Promise<void> {
   const command = parseDeployArgs(argv);
-  if (command.network === "testnet") return deployTestnet();
+  if (command.network === "testnet") {
+    return command.replaceGuard === true ? replaceGuard() : deployTestnet();
+  }
   return deployMainnet(command.options);
 }
 

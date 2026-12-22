@@ -42,6 +42,7 @@ interface Config {
   assets: { usdc: string; ustry: string; ustryLabel: string };
   pool: { address: string; wasmHash: string };
   agent: { keyHash: string };
+  replaced?: { at: string }[];
 }
 
 const config = JSON.parse(
@@ -67,15 +68,18 @@ function units(raw: unknown, code: string): string {
 }
 
 /**
- * Transactions on record, each with the shape it must have. They were
- * found in the swap guard's and the factory's events and are read back
- * from Horizon, which keeps the full history (RPC keeps about 7 days).
+ * Transactions on record, each with the shape it must have, read back from
+ * Horizon, which keeps the full history (RPC keeps about 7 days). The first
+ * four are one run of `npm run demo` on 22 Dec 2026, so the keeper's key is
+ * that run's throwaway one: the key its recorded pass names. The last is a
+ * keeper's transaction that the swap guard refused on the ledger.
  */
 const RECORDED = {
-  campDeploy: "042414dc4da3ff9cfc31cba39f4c40a2aaeb0457537f2b6c78cb209ec06dca17",
-  ownerGrant: "c4840645f2cada2cd8644359bbde86a6b315d694afa625be253444034c51bf14",
-  keeperBuy: "5256b49b4c0d9422486e0e9539a53a2818e28843fb67469f7dc4180704733201",
-  ownerTakeOut: "7c881c0e1256f2ecce81043644045a4696999218b35b26e3a5266a37bf7092e2",
+  campDeploy: "f9ceb67e0bc7f7597b66f4a0554f931dba4c1c57839761a8c673f93a88eabb1a",
+  ownerGrant: "87d47726451011287f8050c66781468114c77a1f7592bdc7f8cd007292fc23cd",
+  keeperBuy: "701121ce684afdb84532306aa12a4dc3353c9e785216d82f6e3e4b0acdd6bdce",
+  ownerTakeOut: "6cee105675427d1b73514885b38dd4d3899da91b695cfc68eac95d42ce499c5b",
+  secondSwapRefused: "2f85332ac7c04da43676c5846254a98e490c3c82a9b6cd479e723356bf6ebeda",
 };
 
 let failures = 0;
@@ -535,8 +539,14 @@ async function recorded(hash: string) {
     verifier: text(field(s, "key", "vec", 1, "address")),
     key: text(field(s, "key", "vec", 2, "bytes")),
   }));
+  // The calls the camp signed, in pre-order; only the first is sure to have run.
+  const tree = (node: unknown): string[] => [
+    text(field(node, "function", "contract_fn", "function_name")),
+    ...list(field(node, "sub_invocations")).flatMap(tree),
+  ];
   return {
     tx,
+    signed: tree(field(auth[0], "root_invocation")),
     contract: text(args[0]),
     method: text(args[1]),
     args: args.slice(2),
@@ -586,6 +596,8 @@ async function history(camp: string | undefined): Promise<void> {
   });
   await attempt("the keeper bought pUSTRY", async () => {
     const r = await recorded(RECORDED.keeperBuy);
+    // The pass this buy used is the recorded one: same camp, and the key it names.
+    const pass = await recorded(RECORDED.ownerGrant);
     const usdcOut = r.balances.find((b) => b.asset_code === "USDC" && b.from === r.account);
     check(
       r.tx.successful &&
@@ -594,12 +606,14 @@ async function history(camp: string | undefined): Promise<void> {
         text(r.args[0]) === r.account &&
         r.signers.length === 1 &&
         r.signers[0]?.verifier === config.contracts.mldsaVerifier &&
-        r.signers[0].key === config.agent.keyHash &&
+        r.account === pass.contract &&
+        r.signers[0].key === hex(pass.args[0]) &&
+        r.tx.source_account !== pass.tx.source_account &&
         usdcOut?.to === config.pool.address,
-      "the keeper bought pUSTRY for a camp with its ML-DSA-65 key alone (fee account shown below)",
+      "a keeper bought pUSTRY for that camp with its ML-DSA-65 key alone (fee account shown below)",
       [
         `${r.contract}.swap(camp ${r.account}, USDC -> pUSTRY, in ${units(r.args[3], "USDC")}, out_min ${units(r.args[4], "pUSTRY")})`,
-        `camp auth: rules [${r.ruleIds.join(", ")}], one signer: keeper key hash ${r.signers[0]?.key ?? "?"}`,
+        `camp auth: rules [${r.ruleIds.join(", ")}], one signer: keeper key hash ${r.signers[0]?.key ?? "?"}, the key the pass above names`,
         `USDC moved: ${usdcOut?.amount ?? "?"} from the camp to the pool`,
         when(r.tx),
         txLink(RECORDED.keeperBuy),
@@ -621,6 +635,29 @@ async function history(camp: string | undefined): Promise<void> {
         `camp auth: rules [${r.ruleIds.join(", ")}], verifiers ${r.signers.map((s) => s.verifier).join(" + ")}`,
         when(r.tx),
         txLink(RECORDED.ownerTakeOut),
+      ],
+    );
+  });
+
+  await attempt("a second signed swap was refused", async () => {
+    const r = await recorded(RECORDED.secondSwapRefused);
+    check(
+      !r.tx.successful &&
+        r.contract === config.pool.address &&
+        r.method === "swap" &&
+        text(r.args[0]) === r.account &&
+        r.signers.length === 1 &&
+        r.signers[0]?.verifier === config.contracts.mldsaVerifier &&
+        r.signed.join() === "swap,transfer,swap" &&
+        r.balances.length === 0,
+      "a keeper that signed a second swap next to a real one was refused on the ledger",
+      [
+        `${r.contract}.swap(camp ${r.account}, in ${units(r.args[3], "USDC")}) failed; no USDC moved`,
+        `the camp's keeper signed: ${r.signed.join(", ")}; the second swap was never called`,
+        "the code, #5214 (swap guard, SwapInLedger), is in the diagnostic events, which RPC keeps about 7 days;",
+        "the Rust test agent_phantom_swap_refused_by_the_guard asserts it",
+        when(r.tx),
+        txLink(RECORDED.secondSwapRefused),
       ],
     );
   });
@@ -684,8 +721,9 @@ function chosenCamp(): string | undefined {
 
 async function main(): Promise<void> {
   const chosen = chosenCamp();
+  const replacedAt = config.replaced?.at(-1)?.at;
   process.stdout.write(
-    `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt})\n`,
+    `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt}${replacedAt === undefined ? "" : `; swap guard and factory ${replacedAt}`})\n`,
   );
   // One read first: a network that cannot be reached prints one line, not a FAIL per claim.
   const latest = (await chain.rpc.getLatestLedger()).sequence;

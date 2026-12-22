@@ -5,17 +5,17 @@
   "wasm": {
     "bondfire_verifier_ml_dsa_65": "b5338c91290f2a9ee3827f7f7bf4dfa83700fd9bc50c3310d826dc861ecfa64f",
     "bondfire_verifier_lms": "00631a95207a3debf7d72d5e91a606b854468c3ed67ba594a3c02a5e7f9b43a2",
-    "bondfire_swap_guard": "41273c9d9b1c32ac862fdd278eca63394b3528e58c0b429b71491b2fd82737b7",
+    "bondfire_swap_guard": "28b228dcabbfea3e09c015f82c11b4a82a7adb74ec3bee6ee462fa6ce778073d",
     "multisig_spending_limit_policy_example": "96b51fd0c67c146c526f607a6b84b37417be25efb2d19fc000caf26e4b0195f5",
     "bondfire_vault": "d797338f1466207e974fdcf5b759c1eaa1462eece78a115124d0673e77f7746c",
     "bondfire_factory": "59ab99ebf42918ef1325cb04bc1542a3a817136fbad6dc9769fee8063f42312b",
     "bondfire_practice_token": "0b25fa3489f64652a4fc1f653537acc08e7aab6487758c954752a9c3d56e94a2"
   },
   "contracts": {
-    "factory": "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
+    "factory": "CAW4Q74OCFSTG3GFOXKBE2B2CA2NYZBBCMFB4TFAAYSGNUWCG6QIX2AC",
     "mldsaVerifier": "CDE4FEHHN5QWYPKRZUFMUBTR4EAHRWY3HEQJ3T36GJV3CERVXHIIJL6S",
     "lmsVerifier": "CAXCND3MAEZPBDKFSECIRBRBUYWMEZ2QNCNMB2M227N7PQWYA4SYSRXH",
-    "swapGuard": "CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5",
+    "swapGuard": "CBKOOWPZ6PSPP7JEWEUL6Z3DL4BA7TKSCE2LKXQCMIWHDSVN4SYZKKWC",
     "spendingLimit": "CBRXJ5WKFFVGQRRXYVGEZ7YLBI2ZO5UKUWKG3GMBYKCBBIZSBC2TTYYT"
   },
   "assets": {
@@ -75,12 +75,6 @@
         "tx": "d26fb2ce77093910d671df7d1e00fd55dfb0a58219ee11f0b4eec12b66a915f9"
       },
       {
-        "name": "unverified/bondfire-swap-guard",
-        "version": "0.1.0",
-        "file": "bondfire_swap_guard.wasm",
-        "tx": "e9a35013c40f94be45b3b243678567985bad22b51a926e7999e8af3ccd37dc4d"
-      },
-      {
         "name": "unverified/bondfire-practice-token",
         "version": "0.1.0",
         "file": "bondfire_practice_token.wasm",
@@ -88,12 +82,6 @@
       }
     ],
     "contracts": [
-      {
-        "name": "unverified/bondfire-factory",
-        "id": "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
-        "file": "bondfire_factory.wasm",
-        "tx": "ecef4d58ba2e75f12fc554cfab225b872458adc07844164ff6731ee5efbfaec7"
-      },
       {
         "name": "unverified/bondfire-verifier-ml-dsa-65",
         "id": "CDE4FEHHN5QWYPKRZUFMUBTR4EAHRWY3HEQJ3T36GJV3CERVXHIIJL6S",
@@ -107,12 +95,6 @@
         "tx": "b965139a86375530cd130b16c42c3ff3c9962c06525cc43e43faa7c627d01b37"
       },
       {
-        "name": "unverified/bondfire-swap-guard",
-        "id": "CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5",
-        "file": "bondfire_swap_guard.wasm",
-        "tx": "728916a56e6466659d307080a88bee6325600436e9bcb9413d5f265a44fa6dea"
-      },
-      {
         "name": "unverified/bondfire-spending-limit",
         "id": "CBRXJ5WKFFVGQRRXYVGEZ7YLBI2ZO5UKUWKG3GMBYKCBBIZSBC2TTYYT",
         "file": "multisig_spending_limit_policy_example.wasm",
@@ -124,6 +106,39 @@
         "file": "bondfire_practice_token.wasm",
         "tx": "a07442e9eb24fbd06d6748a6d90c9bbf245c3ffd046c041396288e6b213a6284"
       }
-    ]
-  }
+    ],
+    "replaced": {
+      "wasms": [
+        {
+          "name": "unverified/bondfire-swap-guard",
+          "version": "0.1.0",
+          "file": "bondfire_swap_guard.wasm",
+          "tx": "e9a35013c40f94be45b3b243678567985bad22b51a926e7999e8af3ccd37dc4d"
+        }
+      ],
+      "contracts": [
+        {
+          "name": "unverified/bondfire-factory",
+          "id": "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
+          "file": "bondfire_factory.wasm",
+          "tx": "ecef4d58ba2e75f12fc554cfab225b872458adc07844164ff6731ee5efbfaec7"
+        },
+        {
+          "name": "unverified/bondfire-swap-guard",
+          "id": "CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5",
+          "file": "bondfire_swap_guard.wasm",
+          "tx": "728916a56e6466659d307080a88bee6325600436e9bcb9413d5f265a44fa6dea"
+        }
+      ]
+    }
+  },
+  "replaced": [
+    {
+      "at": "2026-12-22T07:35:58.479Z",
+      "by": "GA4O74M73SGLOR3ISYOHC7LSNMYHD6FLQR3MWSZK5LC6UYXWJICB2TKZ",
+      "factory": "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
+      "swapGuard": "CCQP6PAZDC5B6S5ZKDMC6PHLQLN37QT76JE4TQ64CJXIOO7U7XWVR7Z5",
+      "swapGuardWasm": "41273c9d9b1c32ac862fdd278eca63394b3528e58c0b429b71491b2fd82737b7"
+    }
+  ]
 }

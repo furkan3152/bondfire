@@ -6,7 +6,13 @@ import { describe, expect, it } from "vitest";
 
 import { ExitUsageError } from "../packages/core/src/entry/exit.ts";
 import { isTransportError, txLink, unreachable } from "./cli.ts";
-import { bondName, directTransferProblem, dryRunSend, wordsFromFile } from "./exit-input.ts";
+import {
+  bondName,
+  directTransferProblem,
+  dryRunSend,
+  recoveryFileOrigin,
+  wordsFromFile,
+} from "./exit-input.ts";
 
 const WORDS = Array.from({ length: 24 }, (_, i) => `w${String(i)}`);
 const USDC = { code: "USDC", issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5" };
@@ -29,6 +35,20 @@ describe("wordsFromFile", () => {
     expect(() => wordsFromFile(JSON.stringify({ words: "x" }), "r.json")).toThrow(
       /no list of camp words/,
     );
+  });
+});
+
+describe("recoveryFileOrigin", () => {
+  it("reads the network and the factory of the app's file, and nothing from plain words", () => {
+    const file = { app: "bondfire", v: 1, network: "mainnet", factory: "CFACTORY", words: WORDS };
+    expect(recoveryFileOrigin(JSON.stringify(file))).toEqual({
+      network: "mainnet",
+      factory: "CFACTORY",
+    });
+    const none = { network: null, factory: null };
+    expect(recoveryFileOrigin(WORDS.join(" "))).toEqual(none);
+    expect(recoveryFileOrigin("{ broken")).toEqual(none);
+    expect(recoveryFileOrigin(JSON.stringify({ words: WORDS }))).toEqual(none);
   });
 });
 
