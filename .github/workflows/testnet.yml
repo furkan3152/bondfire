@@ -24,6 +24,8 @@ jobs:
     name: deployment check and end-to-end demo
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      stopped: ${{ steps.flow.outputs.stopped }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -40,20 +42,50 @@ jobs:
         run: npm run check:testnet
       - name: Stellar Registry names and versions equal wasm/SHA256SUMS
         run: npm run check:registry
-      - name: Every README claim checked against testnet (read-only)
+      - name: Every README claim checked against testnet and mainnet (read-only)
         run: npm run proof
+      # Exit code 75 (scripts/testnet-rent.ts) is testnet's rent price, confirmed
+      # from its settings, not a failure of the code: the next step reports it.
+      # Every other non-zero code fails the job.
       - name: Whole flow with real ML-DSA-65 and LMS signatures
-        run: npm run demo
+        id: flow
+        shell: bash
+        run: |
+          code=0
+          npm run demo 2>&1 | tee "$RUNNER_TEMP/demo.log" || code=$?
+          if [ "$code" -eq 75 ]; then
+            echo "stopped=rent" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$code"
+      - name: "Flow NOT finished: testnet storage is too expensive right now"
+        if: steps.flow.outputs.stopped == 'rent'
+        shell: bash
+        run: |
+          # "THE KEEPER BUY WAS NOT MADE in this run", in demo.ts's own words.
+          buy=$(grep -i -m1 '^the keeper buy' "$RUNNER_TEMP/demo.log")
+          echo "::warning title=Whole flow not finished::$buy. Testnet storage is temporarily too expensive for everyone, so a step could not be sent. This is not a pass of the flow; see the job summary."
+          {
+            echo "## Whole flow NOT finished: testnet storage is too expensive right now"
+            echo
+            echo "**$buy.** This run does not show the flow working. The browser job is skipped for the same reason. What \`npm run demo\` printed:"
+            echo
+            echo '```text'
+            sed -n '/^stopped at step/,$p' "$RUNNER_TEMP/demo.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Exit script refuses a memo-less send to the practice exchange (live SEP-29 check)
         run: npx vitest run packages/core/test/entry/exit.test.ts
         env:
           BONDFIRE_LIVE_TESTNET: "1"
 
   browser:
-    name: judge path in Pixel 7 emulation (owner steps, axe)
+    name: camp flow in Pixel 7 emulation (owner steps, axe)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: demo
+    # Its owner steps pay the same rent.
+    if: needs.demo.outputs.stopped != 'rent'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

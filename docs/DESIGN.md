@@ -1,6 +1,19 @@
 # Design notes
 
-This file records how the build follows, and where it departs from, the planning specification of 13 Dec 2026 ([`docs/pre-window/SPEC.md`](pre-window/SPEC.md)). Every departure gets a dated entry with its reason. Design records for single choices are in [`decisions/`](decisions/).
+## The design on one page
+
+- **A camp is an OpenZeppelin smart account** ([`vault`](../contracts/core/vault)) with rules about who may do what. Rule 0 covers everything and needs both owner signatures, ML-DSA-65 and LMS. It can't be removed, and the contract has no upgrade function.
+- **The keeper gets two narrow rules**, one for the pool and one for paying that pool in USDC. Two policies watch them: the [spending limit](../contracts/core/spending-limit) caps the amount per period, and the [swap guard](../contracts/core/swap-guard) allows one swap shape, checks the highest price, and pairs each payment with its swap.
+- **Signatures are checked by separate, stateless contracts**, so another project can use them: [ML-DSA-65](../contracts/pq/verifier-ml-dsa-65) through Stellar's own function (Protocol 30) and [LMS](../contracts/core/verifier-lms) in Rust. An LMS key may use each of its 1,024 leaves once, so the camp remembers the next free leaf on chain.
+- **A [factory](../contracts/core/factory) makes camps** at addresses bound to their owner's keys, and checks that the owner really holds both.
+- **The keeper is an ordinary program** ([`packages/keeper`](../packages/keeper)) that looks at each camp every 15 minutes. It decides when to buy; the chain decides what it may do. If the program, its server or its key is lost, the owner still takes everything out with [`npm run exit`](EXIT.md).
+- **Two Cargo workspaces**, because OpenZeppelin's library is built on soroban-sdk 28 and the ML-DSA function needs soroban-sdk 30.
+
+The rest of this file is a dated log.
+
+## About this log
+
+It records how the build follows, and where it departs from, the planning specification of 13 Dec 2026 ([`docs/pre-window/SPEC.md`](pre-window/SPEC.md)). Every departure gets a dated entry with its reason. Design records for single choices are in [`decisions/`](decisions/).
 
 ## Verified on day 0
 

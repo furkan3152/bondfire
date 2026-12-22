@@ -235,7 +235,7 @@ async function setting(chain: Chain, configSettingId: xdr.ConfigSettingId) {
 }
 
 /** The rent price settings of `chain`. */
-async function rentPrice(chain: Chain): Promise<RentPrice> {
+export async function rentPrice(chain: Chain): Promise<RentPrice> {
   const id = xdr.ConfigSettingId;
   const [cost, window] = await Promise.all([
     setting(chain, id.configSettingContractLedgerCostV0),

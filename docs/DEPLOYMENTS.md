@@ -4,7 +4,7 @@ Where Bondfire's contracts run, with the IDs and wasm hashes to check them. The 
 
 ## Mainnet
 
-Deployed 2026-12-22T12:19:37.194Z by account [`GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH`](https://stellar.expert/explorer/public/account/GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH) for 104.97 XLM, from the same wasm as testnet (the hashes in the table below and in `wasm/SHA256SUMS`). The source of truth is [`config/mainnet.json`](../config/mainnet.json); `npx tsx scripts/check-deployment.ts mainnet` compares the chain with it, read-only. Assets, pool and runbook: [`MAINNET.md`](MAINNET.md).
+Deployed 2026-12-22T12:19:37.194Z by account [`GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH`](https://stellar.expert/explorer/public/account/GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN7BMLP2TZCEHI7JQBZK26SQH) for 104.97 XLM, from the same wasm as testnet (the hashes in the table below and in `wasm/SHA256SUMS`). The source of truth is [`config/mainnet.json`](../config/mainnet.json); `npm run check:mainnet` compares the chain with it, read-only. Assets, pool and runbook: [`MAINNET.md`](MAINNET.md).
 
 | Contract                                                 | ID                                                                                                                                                                     |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +119,7 @@ The spending-limit policy is OpenZeppelin's example contract, unmodified; its wa
 
 ### Transactions on record
 
-Read back by `npm run proof` (section 5) from Horizon. The first four are one run of `npm run demo` on 22 Dec. The rest are three camps made for these checks the same day. Every keeper here is a throwaway key, the one the pass names; the hosted keeper had not bought for a camp of the new factory yet.
+Read back by `npm run proof` (section 5) from Horizon. The first four are one run of `npm run demo` on 22 Dec. The rest are three camps made for these checks the same day. Every keeper here is a throwaway key, the one the pass names. The hosted keeper buys for camps made in the live app; those are not listed here.
 
 | What                                                                                 | Transaction                                                                                                                      |
 | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |

@@ -26,6 +26,11 @@
  * Every transaction hash is printed with an explorer link. The testnet is
  * shared: when another transaction changes the state a transaction was
  * simulated against, the step is tried again and the output says so.
+ *
+ * Exits 1 when a step fails, 2 on a wrong command line, and 75 when testnet
+ * storage is so expensive right now that a step's fee is over the most a
+ * transaction can offer (scripts/testnet-rent.ts): the flow did not finish,
+ * and not because of this code.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -66,6 +71,8 @@ import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts"
 import { submitBuy } from "../packages/keeper/src/keeper.ts";
 import { rogueKeeper, rogueTarget } from "../packages/practice/src/rogue.ts";
 import { isTransportError, unreachable } from "./cli.ts";
+import { rentPrice } from "./mainnet-estimate.ts";
+import { EXIT_RENT, feeOverMaximum, rentIsHigh, rentLines } from "./testnet-rent.ts";
 
 const config = JSON.parse(
   readFileSync(new URL("../config/testnet.json", import.meta.url), "utf8"),
@@ -120,6 +127,7 @@ const run = {
   failed: [] as string[],
   refused: 0,
   camp: "",
+  bought: false,
 };
 /** Prints a landed transaction and counts it. */
 function landed(what: string, hash: string, detail = ""): void {
@@ -281,9 +289,12 @@ async function main(): Promise<void> {
   const { amount } = plan;
   const buyer = { chain, feePayer: new LocalAccountFeePayer(feePayer), config: camp, agent };
   const buy = await submitBuy(buyer, vault, keeper, amount, (error) => {
+    // The same buy at the same rent price would be refused again.
+    if (feeOverMaximum(error) !== null) throw error;
     if (error instanceof TransactionFailedError) triedAgain(error.hash, "quoted again");
     else say("  tried again", `quoted again after: ${causeOf(error)}`);
   });
+  run.bought = true;
   const ustryBought = await balance(camp.ustry, vault);
   landed(
     "keeper buy",
@@ -424,12 +435,18 @@ function causeOf(err: unknown): string {
   return JSON.stringify(err);
 }
 
-main().catch((err: unknown) => {
+/** Prints where the run stopped and why, and exits with the code for it. */
+async function stop(err: unknown): Promise<never> {
   const name = STEPS[run.step - 1];
   const where =
     name === undefined
       ? "stopped before step 1"
       : `stopped at step ${run.step} of ${STEPS.length} (${name})`;
+  // A fee over the maximum is testnet's doing only when its rent price says so.
+  const fee = feeOverMaximum(err);
+  const price = fee === null ? null : await rentPrice(chain).catch(() => null);
+  const rent =
+    fee !== null && price !== null && rentIsHigh(price) ? rentLines(fee, price, run.bought) : null;
   const onChain =
     run.landed.length === 0
       ? "nothing of this run is on testnet yet"
@@ -441,13 +458,21 @@ main().catch((err: unknown) => {
   process.stderr.write(
     [
       "",
-      `${where}: ${causeOf(err)}`,
+      `${where}: ${rent === null ? causeOf(err) : "testnet storage is too expensive right now"}`,
+      ...(rent ?? []),
+      ...(fee !== null && rent === null
+        ? ["testnet's rent price could not be read or is not high enough to explain this fee"]
+        : []),
       onChain,
       ...failed,
-      "the testnet is shared and its public servers are busy at times: run npm run demo again (new keys each run)",
+      rent === null
+        ? "the testnet is shared and its public servers are busy at times: run npm run demo again (new keys each run)"
+        : `run npm run demo again when testnet's rent price has come down (exit code ${EXIT_RENT})`,
       ...(process.env["DEBUG"] && err instanceof Error && err.stack ? [err.stack] : []),
       "",
     ].join("\n"),
   );
-  process.exit(1);
-});
+  process.exit(rent === null ? 1 : EXIT_RENT);
+}
+
+main().catch(stop);

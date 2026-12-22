@@ -1,5 +1,6 @@
 /**
- * Checks Bondfire's claims against testnet, read-only and with no key:
+ * Checks Bondfire's claims against testnet (sections 1-5) and mainnet
+ * (section 6), read-only and with no key:
  *
  *   npm run proof                 # sections 2-4 check the newest camp with a live
  *                                 # pass for the hosted keeper's key
@@ -7,20 +8,20 @@
  *
  * Every line prints the claim, the on-chain reference and PASS or FAIL from
  * a live read (Stellar RPC and Horizon). Nothing is signed or submitted: the
- * refusals in section 4 are simulations. A check the RPC server keeps
- * refusing to answer is NOT CHECKED; when the RPC server cannot be reached
- * at all the proof stops with one line and checks nothing. Exits 1 if any
- * check fails or is not checked, 2 on a wrong command line.
+ * refusals in section 4 are simulations. A check a public server does not
+ * answer is NOT CHECKED; when the testnet RPC server cannot be reached at all
+ * the proof stops with one line. Exits 1 if any check fails or is not
+ * checked, 2 on a wrong command line.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { StrKey, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { StrKey, type rpc } from "@stellar/stellar-sdk";
 
 import { countInvocations, signVaultEntry } from "../packages/core/src/auth.ts";
 import { calls, minOutFloor, prepareCampCall, SimulationError } from "../packages/core/src/camp.ts";
 import { Chain, NETWORKS, RpcRefusedError } from "../packages/core/src/chain.ts";
-import { fromHex, toHex } from "../packages/core/src/hex.ts";
+import { fromHex } from "../packages/core/src/hex.ts";
 import { addr, u32 } from "../packages/core/src/scval.ts";
 import { toDecimal } from "../packages/core/src/entry/units.ts";
 import {
@@ -32,7 +33,28 @@ import {
   planError,
   type Plan,
 } from "../packages/core/src/entry/plan.ts";
-import { isTransportError, unreachable } from "./cli.ts";
+import { isTransportError, txLink as explorerTx, unreachable } from "./cli.ts";
+import { compareDeployment, readDeployment, type DeploymentRecord } from "./deployment.ts";
+import {
+  NoAnswerError,
+  bothOwners,
+  decodeRecorded,
+  external,
+  field,
+  hex,
+  isMainnetBuy,
+  isMainnetPass,
+  isMainnetTakeOut,
+  isNoAnswer,
+  list,
+  ownerRuleNeedsBoth,
+  text,
+  type HorizonOp,
+  type HorizonTx,
+  type MainnetNames,
+  type Recorded,
+} from "./onchain.ts";
+import { MAINNET_RECORDED, RECORDED } from "./recorded.ts";
 
 const USAGE = "usage: npm run proof [-- --camp C...]";
 
@@ -59,7 +81,7 @@ const config = JSON.parse(
 // `Chain` tries a read again when the public RPC refuses a burst.
 const chain = new Chain(NETWORKS.testnet);
 const EXPLORER = "https://stellar.expert/explorer/testnet";
-const txLink = (hash: string) => `${EXPLORER}/tx/${hash}`;
+const txLink = (hash: string) => explorerTx("testnet", hash);
 const contractLink = (id: string) => `${EXPLORER}/contract/${id}`;
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 /** OpenZeppelin `SmartAccountError::UnvalidatedContext`. */
@@ -83,32 +105,6 @@ function planWords(plan: Plan): string {
   return `up to ${decimal(plan.amount)} USDC every ${every}${plan.buys === 2 ? ", and one more on a dip" : ""}`;
 }
 
-/**
- * Transactions on record, each with the shape it must have, read back from
- * Horizon, which keeps the full history (RPC keeps about 7 days). The first
- * four are one run of `npm run demo` on 22 Dec 2026, so the keeper's key is
- * that run's throwaway one: the key its recorded pass names.
- * `secondSwapRefused` is a keeper's transaction that the swap guard refused
- * on the ledger. `plan` is one camp with a daily plan and dip buying: its
- * pass, both buys and a third the spending limit refused on the ledger, all
- * by the keeper key the pass names. `change` is a weekly plan that bought and
- * was then changed to a daily one.
- */
-const RECORDED = {
-  campDeploy: "0583de3afa762875003c2a11c8afe05811628cf0506f74f1131d6bd75727eb4c",
-  ownerGrant: "b616870fb7012516dc3cf2c0ce10a62f8f8f36e944a8abc3bcc9b9b6451a5ac0",
-  keeperBuy: "6d3e2880032d00f6e8017fca02ecab4655c7900b905fc32bfe942126a436349f",
-  ownerTakeOut: "8cb20f280ec59b40a876bf05f8d2a7e06ca902bcf0db833e58f1c93b5ddbedbb",
-  secondSwapRefused: "97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11",
-  plan: {
-    grant: "99649092a73861cbae736050b39eb73ab3c895fd025f630151a6edc326f6118f",
-    regular: "225779e00e27a3b9440c4b4e4e4b5e13dbe680d301e90a272c3d723c21f36acb",
-    dip: "c8195def1050d49cdb99f243d4732b4616a8d619c06dc73a6fccd77048aca116",
-    thirdRefused: "bfc9967c2b41207f62b91d44d964212424517f7e1d9dd6002de3dde54f79ce21",
-  },
-  change: "b885c642fb1ff4599b4f1d09e43d36dbe33ff9f40578eba527096a294243c8d8",
-};
-
 let failures = 0;
 function check(ok: boolean, claim: string, refs: string[]): void {
   if (!ok) failures++;
@@ -120,7 +116,7 @@ function section(title: string): void {
 }
 let unread = 0;
 /**
- * Runs a check. An RPC server that keeps refusing says nothing about the
+ * Runs a check. A server that keeps refusing says nothing about the
  * claim, so that check is NOT CHECKED rather than FAIL; any other exception
  * (missing contract, wrong data) is a FAIL.
  */
@@ -129,60 +125,37 @@ async function attempt(claim: string, run: () => Promise<void>): Promise<void> {
     await run();
   } catch (err) {
     // No answer at all says nothing about any claim: stop (see main).
-    if (isTransportError(err)) throw err;
-    if (err instanceof RpcRefusedError) {
-      unread++;
-      process.stdout.write(`[NOT CHECKED] ${claim}\n       ${err.message}\n`);
-      return;
-    }
-    check(false, claim, [`error: ${err instanceof Error ? err.message : JSON.stringify(err)}`]);
+    if (isTransportError(err) && !(err instanceof NoAnswerError)) throw err;
+    refusedOrWrong(claim, err);
   }
 }
-
-// ---------- decoding helpers (contract values come back as plain data) ----------
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-function field(v: unknown, ...path: (string | number)[]): unknown {
-  let cur = v;
-  for (const key of path) {
-    if (typeof key === "number") cur = Array.isArray(cur) ? (cur[key] as unknown) : undefined;
-    else cur = isRecord(cur) ? cur[key] : undefined;
+/** Prints a check that threw: NOT CHECKED when a server gave no answer, else FAIL. */
+function refusedOrWrong(claim: string, err: unknown): void {
+  const why = err instanceof Error ? err.message : JSON.stringify(err);
+  if (isNoAnswer(err)) {
+    unread++;
+    process.stdout.write(`[NOT CHECKED] ${claim}\n       could not check, no answer: ${why}\n`);
+  } else {
+    check(false, claim, [`error: ${why}`]);
   }
-  return cur;
-}
-function list(v: unknown): unknown[] {
-  return Array.isArray(v) ? (v as unknown[]) : [];
-}
-function hex(v: unknown): string {
-  return v instanceof Uint8Array ? toHex(v) : "";
-}
-function text(v: unknown): string {
-  return typeof v === "string" ? v : typeof v === "number" || typeof v === "bigint" ? `${v}` : "";
-}
-/** `["External", verifier, key bytes]` -> `{ verifier, key }`. */
-function external(signer: unknown): { verifier: string; key: string } | null {
-  if (field(signer, 0) !== "External") return null;
-  return { verifier: text(field(signer, 1)), key: hex(field(signer, 2)) };
-}
-/** JSON form of an XDR value (snake_case keys, bigints as strings). */
-function plain(v: unknown): unknown {
-  return JSON.parse(
-    JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x)),
-  ) as unknown;
 }
 
 // ---------- 1. contracts ----------
 
-async function contracts(): Promise<void> {
-  section("1. The testnet contracts run the wasm built from this repository");
-  const files = new Map<string, string>();
+/** SHA-256 of every `wasm/<name>.wasm` in this repository, by name. */
+function localWasm(): Record<string, string> {
+  const files: Record<string, string> = {};
   for (const name of readdirSync(new URL("../wasm/", import.meta.url))) {
     if (!name.endsWith(".wasm")) continue;
     const bytes = readFileSync(new URL(`../wasm/${name}`, import.meta.url));
-    files.set(name.replace(/\.wasm$/, ""), sha256(bytes));
+    files[name.replace(/\.wasm$/, "")] = sha256(bytes);
   }
+  return files;
+}
+
+async function contracts(): Promise<void> {
+  section("1. The testnet contracts run the wasm built from this repository");
+  const files = localWasm();
   const targets: [label: string, id: string, wasm: string][] = [
     ["factory", config.contracts.factory, "bondfire_factory"],
     ["ML-DSA-65 verifier", config.contracts.mldsaVerifier, "bondfire_verifier_ml_dsa_65"],
@@ -198,7 +171,7 @@ async function contracts(): Promise<void> {
   for (const [label, id, wasm] of targets) {
     await attempt(`${label} runs wasm/${wasm}.wasm`, async () => {
       const onChain = sha256(await chain.rpc.getContractWasmByContractId(id));
-      const local = files.get(wasm) ?? "missing";
+      const local = files[wasm] ?? "missing";
       check(onChain === local, `${label} runs wasm/${wasm}.wasm`, [
         `contract ${id}`,
         `wasm sha256 on chain ${onChain}`,
@@ -209,7 +182,7 @@ async function contracts(): Promise<void> {
   }
   await attempt("the factory deploys every camp from wasm/bondfire_vault.wasm", async () => {
     const pinned = hex(await chain.read(config.contracts.factory, "vault_wasm_hash"));
-    const local = files.get("bondfire_vault") ?? "missing";
+    const local = files["bondfire_vault"] ?? "missing";
     check(pinned === local, "the factory deploys every camp from wasm/bondfire_vault.wasm", [
       `factory.vault_wasm_hash() = ${pinned}`,
       `wasm sha256 in repo        ${local}`,
@@ -276,15 +249,8 @@ async function owner(camp: Camp): Promise<void> {
   });
   await attempt("rule 0 (owner) needs both an ML-DSA-65 and an LMS signature", async () => {
     const rule = await chain.read(camp.id, "get_context_rule", [u32(0)]);
-    const signers = list(field(rule, "signers")).map(external);
-    const verifiers = signers.map((s) => s?.verifier ?? "");
-    const ok =
-      field(rule, "context_type", 0) === "Default" &&
-      list(field(rule, "policies")).length === 0 &&
-      field(rule, "valid_until") === null &&
-      signers.length === 2 &&
-      verifiers.includes(config.contracts.mldsaVerifier) &&
-      verifiers.includes(config.contracts.lmsVerifier);
+    const signers = list(field(rule, "signers"));
+    const ok = ownerRuleNeedsBoth(rule, config.contracts);
     check(ok, "rule 0 (owner) needs both an ML-DSA-65 and an LMS signature (2 of 2)", [
       `get_context_rule(0): type ${text(field(rule, "context_type", 0))}, ${signers.length} signers, ${list(field(rule, "policies")).length} policies, no expiry`,
       `signer 1: ML-DSA-65 verifier ${config.contracts.mldsaVerifier}`,
@@ -538,63 +504,43 @@ async function noWithdraw(camp: Camp, rules: { buy: number; pay: number }): Prom
 
 // ---------- 5. transactions on record ----------
 
-interface HorizonTx {
-  successful: boolean;
-  ledger: number;
-  created_at: string;
-  source_account: string;
-  fee_charged: string;
-  envelope_xdr: string;
-}
-interface HorizonOp {
-  function: string;
-  parameters: { value: string; type: string }[];
-  asset_balance_changes?: { asset_code?: string; from: string; to: string; amount: string }[];
+/** Tries of one Horizon read, a second apart. */
+const HORIZON_TRIES = 3;
+/** Longest wait for one Horizon answer. */
+const HORIZON_TIMEOUT_MS = 10_000;
+
+/** Reads `path`. No answer, or an HTTP error other than 404 three times, is a {@link NoAnswerError}. */
+async function horizon<T>(from: Chain, path: string): Promise<T> {
+  const { host } = new URL(from.network.horizonUrl);
+  for (let attempt = 1; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${from.network.horizonUrl}${path}`, {
+        signal: AbortSignal.timeout(HORIZON_TIMEOUT_MS),
+      });
+    } catch (cause) {
+      throw new NoAnswerError(`could not reach ${host}`, { cause });
+    }
+    if (res.ok) return (await res.json()) as T;
+    if (res.status === 404) throw new Error(`${host} has no record of ${path}`);
+    if (attempt >= HORIZON_TRIES) {
+      throw new NoAnswerError(`${host} answered ${path} with HTTP ${res.status}`);
+    }
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
 }
 
-async function horizon<T>(path: string): Promise<T> {
-  const res = await fetch(`${chain.network.horizonUrl}${path}`);
-  if (!res.ok) throw new Error(`Horizon ${path}: ${res.status}`);
-  return (await res.json()) as T;
+/** A recorded transaction, read back from Horizon and decoded. */
+async function recorded(hash: string, from: Chain = chain): Promise<Recorded> {
+  const [tx, ops] = await Promise.all([
+    horizon<HorizonTx>(from, `/transactions/${hash}`),
+    horizon<{ _embedded: { records: HorizonOp[] } }>(from, `/transactions/${hash}/operations`),
+  ]);
+  return decodeRecorded(tx, ops._embedded.records[0]);
 }
 
-/** The call, its arguments and the camp signature of a recorded transaction. */
-async function recorded(hash: string) {
-  const tx = await horizon<HorizonTx>(`/transactions/${hash}`);
-  const ops = await horizon<{ _embedded: { records: HorizonOp[] } }>(
-    `/transactions/${hash}/operations`,
-  );
-  const op = ops._embedded.records[0];
-  const args = (op?.parameters ?? []).map(
-    (p): unknown => scValToNative(xdr.ScVal.fromXdr(p.value, "base64")) as unknown,
-  );
-  const envelope = plain(xdr.TransactionEnvelope.fromXdr(tx.envelope_xdr, "base64"));
-  const inner = field(envelope, "tx", "tx") ?? field(envelope, "tx_fee_bump", "tx");
-  const auth = list(field(inner, "operations", 0, "body", "invoke_host_function", "auth"));
-  const sig = field(auth[0], "credentials", "address_v2");
-  const signature = list(field(sig, "signature", "map"));
-  const ruleIds = list(field(signature[0], "val", "vec")).map((v) => Number(field(v, "u32")));
-  const signers = list(field(signature[1], "val", "map")).map((s) => ({
-    verifier: text(field(s, "key", "vec", 1, "address")),
-    key: text(field(s, "key", "vec", 2, "bytes")),
-  }));
-  // The calls the camp signed, in pre-order; only the first is sure to have run.
-  const tree = (node: unknown): string[] => [
-    text(field(node, "function", "contract_fn", "function_name")),
-    ...list(field(node, "sub_invocations")).flatMap(tree),
-  ];
-  return {
-    tx,
-    signed: tree(field(auth[0], "root_invocation")),
-    contract: text(args[0]),
-    method: text(args[1]),
-    args: args.slice(2),
-    account: text(field(sig, "address")),
-    ruleIds,
-    signers,
-    balances: op?.asset_balance_changes ?? [],
-  };
-}
+const when = (t: HorizonTx) =>
+  `ledger ${t.ledger}, ${t.created_at}, fee ${t.fee_charged} stroops (${decimal(BigInt(t.fee_charged))} XLM), paid by ${t.source_account}`;
 
 async function history(camp: string | undefined): Promise<void> {
   section("5. Real transactions on record (read back from Horizon)");
@@ -602,11 +548,7 @@ async function history(camp: string | undefined): Promise<void> {
   process.stdout.write(
     `       recorded transactions of earlier camps, each camp shown on its line${live}\n`,
   );
-  const owners = [config.contracts.mldsaVerifier, config.contracts.lmsVerifier];
-  const both = (s: { verifier: string }[]) =>
-    s.length === 2 && owners.every((v) => s.some((x) => x.verifier === v));
-  const when = (t: HorizonTx) =>
-    `ledger ${t.ledger}, ${t.created_at}, fee ${t.fee_charged} stroops (${decimal(BigInt(t.fee_charged))} XLM), paid by ${t.source_account}`;
+  const both = (s: { verifier: string }[]) => bothOwners(s, config.contracts);
 
   await attempt("a camp was deployed through the factory", async () => {
     const r = await recorded(RECORDED.campDeploy);
@@ -701,7 +643,7 @@ async function history(camp: string | undefined): Promise<void> {
     );
   });
 
-  await planHistory(when, both);
+  await planHistory(both);
 
   // Recent activity: the swap guard emits `buy` for every keeper buy it lets
   // through. RPC keeps about 7 days of events, so this line is informational.
@@ -736,10 +678,7 @@ async function history(camp: string | undefined): Promise<void> {
 }
 
 /** The daily plan with dip buying and the change of period, from {@link RECORDED}. */
-async function planHistory(
-  when: (t: HorizonTx) => string,
-  both: (s: { verifier: string }[]) => boolean,
-): Promise<void> {
+async function planHistory(both: (s: { verifier: string }[]) => boolean): Promise<void> {
   const { plan: made } = RECORDED;
   await attempt("a daily plan bought twice and no more", async () => {
     const pass = await recorded(made.grant);
@@ -750,7 +689,7 @@ async function planHistory(
     };
     const keeper = hex(pass.args[0]);
     const [regular, dip, third] = await Promise.all(
-      [made.regular, made.dip, made.thirdRefused].map(recorded),
+      [made.regular, made.dip, made.thirdRefused].map((hash) => recorded(hash)),
     );
     if (!regular || !dip || !third) throw new Error("missing transactions");
     const byKeeper = [regular, dip, third].every(
@@ -838,6 +777,178 @@ async function planHistory(
   });
 }
 
+// ---------- 6. mainnet ----------
+
+/** Longest wait for all the reads of one mainnet check. */
+const MAINNET_DEADLINE_MS = 20_000;
+
+interface Finding {
+  ok: boolean;
+  refs: string[];
+}
+type Outcome = { claim: string } & ({ found: Finding } | { error: unknown });
+
+/** Fails with a {@link NoAnswerError} when `work` takes longer than the deadline. */
+async function inTime<T>(work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new NoAnswerError(`no answer within ${MAINNET_DEADLINE_MS / 1000} s`));
+    }, MAINNET_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The mainnet checks, read-only. Started together with the testnet ones, so
+ * the whole proof takes no longer, and printed by {@link mainnetSection}.
+ * The contracts and the camp are read from RPC; the transactions from
+ * Horizon, because RPC keeps a transaction for about 7 days only.
+ */
+async function mainnetChecks(): Promise<Outcome[]> {
+  const main = JSON.parse(
+    readFileSync(new URL("../config/mainnet.json", import.meta.url), "utf8"),
+  ) as DeploymentRecord & MainnetNames & { contracts: { factory: string } };
+  const net = new Chain(NETWORKS.mainnet);
+  const { camp } = MAINNET_RECORDED;
+  const link = (hash: string) => explorerTx("mainnet", hash);
+  const campLink = `https://stellar.expert/explorer/public/contract/${camp}`;
+  const rpcHost = new URL(net.network.rpcUrl).host;
+
+  const deployment = readDeployment(net, "mainnet", main).then((onChain) =>
+    compareDeployment("mainnet", main, localWasm(), onChain),
+  );
+  // The pool is Aquarius's own contract; its code is compared by npm run check:mainnet.
+  const compared = async (about: "wasm" | "factory") => {
+    const lines = (await deployment).filter((l) => l.about === about);
+    return {
+      ok: lines.every((l) => l.ok),
+      refs: lines.map((l) => `${l.ok ? "" : "DIFFERS: "}${l.line}`),
+    };
+  };
+  const signedBy = (r: Recorded) =>
+    `camp auth: rules [${r.ruleIds.join(", ")}], verifiers ${r.signers.map((s) => s.verifier).join(" + ")}`;
+
+  const checks: [claim: string, run: () => Promise<Finding>][] = [
+    ["the mainnet contracts run the wasm in this repository", () => compared("wasm")],
+    [
+      "the mainnet factory deploys camps from wasm/bondfire_vault.wasm, tied to these contracts, this pool, USDC and USTRY",
+      () => compared("factory"),
+    ],
+    [
+      "the project's own mainnet camp was made by this factory from the vault wasm",
+      async () => {
+        const [made, code, pinned] = await Promise.all([
+          net.read(main.contracts.factory, "is_vault", [addr(camp)]),
+          net.rpc.getContractWasmByContractId(camp),
+          net.read(main.contracts.factory, "vault_wasm_hash"),
+        ]);
+        const wasm = sha256(code);
+        return {
+          ok: made === true && wasm === hex(pinned),
+          refs: [
+            `factory.is_vault(${camp}) = ${String(made)}`,
+            `camp wasm sha256 ${wasm}`,
+            campLink,
+          ],
+        };
+      },
+    ],
+    [
+      "that camp's rule 0 (owner) needs both an ML-DSA-65 and an LMS signature (2 of 2)",
+      async () => {
+        const rule = await net.read(camp, "get_context_rule", [u32(0)]);
+        const signers = list(field(rule, "signers")).map(external);
+        return {
+          ok: ownerRuleNeedsBoth(rule, main.contracts),
+          refs: [
+            `get_context_rule(0): type ${text(field(rule, "context_type", 0))}, ${signers.length} signers, ${list(field(rule, "policies")).length} policies`,
+            `ML-DSA-65 verifier ${main.contracts.mldsaVerifier}, LMS verifier ${main.contracts.lmsVerifier}`,
+          ],
+        };
+      },
+    ],
+    [
+      "on mainnet the owner signed the keeper's pass with ML-DSA-65 and LMS",
+      async () => {
+        const r = await recorded(MAINNET_RECORDED.pass, net);
+        return {
+          ok: isMainnetPass(r, main, MAINNET_RECORDED),
+          refs: [
+            `${r.contract}.${r.method}(agent ${hex(r.args[0])}, ${units(r.args[1], "USDC")} a buy, ${text(r.args[2])} buys per ${text(r.args[3])} ledgers, ceiling ${units(r.args[4], "USDC per USTRY")}, until ledger ${text(r.args[5])})`,
+            signedBy(r),
+            when(r.tx),
+            link(MAINNET_RECORDED.pass),
+          ],
+        };
+      },
+    ],
+    [
+      `on mainnet the keeper's ML-DSA-65 key alone bought ${decimal(MAINNET_RECORDED.ustry)} USTRY for ${decimal(MAINNET_RECORDED.usdc)} USDC, into the camp`,
+      async () => {
+        const r = await recorded(MAINNET_RECORDED.buy, net);
+        return {
+          ok: isMainnetBuy(r, main, MAINNET_RECORDED),
+          refs: [
+            `${r.contract}.${r.method}(camp ${text(r.args[0])}, in ${units(r.args[3], "USDC")}, out_min ${units(r.args[4], "USTRY")})`,
+            ...r.balances.map(
+              (b) => `moved ${b.amount} ${b.asset_code ?? "?"}: ${b.from} -> ${b.to}`,
+            ),
+            `camp auth: rules [${r.ruleIds.join(", ")}], ${r.signers.length} signer: key hash ${r.signers[0]?.key ?? "?"}, the key the pass names`,
+            when(r.tx),
+            link(MAINNET_RECORDED.buy),
+          ],
+        };
+      },
+    ],
+    [
+      `on mainnet the owner took the ${decimal(MAINNET_RECORDED.ustry)} USTRY out of the camp with ML-DSA-65 and LMS`,
+      async () => {
+        const r = await recorded(MAINNET_RECORDED.takeOut, net);
+        return {
+          ok: isMainnetTakeOut(r, main, MAINNET_RECORDED),
+          refs: [
+            `${r.contract}.${r.method}(from camp ${text(r.args[0])}, to ${text(r.args[1])}, ${units(r.args[2], "USTRY")})`,
+            signedBy(r),
+            when(r.tx),
+            link(MAINNET_RECORDED.takeOut),
+          ],
+        };
+      },
+    ],
+  ];
+  return Promise.all(
+    checks.map(async ([claim, run]): Promise<Outcome> => {
+      try {
+        return { claim, found: await inTime(run()) };
+      } catch (error) {
+        return {
+          claim,
+          error:
+            isTransportError(error) && !(error instanceof NoAnswerError)
+              ? new NoAnswerError(`could not reach ${rpcHost}`)
+              : error,
+        };
+      }
+    }),
+  );
+}
+
+function mainnetSection(outcomes: Outcome[]): void {
+  section("6. Mainnet: the real contracts and the project's own camp (read-only)");
+  process.stdout.write(
+    "       live state from mainnet RPC, transactions of 22 Dec 2026 read back from Horizon\n",
+  );
+  for (const outcome of outcomes) {
+    if ("found" in outcome) check(outcome.found.ok, outcome.claim, outcome.found.refs);
+    else refusedOrWrong(outcome.claim, outcome.error);
+  }
+}
+
 // ---------- main ----------
 
 /** The camp named on the command line, if any. Exits 2 with the usage on anything else. */
@@ -867,7 +978,7 @@ async function main(): Promise<void> {
   const chosen = chosenCamp();
   const replacedAt = config.replaced?.at(-1)?.at;
   process.stdout.write(
-    `Bondfire proof on testnet (config/testnet.json, deployed ${config.deployedAt}${replacedAt === undefined ? "" : `; replaced since, last ${replacedAt}: docs/DEPLOYMENTS.md`})\n`,
+    `Bondfire proof: sections 1-5 testnet, section 6 mainnet (config/testnet.json, deployed ${config.deployedAt}${replacedAt === undefined ? "" : `; replaced since, last ${replacedAt}: docs/DEPLOYMENTS.md`})\n`,
   );
   // One read first: a network that cannot be reached prints one line, not a FAIL per claim.
   const latest = (await chain.rpc.getLatestLedger()).sequence;
@@ -878,6 +989,7 @@ async function main(): Promise<void> {
     process.stderr.write(`${chosen} is not a Bondfire camp: the factory did not make it.\n`);
     process.exit(2);
   }
+  const mainnet = mainnetChecks();
   await contracts();
 
   const camp = chosen === undefined ? await findCamp(latest) : await loadCamp(chosen);
@@ -898,15 +1010,19 @@ async function main(): Promise<void> {
     await noWithdraw(camp, rules);
   }
   await history(camp?.id);
+  mainnetSection(await mainnet);
 
-  section("Not claimed (see README, 'Real, testnet stand-in, unfinished')");
+  section("Not claimed (see docs/STATUS.md)");
   process.stdout.write(
-    "       this checks testnet only; pUSTRY is a testnet stand-in for USTRY; unaudited\n",
+    [
+      "       sections 1-5 are testnet, where pUSTRY stands in for USTRY; section 6 is mainnet, where the",
+      "       project tested the whole path with its own 1.43 USDC; unaudited",
+      "",
+    ].join("\n"),
   );
   const lines: string[] = [];
   if (failures > 0) lines.push(`${failures} check(s) failed`);
-  if (unread > 0)
-    lines.push(`${unread} check(s) could not be read from the testnet RPC; ${RUN_AGAIN}`);
+  if (unread > 0) lines.push(`${unread} check(s) could not be checked: no answer; ${RUN_AGAIN}`);
   process.stdout.write(`\n${lines.length === 0 ? "all checks passed" : lines.join("\n")}\n`);
   if (failures > 0 || unread > 0) process.exit(1);
 }

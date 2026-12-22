@@ -28,6 +28,7 @@
     "deploy:testnet": "tsx scripts/deploy.ts testnet",
     "check:testnet": "tsx scripts/check-deployment.ts testnet",
     "extend:testnet": "tsx scripts/extend-ttl.ts --network testnet",
+    "check:mainnet": "tsx scripts/check-deployment.ts mainnet",
     "check:registry": "node scripts/check-registry.mjs",
     "keeper": "packages/keeper/bin/stellar-bondfire"
   },
