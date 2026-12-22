@@ -430,6 +430,31 @@ describe("time bounds from the network, not the device clock", () => {
     expect(await chain.networkNow()).toBe(real / 1000);
   });
 
+  it("signs for the RPC server's ledger only when Horizon's allows for it", async () => {
+    const real = Date.UTC(2026, 11, 21, 6, 0, 0);
+    vi.useFakeTimers({ now: real });
+    expect(await network(real - 5_000, 1000, 1002).signingLedger()).toBe(1002);
+    // Horizon lags by 10 minutes: its ledger's age allows for the 120 ledgers since.
+    expect(await network(real - 600_000, 1000, 1120).signingLedger()).toBe(1120);
+    for (const [age, named] of [
+      [5_000, 1_100],
+      [5_000, 3_001_000],
+      // However old Horizon's ledger, or fast this clock, an hour is the most.
+      [365 * 86_400_000, 3_001_000],
+      [NaN, 1000],
+    ] as const) {
+      const chain = network(real, 1000, named);
+      const closed_at = Number.isNaN(age) ? "" : new Date(real - age).toISOString();
+      const q = {
+        order: () => q,
+        limit: () => q,
+        call: () => ({ records: [{ sequence: 1000, closed_at }] }),
+      };
+      Object.assign(chain.horizon, { ledgers: () => q });
+      await expect(chain.signingLedger()).rejects.toThrow("Nothing was signed.");
+    }
+  });
+
   it("uses the later of the device clock and the network time, the device at most 10 minutes ahead", async () => {
     const real = Date.UTC(2026, 11, 21, 6, 0, 0);
     vi.useFakeTimers({ now: real });

@@ -215,12 +215,14 @@ describe("send to exchange (decision 28)", () => {
     expect(() => exchangeSendAmounts(account(), USDC, { usdc: 1n })).toThrow(/Not enough USDC/);
   });
 
-  it("exchange_send_defaults_to_xlm: USDC becomes XLM in the same transaction", () => {
+  it("exchange_send_defaults_to_xlm: the USDC is converted in the entry wallet, the exchange gets one plain payment", () => {
+    const entry = Keypair.random().publicKey();
     const destination = Keypair.random().publicKey();
     const usdc = new Asset(USDC.code, USDC.issuer);
     expect(EXCHANGE_SEND_MIN_PERCENT).toBe(98n);
     expect(exchangeSendMin(1_000_000_001n)).toBe(980_000_000n);
-    const asXlm = exchangeSendOperations(destination, { usdc: 28n * UNIT, xlm: 5n * UNIT }, usdc, {
+    const amounts = { usdc: 28n * UNIT, xlm: 5n * UNIT };
+    const asXlm = exchangeSendOperations(entry, destination, amounts, usdc, {
       destMin: exchangeSendMin(300n * UNIT),
       path: [],
     });
@@ -234,13 +236,14 @@ describe("send to exchange (decision 28)", () => {
     const [path, xlm] = built.operations;
     expect(path).toMatchObject({
       type: "pathPaymentStrictSend",
-      destination,
+      destination: entry,
       sendAmount: "28.0000000",
       destMin: "294.0000000",
     });
-    expect(xlm).toMatchObject({ type: "payment", destination, amount: "5.0000000" });
+    // The conversion's minimum and the spare XLM, together.
+    expect(xlm).toMatchObject({ type: "payment", destination, amount: "299.0000000" });
     // As USDC only by choice: a plain USDC payment.
-    const asUsdc = exchangeSendOperations(destination, { usdc: UNIT, xlm: 0n }, usdc, null);
+    const asUsdc = exchangeSendOperations(entry, destination, { usdc: UNIT, xlm: 0n }, usdc, null);
     expect(asUsdc).toHaveLength(1);
   });
 });

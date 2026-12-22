@@ -15,7 +15,12 @@ import {
   type ReactNode,
 } from "react";
 
-import { fundingProgress, sweepWorthTrying, type SweepAttempt } from "@bondfire/core/entry";
+import {
+  CampAddressError,
+  fundingProgress,
+  sweepWorthTrying,
+  type SweepAttempt,
+} from "@bondfire/core/entry";
 
 import type { CampChain } from "./chain/camp.ts";
 import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT, type CampView } from "./chain/constants.ts";
@@ -44,6 +49,7 @@ import {
 } from "./ui/common.tsx";
 import { errorText } from "./ui/errors.ts";
 import {
+  alone,
   autoBackoff,
   campValue,
   entryHasSpare,
@@ -252,6 +258,7 @@ export function App() {
       const v = await chain.read(address);
       setView(v);
       setStale(null);
+      setError((e) => (e === t.errors.wrongCamp ? null : e));
       const before = prev.current;
       if (before !== null) {
         if (v.bonds > before.bonds && v.keeper) scene.current?.play("buy");
@@ -271,7 +278,9 @@ export function App() {
       }
       if (v.campExists) store(`bondfire:buys:${address}`, v.buys);
       prev.current = { bonds: v.bonds, fuel: v.fuel };
-    } catch {
+    } catch (e) {
+      // No address is shown to send to; the next poll asks again.
+      if (e instanceof CampAddressError) setError(errorText(e, t.errors));
       setStale((s) => s ?? Date.now());
     }
   }, [chain, camp, say, t]);
@@ -515,8 +524,16 @@ export function App() {
     setPhase("open");
   }
 
-  /** Re-derives both addresses from the file and compares (SPEC 5.2, step 4). */
+  /**
+   * Opens a key file. The key worker holds one key: while an automatic step
+   * signs with it no other is opened, and no step starts while one is.
+   */
   async function openFile(file: File, restore: boolean) {
+    if (!(await alone(auto, () => readKeyFile(file, restore)))) setError(t.restoreWait);
+  }
+
+  /** Re-derives both addresses from the file and compares (SPEC 5.2, step 4). */
+  async function readKeyFile(file: File, restore: boolean) {
     setError(null);
     let parsed: RecoveryFile;
     try {
@@ -1017,6 +1034,7 @@ export function App() {
                   view={view}
                   chain={chain}
                   receipts={receipts}
+                  moving={busy !== null}
                   onClose={() => {
                     setSheet(null);
                   }}

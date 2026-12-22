@@ -70,6 +70,8 @@ export interface StoredCamp {
   hold?: ExitHold | null;
   /** Last fresh NAV, 7 decimals, as a decimal string. */
   lastNav?: string | null;
+  /** XLM an owner request was refused for (its fee), stroops, as a decimal string. */
+  feeNeed?: string | null;
 }
 
 const key = (network: string) => `camp:${network}`;
@@ -219,19 +221,35 @@ export async function unlock(network: string, pin: string): Promise<Uint8Array> 
   );
 }
 
-export async function setCampAddress(network: string, camp: string): Promise<void> {
+export async function setCampAddress(network: string, camp: string, entry: string): Promise<void> {
   const stored = await loadCamp(network);
-  if (stored) await put(key(network), { ...stored, camp });
+  if (stored && ownRecord(stored, entry)) await put(key(network), { ...stored, camp });
+}
+
+/**
+ * Whether the stored record is the camp of the entry wallet `entry`; records
+ * of before the address was kept name none. Another tab can replace the
+ * camp while this one still works with the earlier keys: its leaf counter,
+ * pending entry and hold must not reach the other camp's record.
+ */
+export const ownRecord = (stored: Pick<StoredCamp, "entry">, entry: string): boolean =>
+  stored.entry === undefined || stored.entry === entry;
+
+/** The stored record of the entry wallet `entry`; throws when this browser no longer holds it. */
+async function recordOf(network: string, entry: string): Promise<StoredCamp> {
+  const stored = await loadCamp(network);
+  if (!stored || !ownRecord(stored, entry)) throw new Error("no camp on this device");
+  return stored;
 }
 
 /** Reads and updates the stored camp record under a Web Lock. */
 async function update<T>(
   network: string,
+  entry: string,
   change: (stored: StoredCamp) => { next: StoredCamp | null; out: T },
 ): Promise<T> {
   const run = async () => {
-    const stored = await loadCamp(network);
-    if (!stored) throw new Error("no camp on this device");
+    const stored = await recordOf(network, entry);
     const { next, out } = change(stored);
     if (next) await put(key(network), next);
     return out;
@@ -243,30 +261,29 @@ async function update<T>(
  * The entry wallet's device state on IndexedDB. The LMS leaf rule (SPEC
  * 3.8): the leaf is chosen from the stored counter and the counter is
  * stored, under a Web Lock, before the signature leaves the worker. A leaf
- * is never handed out twice.
+ * is never handed out twice. Only the record of the entry wallet `entry` is
+ * read or written ({@link ownRecord}).
  */
-export function entryStore(network: string): EntryStore {
+export function entryStore(network: string, entry: string): EntryStore {
+  const read = () => recordOf(network, entry);
+  const change = <T>(f: (stored: StoredCamp) => { next: StoredCamp | null; out: T }) =>
+    update(network, entry, f);
+  const write = (fields: Partial<StoredCamp>) =>
+    change((stored) => ({ next: { ...stored, ...fields }, out: undefined }));
+  const big = (v: string | null | undefined) => (v === null || v === undefined ? null : BigInt(v));
   return {
     reserveLeaf: (choose: (local: number | null) => LeafChoice) =>
-      update(network, (stored) => {
+      change((stored) => {
         const choice = choose(stored.lmsCounter);
         return { next: { ...stored, lmsCounter: choice.leaf }, out: choice };
       }),
-    loadPending: async () =>
-      (await loadCamp(network))?.pending ?? { entry: null, expiredUnlanded: 0 },
-    savePending: (state: PendingState) =>
-      update(network, (stored) => ({ next: { ...stored, pending: state }, out: undefined })),
-    loadHold: async () => (await loadCamp(network))?.hold ?? null,
-    saveHold: (hold: ExitHold | null) =>
-      update(network, (stored) => ({ next: { ...stored, hold }, out: undefined })),
-    loadLastNav: async () => {
-      const nav = (await loadCamp(network))?.lastNav;
-      return nav === null || nav === undefined ? null : BigInt(nav);
-    },
-    saveLastNav: (nav: bigint) =>
-      update(network, (stored) => ({
-        next: { ...stored, lastNav: nav.toString() },
-        out: undefined,
-      })),
+    loadPending: async () => (await read()).pending ?? { entry: null, expiredUnlanded: 0 },
+    savePending: (state: PendingState) => write({ pending: state }),
+    loadHold: async () => (await read()).hold ?? null,
+    saveHold: (hold: ExitHold | null) => write({ hold }),
+    loadLastNav: async () => big((await read()).lastNav),
+    saveLastNav: (nav: bigint) => write({ lastNav: nav.toString() }),
+    loadFeeNeed: async () => big((await read()).feeNeed),
+    saveFeeNeed: (fee: bigint | null) => write({ feeNeed: fee === null ? null : fee.toString() }),
   };
 }

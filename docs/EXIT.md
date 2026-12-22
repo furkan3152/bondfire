@@ -3,7 +3,7 @@
 How to get your money out of a Bondfire camp without the app and without any
 Bondfire server. All you need is the recovery file the app saved (it holds
 your 24 camp words), Node.js 22 and this repository. It targets testnet and,
-once `config/mainnet.json` exists, mainnet (`--network mainnet`). Two recorded
+once `config/mainnet.json` exists, mainnet (`--network mainnet`). Three recorded
 testnet runs, from camp to exchange with a bond sale on the way, are under
 [Tested](#tested).
 
@@ -29,6 +29,17 @@ npm run exit -- --words-file ./bondfire-camp-testnet.json --to GEXCHANGE... --me
 Without `--to` it stops after step 4, with the money in your entry wallet.
 `npm run exit -- --help` prints every option.
 
+The recovery file names its network, so the same command works for a testnet
+and a mainnet camp. With the 24 words alone the script cannot know: add
+`--network mainnet` for a mainnet camp, or it looks on testnet. A
+`--network` that differs from the file is refused.
+
+`No camp is deployed for these words` means that the factory answered and
+knows no such camp. When the server does not answer, the script says that
+instead, which means nothing about your savings: try again, or name another
+server with `--rpc <url>`. The exit code is 0 only when something was moved or
+sent, or a dry run found something to move.
+
 1. Reads your 24 words from `--words-file` or from standard input.
    `--words-file` takes the recovery file itself or a text file with the 24
    words. Never put the words on the command line; the script refuses them
@@ -37,14 +48,19 @@ Without `--to` it stops after step 4, with the money in your entry wallet.
    outside the repository anyway.
 2. Derives your keys from the words: the camp's two post-quantum keys
    (ML-DSA-65 and LMS) and your entry wallet (a normal Stellar G account, not
-   post-quantum).
+   post-quantum). It computes the camp's address from them too, and stops if
+   the server names another one.
 3. Reads the camp's balances (bonds, USDC, native XLM) and its LMS mark
    (`lms_next_leaf`), and prints a plain summary.
 4. Moves every balance from the camp to your own entry wallet, one rule-0
    signature (one LMS leaf) per asset. Before each signature it simulates the
    call and runs the pre-flight: the fee payer has the XLM for the fee and the
    entry wallet has the trustline it needs. If a check fails, nothing is
-   signed and no leaf is used. The script keeps no leaf counter of its own, so
+   signed and no leaf is used. It signs only an authorization it built itself
+   for exactly this transfer; if the server asks for anything else, it stops.
+   The whole fee is known only with the signatures (verifying them, and
+   restoring archived code, is part of it): if the fee payer cannot pay it,
+   nothing is sent, and the message says how much XLM to add. The script keeps no leaf counter of its own, so
    every run starts 4 to 15 leaves above the on-chain mark (the restore gap)
    and spends those leaves. That makes reusing a leaf that an earlier,
    unlanded run signed unlikely (1 in 12 per earlier run at the same mark),
@@ -80,11 +96,24 @@ does this with `--to` and `--memo`:
   memo to an account that sets SEP-29 `config.memo_required` is still refused,
   and the script checks this before it reads your words.
 - An M address (muxed) carries its own ID; give no `--memo` with it.
-- `As XLM` is the default: your USDC is turned into XLM in the same
-  transaction (the minimum is the fresh quote less 2%), and the XLM above
-  your entry wallet's minimum balance plus a 3 XLM fee float is sent as a
-  plain payment. `--as-usdc` sends USDC instead; use it only if your exchange
-  credits USDC on Stellar.
+- `As XLM` is the default. One transaction does two things: it turns your USDC
+  into XLM in your own entry wallet (the minimum is the fresh quote less 2%),
+  and it sends the exchange one plain XLM payment: that minimum plus the XLM
+  above your entry wallet's minimum balance and a 3 XLM fee float. An
+  exchange may not credit a deposit that arrives through a conversion, so it
+  never sees one. What the conversion brings above its minimum, up to about
+  2%, stays in your entry wallet with the reserve and the float; the last
+  line says how much. The app does not move it back into a camp; your next
+  send takes it along. `--as-usdc` sends USDC instead; use it only if your
+  exchange credits USDC on Stellar.
+- The price of that conversion comes from Horizon. On mainnet it must be
+  within 3% of RedStone's on-chain XLM price, read through the RPC server and
+  at most an hour old. If it is not, or that price cannot be read, nothing is
+  converted or sent and your money waits in the entry wallet: try again
+  later, name other servers with `--rpc` and `--horizon`, or use `--as-usdc`.
+- If Stellar's answer to the send is lost, the script does not send again. It
+  looks the transaction up and says whether it went through; if it cannot
+  tell, it prints the link to look at before you run anything again.
 - Every bond in the entry wallet is first sold there: the ones just taken out
   and any an earlier run or the app left there. The script prints what the
   entry wallet holds (`entry holds`) and sells only at or above max(NAV,
@@ -112,8 +141,9 @@ npm run exit -- --words-file ./bondfire-camp-testnet.json --to GEXCHANGE... --me
   addresses and refuses any account that sets SEP-29 `config.memo_required`.
   Do not send to an exchange this way: the deposit would not be credited.
 
-Other options: `--network testnet|mainnet` (default testnet), `--rpc <url>` and
-`--horizon <url>` for any RPC and Horizon server.
+Other options: `--network testnet|mainnet` (the recovery file's own when absent;
+testnet for words alone), `--rpc <url>` and `--horizon <url>` for any RPC and
+Horizon server.
 
 ## The same steps with the raw `stellar` CLI
 
@@ -180,6 +210,28 @@ For a text memo use `{"text":"your memo"}`. Delete `entry.key` when you are
 done.
 
 ## Tested
+
+The exit as it is now, on testnet, 22 Dec 2026: the usual command with a
+recovery file, on a camp over the mainnet pool's code whose bond is a classic
+asset like USTRY (`RHRSL`, a worthless token made for the
+[rehearsal](MAINNET.md#rehearsal)), to an account that requires a memo. Camp
+[`CDSJDVOL…`](https://stellar.expert/explorer/testnet/contract/CDSJDVOLGUKDLG5UVZAHQEUGFQAWVJEGPPEGLBZVZGFDBJE7CEJ4EYF4),
+LMS mark 15:
+
+| Step                                                                                          | Transaction                                                                                                                |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 18.3545688 bonds camp -> entry wallet, LMS leaf 21                                            | [`ee9fb687…`](https://stellar.expert/explorer/testnet/tx/ee9fb687fc1bc79c33919408832f052a9581e4e1c6136b5ae8f211f450fbddd5) |
+| 5.0000001 USDC camp -> entry wallet, LMS leaf 22                                              | [`d098e967…`](https://stellar.expert/explorer/testnet/tx/d098e9672d4de2da28ddc51b04ddf71ab561cfa9ccb85fbaee5338863eb14aac) |
+| The bonds sold for 19.8988322 USDC (minimum 19.7808297)                                       | [`3e26345d…`](https://stellar.expert/explorer/testnet/tx/3e26345d018d0afd071c4a2dbe987cf624eddc0391cb6ddb43d3674d40497b97) |
+| 24.8988323 USDC converted in the entry wallet; one payment of 227.6184982 XLM, memo ID 424242 | [`5753a6e7…`](https://stellar.expert/explorer/testnet/tx/5753a6e758c3a243219482f93e5aacde625a966e770224d86929c97415508462) |
+
+9.4824456 XLM stayed in the entry wallet: 2 XLM of reserve, the 3 XLM float
+and about 4.48 XLM the conversion brought above its minimum. The same command
+without `--to`, run again, found an empty camp, said `Nothing was moved.` and
+ended with exit code 1.
+
+In the runs below, made on 21 Dec, the exchange still received the USDC part
+through the conversion itself, as a second operation.
 
 The first recorded run on testnet, 21 Dec 2026, of the usual command on a camp
 made by `npm run demo -- --words-file <file>`, with pUSTRY both in the camp

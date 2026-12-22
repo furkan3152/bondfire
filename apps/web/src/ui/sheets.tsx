@@ -2,9 +2,11 @@
 import type { ContractCall, ExchangeSendPreview } from "@bondfire/core";
 import {
   AlreadyLandedError,
+  MaybeLandedError,
   NothingToSendError,
   ledgerDate,
   passValidUntil,
+  type PassCeiling,
   type SaleOffer,
   type TakeOutPlan,
 } from "@bondfire/core/entry";
@@ -96,7 +98,6 @@ interface Line {
 }
 
 const tx = (hash: string) => `${EXPLORER}/tx/${hash}`;
-const account = (id: string) => `${EXPLORER}/account/${id}`;
 const contract = (id: string) => `${EXPLORER}/contract/${id}`;
 
 /** The contract whose check refused a rogue request: the policy, the guard or the camp itself. */
@@ -333,9 +334,11 @@ export function AddWoodSheet(p: Common) {
           <p>{t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))}</p>
           <p className="warn">{t.usdcOnlyHere}</p>
           <p className="muted">{t.varial}</p>
-          <a className="wb" href={`/gift.html?c=${p.camp}`} target="_blank" rel="noreferrer">
-            {t.connect}
-          </a>
+          {PRACTICE && (
+            <a className="wb" href={`/gift.html?c=${p.camp}`} target="_blank" rel="noreferrer">
+              {t.connect}
+            </a>
+          )}
         </>
       )}
       <Pending t={t} pending={act.pending} error={act.error} />
@@ -382,7 +385,7 @@ export function PassSheet(
   const { t, view } = p;
   const pass = view.keeper;
   const [weekly, setWeekly] = useState(pass ? pass.weeklyLimit / UNIT : 10n);
-  const [ceiling, setCeiling] = useState<bigint | null>(null);
+  const [ceiling, setCeiling] = useState<PassCeiling | null>(null);
   const [ceilingFailed, setCeilingFailed] = useState(false);
   const [ceilingTry, setCeilingTry] = useState(0);
   const [results, setResults] = useState<Line[]>([]);
@@ -430,6 +433,8 @@ export function PassSheet(
   }, []);
 
   const date = (ledger: number) => fullDate(ledgerDate(ledger, view.ledger, view.ledgerAt));
+  const ceilingWarning = (warn: "poolOff" | "noNav") =>
+    warn === "poolOff" ? t.poolOff : t.poolNoNav;
   // A pass runs PASS_DAYS (28) days at the contracts' 5 s a ledger, under MAX_GRANT (31 days).
   const validUntil = passValidUntil(view.ledger);
   const renewing = pass !== null && weekly === pass.weeklyLimit / UNIT;
@@ -471,7 +476,9 @@ export function PassSheet(
         // The ceiling of this moment (testnet: after the practice pool is moved back to its target).
         const fresh = await p.chain.signingCeiling();
         setCeiling(fresh);
-        call = p.chain.passCall(p.camp, wanted.weekly * UNIT, fresh, validUntil, wanted.renew);
+        const { ceiling: cap, warn } = fresh;
+        call = p.chain.passCall(p.camp, wanted.weekly * UNIT, cap, validUntil, wanted.renew);
+        if (warn !== null) notes.push(ceilingWarning(warn));
         if (!wanted.renew && startsLater !== null) notes.push(t.passStarts(startsLater));
         step(t.signing);
       }
@@ -564,7 +571,7 @@ export function PassSheet(
           {pass !== null ? (
             t.paysAtMost(priceCap(pass.maxPrice))
           ) : ceiling !== null ? (
-            t.paysAtMost(priceCap(ceiling))
+            t.paysAtMost(priceCap(ceiling.ceiling))
           ) : ceilingFailed ? (
             <>
               {t.cantReach}{" "}
@@ -595,6 +602,9 @@ export function PassSheet(
         )}
         {view.poolPrice !== null && (
           <span className="muted">{t.bondCosts(usd(view.poolPrice))}</span>
+        )}
+        {ceiling !== null && ceiling.warn !== null && (
+          <span className="strong">{ceilingWarning(ceiling.warn)}</span>
         )}
         <span>{t.cantWithdraw}</span>
         {/* The line's room is kept while the health route answers, so the hold button stays put. */}
@@ -812,20 +822,26 @@ export function TakeOutSheet(
   const sendLines = (forTakeOut: boolean): string[] => {
     if (preview === null) return [];
     const out: string[] = [];
+    let margin: string | null = null;
     if (forTakeOut) {
       if (preview.anything)
         out.push(t.alsoFromEntry(xlm(preview.sent.xlm), usd(preview.sent.usdc)));
       out.push(t.plusTakeOut);
       const usdcComing = plan !== null && (plan.fuel > 0n || plan.sell);
-      if (asXlm && (usdcComing || preview.sent.usdc > 0n)) out.push(t.convertedOnTheWay);
+      if (asXlm && (usdcComing || preview.sent.usdc > 0n)) {
+        out.push(t.convertedOnTheWay);
+        margin = t.staysMarginLater;
+      }
     } else if (!preview.anything) {
       return [t.nothingToSend];
     } else if (asXlm) {
-      out.push(t.reachesXlm(xlm(preview.reaches.xlmAtLeast)));
+      out.push(t.reachesXlm(xlm(preview.reaches.xlm)));
+      if (preview.stays.surplus >= DUST) margin = t.staysMargin(xlm(preview.stays.surplus));
     } else {
-      out.push(t.reachesBoth(xlm(preview.reaches.xlmAtLeast), usd(preview.reaches.usdc)));
+      out.push(t.reachesBoth(xlm(preview.reaches.xlm), usd(preview.reaches.usdc)));
     }
     out.push(t.staysXlm(xlm(preview.stays.xlm)));
+    if (margin !== null) out.push(margin);
     return out;
   };
 
@@ -838,8 +854,6 @@ export function TakeOutSheet(
 
   const send = async (done: Line[]) => {
     const to = short(dest.trim());
-    // The floor of the route quoted on the sheet, for a receipt whose transaction cannot be read back.
-    const floor = preview?.reaches.xlmAtLeast ?? null;
     let r: Awaited<ReturnType<CampChain["sendToExchange"]>>;
     try {
       r = await chain.sendToExchange(dest, memo, noMemo, asXlm);
@@ -854,24 +868,22 @@ export function TakeOutSheet(
           cause: error,
         });
       }
-      // No answer: the send may have landed. The entry wallet says which.
+      // No answer: the send may have landed. The ledger says which, once Horizon has it.
+      const hash = error instanceof MaybeLandedError ? error.hash : null;
+      const found = hash === null ? null : await chain.landedAfterAll(hash);
       await p.onRefresh().catch(() => undefined);
-      const left = await chain.previewExchangeSend(asXlm).catch(() => null);
-      if (left !== null && !left.anything) {
-        landed(done, { text: t.sentNoReply(to, memoShown), link: account(chain.owner.entry) });
+      if (hash !== null && found === true) {
+        landed(done, { text: t.sentNoReply(to, memoShown), link: tx(hash) });
         return;
       }
       setLines([...done]);
-      throw new SheetError(t.sendMaybe, { cause: error });
+      throw new SheetError(found === false ? t.sendFailedKept : t.sendMaybe, { cause: error });
     }
     const usdcSent = usd(r.sent.usdc);
-    const text = !asXlm
-      ? t.sentToExchange(xlm(r.sent.xlm), usdcSent, to, memoShown)
-      : r.sent.usdc === 0n
-        ? t.sentToExchange(xlm(r.sent.xlm), usdcSent, to, memoShown)
-        : r.received !== null
-          ? t.sentAsXlm(xlm(r.received.xlm), usdcSent, to, memoShown)
-          : t.sentAsXlmAtLeast(xlm(floor ?? r.sent.xlm), usdcSent, to, memoShown);
+    const text =
+      asXlm && r.sent.usdc > 0n
+        ? t.sentAsXlm(xlm(r.paid.xlm), usdcSent, to, memoShown)
+        : t.sentToExchange(xlm(r.paid.xlm), usdcSent, to, memoShown);
     landed(done, { text, link: tx(r.hash) });
   };
 
@@ -1203,6 +1215,8 @@ export function MenuSheet(p: {
   view: CampView | null;
   chain: CampChain | null;
   receipts: Line[];
+  /** The app deploys or carries wood in with the open key: no other key is opened now. */
+  moving: boolean;
   onClose: () => void;
   onRestore: (file: File) => void;
 }) {
@@ -1231,11 +1245,12 @@ export function MenuSheet(p: {
       {section === "risk" && (PRACTICE ? <RiskList t={t} /> : <RealMoney t={t} />)}
       {section === "restore" && (
         <div className="card">
-          <p>{t.restoreHint}</p>
-          <label className="wb file">
+          <p>{p.moving ? t.restoreWait : t.restoreHint}</p>
+          <label className="wb file" aria-disabled={p.moving}>
             {t.openWithKey}
             <input
               type="file"
+              disabled={p.moving}
               accept="application/json"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -1439,7 +1454,7 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           <li>{t.noDecisionList}</li>
           {PRACTICE && <li>{t.noMainnetIds}</li>}
           <li>{t.noRegistryNames}</li>
-          {!wallets.wallets.some((w) => w.tested) && <li>{t.noWalletTested}</li>}
+          {PRACTICE && !wallets.wallets.some((w) => w.tested) && <li>{t.noWalletTested}</li>}
         </ul>
       </section>
     </div>

@@ -4,8 +4,11 @@
  * before the pass, over the cap, held). It sends the entry wallet's USDC
  * and the XLM above what the account must keep: a plain XLM payment never
  * takes the account below its minimum balance plus `FEE_FLOAT`. `As XLM`
- * (the default) turns the USDC into XLM in the same transaction with a
- * bounded minimum; `As USDC` sends it as USDC.
+ * (the default) first turns the USDC into XLM in the entry wallet itself,
+ * with a bounded minimum, and the exchange gets one plain payment of that
+ * minimum and the XLM: a deposit scanner may not credit a path payment.
+ * What the conversion brings above the minimum stays in the entry wallet.
+ * `As USDC` sends the USDC as USDC.
  */
 import type { TrustAsset } from "./preflight.ts";
 import { spendableXlm, trustlineBalance, type EntryAccount } from "./reserve.ts";
@@ -14,7 +17,7 @@ import { percentOf } from "./units.ts";
 /** USDC -> XLM inside an exchange send: the minimum is the fresh quote less 2%. */
 export const EXCHANGE_SEND_MIN_PERCENT = 98n;
 
-/** `destMin` of the USDC -> XLM path payment of an exchange send. */
+/** `destMin` of the USDC -> XLM conversion of an exchange send, which is what the exchange gets of it. */
 export function exchangeSendMin(quoteXlm: bigint): bigint {
   return percentOf(quoteXlm, EXCHANGE_SEND_MIN_PERCENT);
 }
@@ -22,7 +25,7 @@ export function exchangeSendMin(quoteXlm: bigint): bigint {
 export interface ExchangeSendAmounts {
   /** Plain XLM payment, base units. */
   xlm: bigint;
-  /** USDC sent (as XLM through a path payment, or as USDC), base units. */
+  /** USDC that leaves the entry wallet (converted to XLM first, or as USDC), base units. */
   usdc: bigint;
 }
 
@@ -55,15 +58,17 @@ export function exchangeSendAmounts(
 }
 
 /**
- * Whether a landed send ends the exit hold: only when no USDC is left in
- * the entry wallet, XLM was sent too and no sale is waiting. Otherwise the
+ * Whether a landed send ends the exit hold: only when no USDC and no bonds
+ * are left in the entry wallet (a sale of those bonds brings USDC the hold
+ * must cover), XLM was sent too and no sale is waiting. Otherwise the
  * leftover stays held, because the send is also the newest event in the
  * chain history and no longer holds it there.
  */
 export function sendEndsHold(p: {
   usdcLeft: bigint;
+  bondsLeft: bigint;
   xlmSent: boolean;
   saleWaiting: boolean;
 }): boolean {
-  return p.usdcLeft === 0n && p.xlmSent && !p.saleWaiting;
+  return p.usdcLeft === 0n && p.bondsLeft === 0n && p.xlmSent && !p.saleWaiting;
 }

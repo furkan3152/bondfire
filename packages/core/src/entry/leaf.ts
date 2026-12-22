@@ -8,7 +8,7 @@
  *   `min(mark + 16, 991)` below the band, `mark + 1` inside it (from 992).
  * - After a restore (no local counter) the first leaf is
  *   `min(mark + 4 + random(0..11), 991)` below the band and `mark + 1`
- *   inside it.
+ *   inside it, at most the key's last leaf.
  * - A signed entry that did not land is resubmitted unchanged until its
  *   expiration ledger, when the next request is the same intent
  *   ({@link sameIntent}); a different request waits until it has expired.
@@ -82,7 +82,7 @@ export class LeafError extends Error {
 
 /** The first leaf after a restore. `random` returns an integer in `0..RESTORE_GAP_SPREAD-1`. */
 export function restoreLeaf(mark: number, random: () => number): number {
-  if (mark >= LMS_BAND_START) return mark + 1;
+  if (mark >= LMS_BAND_START) return Math.min(mark + 1, LMS_LEAVES - 1);
   const r = random();
   if (!Number.isInteger(r) || r < 0 || r >= RESTORE_GAP_SPREAD) {
     throw new Error(`restore gap random out of range: ${String(r)}`);

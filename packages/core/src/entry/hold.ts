@@ -14,6 +14,8 @@
  * `Move $X into camp`, whose sweep is the newer event.
  */
 
+import { maxBig, toUnits } from "./units.ts";
+
 /** A sale of taken-out USTRY that has not run yet; it resumes on the next unlock. */
 export interface PendingSale {
   /** USTRY to sell, base units. */
@@ -62,6 +64,11 @@ export interface HorizonOperationLike {
   source_account?: string;
   account?: string;
   into?: string;
+  transaction_hash?: string;
+  /** What a payment or path payment delivered, and in which asset. */
+  amount?: string;
+  asset_type?: string;
+  destination_min?: string;
   asset_balance_changes?: readonly { type: string; from?: string; to?: string }[];
 }
 
@@ -73,6 +80,19 @@ export interface HoldEvidence {
 }
 
 const later = (a: bigint | null, b: bigint): bigint => (a === null || b > a ? b : a);
+
+/** A classic payment out of the entry wallet, to neither itself nor the camp. */
+function isSendOut(op: HorizonOperationLike, entry: string, camp: string): boolean {
+  return (
+    (op.type === "payment" ||
+      op.type === "path_payment_strict_send" ||
+      op.type === "path_payment_strict_receive") &&
+    op.from === entry &&
+    op.to !== undefined &&
+    op.to !== entry &&
+    op.to !== camp
+  );
+}
 
 /** Reads the hold evidence from the entry account's operations (any order). */
 export function holdEvidenceFromOperations(
@@ -90,19 +110,45 @@ export function holdEvidenceFromOperations(
         if (c.from === camp && c.to === entry) ev.lastCampOut = later(ev.lastCampOut, at);
         if (c.from === entry && c.to === camp) ev.lastSweepIn = later(ev.lastSweepIn, at);
       }
-    } else if (
-      op.type === "payment" ||
-      op.type === "path_payment_strict_send" ||
-      op.type === "path_payment_strict_receive"
-    ) {
-      if (op.from === entry && op.to !== undefined && op.to !== entry && op.to !== camp) {
-        ev.lastSendOut = later(ev.lastSendOut, at);
-      }
+    } else if (isSendOut(op, entry, camp)) {
+      ev.lastSendOut = later(ev.lastSendOut, at);
     } else if (op.type === "account_merge" && op.account === entry) {
       ev.lastSendOut = later(ev.lastSendOut, at);
     }
   }
   return ev;
+}
+
+/**
+ * XLM that the last send out of the entry wallet left there: what its
+ * USDC -> XLM conversion brought above its minimum (`exchangeSendOperations`
+ * in wallet.ts). The sheet says it stays, and the send ended the hold, so
+ * the automatic conversion leaves this much aside until a later send. Read
+ * from the chain, so a restored device and a lost answer know it too.
+ */
+export function sendSurplusFromOperations(
+  ops: readonly HorizonOperationLike[],
+  entry: string,
+  camp: string,
+): bigint {
+  const landed = ops.filter((op) => op.transaction_successful !== false);
+  const last = landed
+    .filter((op) => isSendOut(op, entry, camp))
+    .reduce<HorizonOperationLike | null>(
+      (a, b) => (a === null || BigInt(b.paging_token) > BigInt(a.paging_token) ? b : a),
+      null,
+    );
+  if (last?.transaction_hash === undefined) return 0n;
+  const conversion = landed.find(
+    (op) =>
+      op.transaction_hash === last.transaction_hash &&
+      op.type === "path_payment_strict_send" &&
+      op.from === entry &&
+      op.to === entry &&
+      op.asset_type === "native",
+  );
+  if (conversion?.amount === undefined || conversion.destination_min === undefined) return 0n;
+  return maxBig(toUnits(conversion.amount) - toUnits(conversion.destination_min), 0n);
 }
 
 /** Whether the chain history alone holds: a camp transfer newer than every sweep and send. */

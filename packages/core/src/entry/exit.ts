@@ -11,6 +11,8 @@
  *
  * - The 24 words are read from `--words-file` or from standard input, never
  *   from the command line (a shell history keeps argv).
+ * - The network is the recovery file's own when `--network` is absent, and
+ *   testnet when neither names one ({@link exitNetwork}).
  * - By default every camp balance (USTRY, USDC, native XLM) goes to the
  *   user's own entry account under rule 0, paid by the entry account.
  * - `--to` continues as the classic send of decision 28: a memo is required
@@ -35,7 +37,8 @@ import type { EntryNetwork } from "./funding.ts";
 import { parseExchangeMemo, type ExchangeMemo } from "./memo.ts";
 
 export interface ExitOptions {
-  network: EntryNetwork;
+  /** `--network`, or null when it was not given ({@link exitNetwork}). */
+  network: EntryNetwork | null;
   /** Path of a file holding the 24 words; null reads them from standard input. */
   wordsFile: string | null;
   /** Exchange address (G or M) for the send that follows the take-out. */
@@ -106,14 +109,12 @@ export function parseExitArgs(argv: readonly string[]): ExitOptions {
     }
   }
 
-  const network = values.get("--network") ?? "testnet";
-  if (network !== "testnet" && network !== "mainnet") {
+  const network = values.get("--network") ?? null;
+  if (network !== null && network !== "testnet" && network !== "mainnet") {
     throw new ExitUsageError("--network is testnet or mainnet.");
   }
   const record = values.get("--record") ?? null;
-  if (record !== null && network !== "testnet") {
-    throw new ExitUsageError("--record is for testnet only.");
-  }
+  if (record !== null) checkRecordNetwork(network);
   const to = values.get("--to")?.trim() ?? null;
   const memoText = values.get("--memo");
   const noMemo = switches.has("--no-memo");
@@ -193,6 +194,33 @@ export function parseExitArgs(argv: readonly string[]): ExitOptions {
     writeEntryKey,
     record,
   };
+}
+
+function checkRecordNetwork(network: EntryNetwork | null): void {
+  if (network === "mainnet") throw new ExitUsageError("--record is for testnet only.");
+}
+
+/**
+ * The network of this run: `--network`, else the one the recovery file
+ * names, else testnet. The keys depend on it, so a file of the other network
+ * than `--network` is refused: it would lead to other addresses, and to `No
+ * camp is deployed` for a camp that exists.
+ */
+export function exitNetwork(
+  o: Pick<ExitOptions, "network" | "record">,
+  fromFile: string | null,
+): EntryNetwork {
+  if (fromFile !== null && fromFile !== "testnet" && fromFile !== "mainnet") {
+    throw new ExitUsageError("The recovery file names an unknown network. Nothing was read.");
+  }
+  if (o.network !== null && fromFile !== null && o.network !== fromFile) {
+    throw new ExitUsageError(
+      `The recovery file is for ${fromFile}, not ${o.network}. Leave --network out.`,
+    );
+  }
+  const network = o.network ?? fromFile ?? "testnet";
+  if (o.record !== null) checkRecordNetwork(network);
+  return network;
 }
 
 /** Whether `to` is a muxed M address (it carries its own memo ID). */

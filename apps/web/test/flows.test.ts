@@ -7,27 +7,32 @@
  */
 import {
   AlreadyLandedError,
+  CampAddressError,
+  FeeShortError,
   LEDGERS_PER_DAY,
+  HorizonBehindError,
+  MaybeLandedError,
   NothingToSendError,
   PendingOtherCallError,
   StellarRefusal,
   TransactionFailedError,
   TransactionTimeError,
+  XlmPriceError,
   calls,
   ledgerDate,
   passValidUntil,
   planTakeOut,
 } from "@bondfire/core";
 import { StrKey } from "@stellar/stellar-sdk";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CampView, KeeperPass } from "../src/chain/constants.ts";
 import { decodeRequest } from "../src/chain/decode.ts";
 import { DEPLOYMENT } from "../src/env.ts";
-import { nextRecord, type StoredCamp } from "../src/store/secure.ts";
+import { entryStore, nextRecord, setCampAddress, type StoredCamp } from "../src/store/secure.ts";
 import { dayDate, fullDate, priceCap, usd } from "../src/ui/common.tsx";
 import { errorText, isNetworkFailure, quoteFailure, sendNotLanded } from "../src/ui/errors.ts";
-import { autoBackoff, campValue, nextBuy, recoveryFileProblem } from "../src/ui/home.ts";
+import { alone, autoBackoff, campValue, nextBuy, recoveryFileProblem } from "../src/ui/home.ts";
 import { refusalCode } from "../src/ui/practice.ts";
 import {
   RECEIPTS_KEPT,
@@ -169,6 +174,55 @@ describe("errorText: one plain sentence per failure", () => {
       name: "RpcRefusedError",
     });
     expect(errorText(rpc, w)).toBe(w.busy);
+  });
+});
+
+describe("failures that name what to do", () => {
+  it("a fee known only after signing gives the XLM to add", () => {
+    expect(errorText(new FeeShortError(130_000_000n, 80_050_000n), w)).toBe(
+      "Add at least 8.01 XLM to your entry wallet for the fee, then try again. Nothing was sent.",
+    );
+  });
+
+  it("an unconfirmed XLM price and a wrong camp address say so in plain words", () => {
+    for (const reason of ["unavailable", "differs"] as const) {
+      const text = errorText(new XlmPriceError(reason), w);
+      expect(text).toBe(w.xlmPrice(reason));
+      expect(text).toContain("your money stays in your entry wallet");
+    }
+    expect(errorText(new CampAddressError(), w)).toBe(w.wrongCamp);
+  });
+
+  it("a Horizon that stays behind is named, and a send it stopped was not sent", () => {
+    expect(errorText(new HorizonBehindError(), w)).toBe(w.horizonBehind);
+    expect(sendNotLanded(new HorizonBehindError())).toBe(true);
+  });
+
+  it("a lost answer never reads as nothing sent", () => {
+    const cause = Object.assign(new Error("504"), { response: { status: 504 } });
+    const lost = new MaybeLandedError("ab".repeat(32), { cause });
+    expect(sendNotLanded(lost)).toBe(false);
+    expect(errorText(lost, w)).toBe(w.cantReachSent);
+    expect(sendNotLanded(new XlmPriceError("differs"))).toBe(true);
+  });
+});
+
+describe("a key file opened while the app moves money", () => {
+  it("is refused until the step has ended, and no step starts while one is read", async () => {
+    const running = { current: true };
+    let opened = 0;
+    const open = () => {
+      expect(running.current).toBe(true);
+      opened++;
+      return Promise.resolve();
+    };
+    expect(await alone(running, open)).toBe(false);
+    expect(opened).toBe(0);
+    running.current = false;
+    expect(await alone(running, open)).toBe(true);
+    expect(opened).toBe(1);
+    await expect(alone(running, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    expect(running.current).toBe(false);
   });
 });
 
@@ -380,6 +434,75 @@ describe("the stored camp record", () => {
     expect(same.camp).toBe("CAMPA");
     expect(same.hold).toEqual(previous.hold);
     expect(nextRecord(previous, true, fresh, true, 99).lmsCounter).toBeNull();
+  });
+});
+
+describe("another camp's record on this device", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** IndexedDB reduced to what the store calls: one key-value object store. */
+  function device(record: StoredCamp) {
+    const kv = new Map<string, unknown>([["camp:testnet", record]]);
+    const later = (target: object, event: string) => {
+      queueMicrotask(() => (target as Record<string, () => void>)[event]?.());
+    };
+    const db = {
+      transaction: () => {
+        const tx = {
+          objectStore: () => ({
+            get: (k: string) => {
+              const r = { result: kv.get(k) };
+              later(r, "onsuccess");
+              return r;
+            },
+            put: (v: unknown, k: string) => {
+              kv.set(k, v);
+              later(tx, "oncomplete");
+            },
+          }),
+        };
+        return tx;
+      },
+    };
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const r = { result: db };
+        later(r, "onsuccess");
+        return r;
+      },
+    });
+    return () => kv.get("camp:testnet") as StoredCamp;
+  }
+  const record = (entry?: string): StoredCamp => ({
+    ...{ network: "testnet", iv: new Uint8Array(12), sealed: new ArrayBuffer(8) },
+    ...{ pinSalt: new Uint8Array(16), pinHash: new Uint8Array(32), lmsCounter: 3, camp: null },
+    createdAt: 1,
+    ...(entry === undefined ? {} : { entry }),
+  });
+
+  it("gets none of this camp's leaf counter, pending entry or hold", async () => {
+    const stored = device(record("GB"));
+    const mine = entryStore("testnet", "GA");
+    await expect(mine.reserveLeaf(() => ({ leaf: 40, reuse: false }))).rejects.toThrow(
+      "no camp on this device",
+    );
+    await expect(mine.savePending({ entry: null, expiredUnlanded: 2 })).rejects.toThrow();
+    await expect(mine.loadHold()).rejects.toThrow();
+    await setCampAddress("testnet", "CAMPA", "GA");
+    expect(stored()).toEqual(record("GB"));
+  });
+
+  it("is this camp's own when the entry address matches, or was never kept", async () => {
+    for (const entry of ["GA", undefined]) {
+      const stored = device(record(entry));
+      const mine = entryStore("testnet", "GA");
+      await mine.reserveLeaf(() => ({ leaf: 4, reuse: false }));
+      await mine.saveFeeNeed(130_000_000n);
+      expect(stored().lmsCounter).toBe(4);
+      expect(await mine.loadFeeNeed()).toBe(130_000_000n);
+    }
   });
 });
 

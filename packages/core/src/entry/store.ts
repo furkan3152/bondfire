@@ -32,6 +32,12 @@ export interface EntryStore {
   /** The last fresh NAV (7 decimals), for the conservative camp value. */
   loadLastNav(): Promise<bigint | null>;
   saveLastNav(nav: bigint): Promise<void>;
+  /**
+   * XLM an owner request was refused for (its fee, stroops), kept out of
+   * the automatic conversion until an owner request lands; null for none.
+   */
+  loadFeeNeed(): Promise<bigint | null>;
+  saveFeeNeed(fee: bigint | null): Promise<void>;
 }
 
 /**
@@ -44,6 +50,7 @@ export class MemoryEntryStore implements EntryStore {
   private pending: PendingState = { entry: null, expiredUnlanded: 0 };
   private hold: ExitHold | null = null;
   private nav: bigint | null = null;
+  private feeNeed: bigint | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
   reserveLeaf(choose: (local: number | null) => LeafChoice): Promise<LeafChoice> {
@@ -74,6 +81,13 @@ export class MemoryEntryStore implements EntryStore {
   }
   saveLastNav(nav: bigint): Promise<void> {
     this.nav = nav;
+    return Promise.resolve();
+  }
+  loadFeeNeed(): Promise<bigint | null> {
+    return Promise.resolve(this.feeNeed);
+  }
+  saveFeeNeed(fee: bigint | null): Promise<void> {
+    this.feeNeed = fee;
     return Promise.resolve();
   }
 }

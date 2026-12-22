@@ -10,6 +10,9 @@
  */
 import {
   AlreadyLandedError,
+  CampAddressError,
+  FeeShortError,
+  HorizonBehindError,
   LeafError,
   MemoError,
   NothingToSendError,
@@ -20,12 +23,19 @@ import {
   TakeOutError,
   TransactionFailedError,
   TransactionTimeError,
+  XlmPriceError,
 } from "@bondfire/core/entry";
 
 /** The words this module needs (ui/strings.ts `errors`). */
 export interface ErrorWords {
   cantReach: string;
   cantReachSent: string;
+  /** The Stellar server named another camp address than the keys give. */
+  wrongCamp: string;
+  /** No second source for the XLM price, or it disagrees: nothing was converted. */
+  xlmPrice: (reason: "unavailable" | "differs") => string;
+  /** Horizon does not show the last confirmed transaction yet; the next step did not start. */
+  horizonBehind: string;
   busy: string;
   notConfirmed: string;
   /** A transaction that reached the ledger and failed; `code` is its contract error, if any. */
@@ -99,6 +109,9 @@ export function errorText(e: unknown, w: ErrorWords, when?: (ledger: number) => 
   const at = (ledger: number) => (when ? when(ledger) : `ledger ${String(ledger)}`);
   if (e instanceof TransactionTimeError) return e.clockOff ? w.clock : w.tooLate;
   if (e instanceof AlreadyLandedError) return w.landed;
+  if (e instanceof CampAddressError) return w.wrongCamp;
+  if (e instanceof HorizonBehindError) return w.horizonBehind;
+  if (e instanceof XlmPriceError) return w.xlmPrice(e.reason);
   if (e instanceof PendingOtherCallError || e instanceof PendingEntryError) {
     return w.waiting(at(e.expiration));
   }
@@ -108,6 +121,7 @@ export function errorText(e: unknown, w: ErrorWords, when?: (ledger: number) => 
     e instanceof NothingToSendError ||
     e instanceof TakeOutError ||
     e instanceof PreflightError ||
+    e instanceof FeeShortError ||
     e instanceof LeafError
   ) {
     return firstLine(messageOf(e));
@@ -146,7 +160,10 @@ export function sendNotLanded(e: unknown): boolean {
     e instanceof TransactionTimeError ||
     e instanceof MemoError ||
     e instanceof NothingToSendError ||
-    e instanceof PreflightError
+    e instanceof PreflightError ||
+    e instanceof XlmPriceError ||
+    // Thrown only while the send is being built, never after it was sent.
+    e instanceof HorizonBehindError
   ) {
     return true;
   }

@@ -86,9 +86,9 @@ export function readRogue(body: unknown): RogueLine[] {
 
 /** OpenZeppelin stellar-contracts at the release the camp builds on (Cargo.toml `stellar-accounts`). */
 const OZ = "https://github.com/OpenZeppelin/stellar-contracts/blob/v0.8.0/packages/accounts/src";
-/** A commit whose contract sources build the deployed wasm (wasm/SHA256SUMS). */
-const GUARD =
-  "https://github.com/furkan3152/bondfire/blob/f5a75b24952b67287f4ce86ac65ac4d731788673/contracts/core/swap-guard/src/lib.rs";
+const GUARD_FILE = "contracts/core/swap-guard/src/lib.rs";
+/** A commit fixes the line numbers below; `SwapInLedger` is newer than it and links to `main`. */
+const GUARD = `https://github.com/furkan3152/bondfire/blob/f5a75b24952b67287f4ce86ac65ac4d731788673/${GUARD_FILE}`;
 
 /**
  * The contracts' errors the rogue keeper's requests expect (rogue.ts): the
@@ -100,6 +100,10 @@ const ERRORS: Record<number, { name: string; source: string }> = {
   5202: { name: "WrongAccount", source: `${GUARD}#L51` },
   5204: { name: "AmountOutOfRange", source: `${GUARD}#L55` },
   5205: { name: "MinOutTooLow", source: `${GUARD}#L57` },
+  5214: {
+    name: "SwapInLedger",
+    source: `https://github.com/furkan3152/bondfire/blob/main/${GUARD_FILE}`,
+  },
 };
 
 /** The service's name for the request that tries to pay USDC to a contract other than the pool. */

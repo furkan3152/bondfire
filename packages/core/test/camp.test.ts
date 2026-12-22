@@ -19,18 +19,23 @@ import {
   SimulationError,
   agentSigner,
   calls,
+  campAddress,
+  campAuthEntry,
+  checkedCampAddress,
   deployCamp,
   diagnosticCodes,
   minOutFloor,
   ownerSigner,
   popMessage,
   type CampConfig,
+  type ContractCall,
 } from "../src/camp.ts";
 import { Chain, NETWORKS, type SorobanResult } from "../src/chain.ts";
 import { TransactionFailedError } from "../src/entry/failure.ts";
+import { OwnerAuthError } from "../src/entry/owner-flow.ts";
 import { mlDsaFromSeed, mlDsaKeyHash } from "../src/keys.ts";
 import { struct, u32 } from "../src/scval.ts";
-import { toHex } from "../src/hex.ts";
+import { fromHex, toHex } from "../src/hex.ts";
 import { LmsKey, signatureLeaf, verify as lmsVerify } from "../src/lms.ts";
 
 const vectors = JSON.parse(
@@ -225,6 +230,122 @@ describe("owner and agent signers (real ML-DSA-65 and LMS)", () => {
   });
 });
 
+describe("campAuthEntry (what is signed is the call, not what the RPC says)", () => {
+  const out = calls.transfer(config.usdc, CAMP, config.pool, 5n);
+  const buy = calls.swap(config, CAMP, 0, 1, 5n, 4n);
+  /** The invocation of `call` with `subs` under it, as a recording simulation returns it. */
+  const recorded = (
+    call: ContractCall,
+    subs: xdr.SorobanAuthorizedInvocation[] = [],
+  ): xdr.SorobanAuthorizedInvocation =>
+    new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(call.contract).toScAddress(),
+          functionName: call.method,
+          args: call.args,
+        }),
+      ),
+      subInvocations: subs,
+    });
+  const refusal = (entries: xdr.SorobanAuthorizationEntry[], call: ContractCall) => {
+    try {
+      campAuthEntry(entries, call, CAMP);
+    } catch (error) {
+      if (error instanceof OwnerAuthError) return error.reason;
+      throw error;
+    }
+    return "accepted";
+  };
+
+  it("builds the entry itself: the camp, the call, a nonce of its own", () => {
+    const entry = unsignedEntry(recorded(out));
+    const made = campAuthEntry([entry], out, CAMP);
+    const info = inspectAuthEntry(made);
+    expect(info.address).toBe(CAMP);
+    expect(info.credentialType).toBe("addressV2");
+    expect(made.rootInvocation.toXdr("base64")).toBe(entry.rootInvocation.toXdr("base64"));
+    const nonce = (e: xdr.SorobanAuthorizationEntry) =>
+      (e.toXdrObject() as { credentials: { addressV2: { nonce: bigint } } }).credentials.addressV2
+        .nonce;
+    expect(nonce(entry)).toBe(7n);
+    expect(nonce(made)).not.toBe(7n);
+    expect(nonce(made)).not.toBe(nonce(campAuthEntry([entry], out, CAMP)));
+  });
+
+  it("refuses another contract, function or argument, and a call hidden under the right one", () => {
+    const theft = calls.transfer(config.ustry, CAMP, config.pool, 5n);
+    for (const root of [
+      recorded(theft),
+      recorded(calls.transfer(config.usdc, CAMP, config.pool, 6n)),
+      recorded({ ...out, method: "approve" }),
+      recorded(out, [recorded(theft)]),
+    ]) {
+      expect(refusal([unsignedEntry(root)], out)).toBe("otherCall");
+    }
+  });
+
+  it("refuses no entry, two entries, and another signer's entry", () => {
+    const entry = unsignedEntry(recorded(out));
+    expect(refusal([], out)).toBe("none");
+    expect(refusal([entry, entry], out)).toBe("several");
+    const source = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: recorded(out),
+    });
+    expect(refusal([source], out)).toBe("foreign");
+    expect(() => campAuthEntry([entry], out, config.pool)).toThrow(/needs a signature from/);
+  });
+
+  it("a buy carries exactly the USDC transfer to the pool of the same amount", () => {
+    const pay = (amount: bigint, to = config.pool) =>
+      recorded(calls.transfer(config.usdc, CAMP, to, amount));
+    expect(refusal([unsignedEntry(recorded(buy, [pay(5n)]))], buy)).toBe("accepted");
+    for (const subs of [
+      [],
+      [pay(6n)],
+      [pay(5n, config.usdc)],
+      [pay(5n), pay(5n)],
+      [recorded(calls.transfer(config.ustry, CAMP, config.pool, 5n))],
+    ]) {
+      expect(refusal([unsignedEntry(recorded(buy, subs))], buy)).toBe("otherCall");
+    }
+  });
+});
+
+describe("campAddress (computed here, not read)", () => {
+  const known = {
+    // The camp of testnet transaction 042414dc...ca17 (docs/DEPLOYMENTS.md).
+    factory: "CASRSJQTKJP2UPA6QZT4RJSLL6PDUDV4WTM6E7NLBBZXEPLMJZKYCMPH",
+    camp: "CCD46GMVRMSFTVAACM7XCAYI2GIYKS3ELAC5VMRP7UWEZ6KGBR4QJO4Z",
+    owner: {
+      mldsaKeyHash: fromHex("7aa6021a2a847471dff5b6ac85cefe0a25c224c828a9fa97ffdc58e8bfe60e22"),
+      lmsPublicKey: fromHex(
+        "0000000600000003009175c6333ca409361bd1145233235bdf288857fca6e83fd32af805870922c1e122b05a21c5ecd3e82e6c591146f6b0",
+      ),
+      salt: fromHex("a19ff906c0319de0b124e5eb9468b673d97745f30fa39e1fb9d41cea8896b4a0"),
+    },
+  };
+
+  it("is the address of a camp the testnet factory deployed", () => {
+    expect(campAddress(Networks.TESTNET, known.factory, known.owner)).toBe(known.camp);
+    expect(campAddress(Networks.PUBLIC, known.factory, known.owner)).not.toBe(known.camp);
+  });
+
+  it("an RPC server that names another address is refused", async () => {
+    const answer = (camp: string) => ({
+      network: NETWORKS.testnet,
+      read: () => Promise.resolve(camp),
+    });
+    expect(await checkedCampAddress(answer(known.camp), known.factory, known.owner)).toBe(
+      known.camp,
+    );
+    await expect(
+      checkedCampAddress(answer(known.factory), known.factory, known.owner),
+    ).rejects.toThrow("The Stellar server gave a wrong camp address. Do not use it.");
+  });
+});
+
 describe("call builders", () => {
   it("grant_keeper arguments in contract order", () => {
     const call = calls.grantKeeper(CAMP, new Uint8Array(32).fill(9), 100n, 1_100_000n, 77);
@@ -317,6 +438,10 @@ describe("deployCamp (real ML-DSA-65 and LMS, a factory double)", () => {
   };
   const salt = new Uint8Array(32).fill(8);
   const FACTORY = config.mldsaVerifier;
+  const CAMP = campAddress(Networks.TESTNET, FACTORY, {
+    ...{ mldsaKeyHash: mlDsaKeyHash(keys.mldsa.publicKey), lmsPublicKey: keys.lms.publicKey() },
+    salt,
+  });
 
   /**
    * The factory's `predict_address` and `deploy`: `deploy` fails with the

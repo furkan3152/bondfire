@@ -1,9 +1,11 @@
 /**
- * The gift page (SPEC 5.2, decision 26): `gift.<domain>/c/<camp>`, a
- * separate origin with no keys. A friend adds USDC to a camp from their own
- * wallet through Stellar Wallets Kit, loaded only when they tap `Connect a
- * wallet`. A gift is a plain USDC transfer to the camp address; it cannot be
- * undone and is not attributed to an invite link (decision 22).
+ * The gift page (SPEC 5.2, decision 26): `/c/<camp>`. It is served from the
+ * owner app's origin, whose storage holds owner keys, so a mainnet build
+ * gives only the camp's address, its QR code and a copy button, and carries
+ * no wallet code. On the practice site a friend can also add USDC from their
+ * own wallet through Stellar Wallets Kit, loaded only when they tap `Connect
+ * a wallet`. A gift is a plain USDC transfer to the camp address; it cannot
+ * be undone and is not attributed to an invite link (decision 22).
  *
  * The form shows only for an address whose checksum is right and that this
  * network's factory confirms as a camp (`is_vault`); a link to anything
@@ -22,6 +24,10 @@ import { campFromLink } from "./camp-id.ts";
 import { giftFailure, type GiftFailure } from "./failure.ts";
 
 const UNIT = 10_000_000n;
+
+declare const __NETWORK__: "testnet" | "mainnet";
+/** Whether this build carries the wallet kit; a constant, so a mainnet build drops the import too. */
+const WALLET_KIT = __NETWORK__ === "testnet";
 
 /** Twelve colour blocks derived from the address, so two camps look different. */
 function banner(camp: string): string[] {
@@ -81,6 +87,7 @@ export function Gift() {
   }, [camp, checkTry]);
 
   async function give(campId: string) {
+    if (!WALLET_KIT) return;
     const mine = ++attempt.current;
     const current = () => attempt.current === mine;
     setError(null);
@@ -153,86 +160,92 @@ export function Gift() {
           )}
           {checked === "camp" && (
             <>
-              <div
-                className="chips"
-                role="radiogroup"
-                aria-label={t.amountUsdc}
-                onKeyDown={arrowChoose}
-              >
-                {[5n, 10n, 25n].map((v) => (
-                  <button
-                    key={String(v)}
-                    type="button"
-                    role="radio"
-                    aria-checked={amount === v}
-                    disabled={state !== "idle"}
-                    onClick={() => {
-                      setAmount(v);
-                    }}
-                  >
-                    ${String(v)}
-                  </button>
-                ))}
-              </div>
-              <p className="strong">{t.giftsFinal}</p>
-              <button
-                type="button"
-                className="wb primary"
-                disabled={state !== "idle"}
-                onClick={() => void give(camp)}
-              >
-                {state === "idle"
-                  ? t.connect
-                  : state === "opening"
-                    ? t.opening
-                    : state === "signing"
-                      ? t.waitingWallet
-                      : t.sending}
-              </button>
-              {/* A wallet window closed without an answer never reports back: Cancel ends the wait. */}
-              {(state === "opening" || state === "signing") && (
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => {
-                    attempt.current++;
-                    setState("idle");
-                  }}
+              {WALLET_KIT && (
+                <div
+                  className="chips"
+                  role="radiogroup"
+                  aria-label={t.amountUsdc}
+                  onKeyDown={arrowChoose}
                 >
-                  {t.cancel}
-                </button>
+                  {[5n, 10n, 25n].map((v) => (
+                    <button
+                      key={String(v)}
+                      type="button"
+                      role="radio"
+                      aria-checked={amount === v}
+                      disabled={state !== "idle"}
+                      onClick={() => {
+                        setAmount(v);
+                      }}
+                    >
+                      ${String(v)}
+                    </button>
+                  ))}
+                </div>
               )}
-              {done && (
-                <p role="status">
-                  {t.onItsWay}{" "}
-                  <a href={`${EXPLORER}/tx/${done}`} target="_blank" rel="noreferrer">
-                    {t.seeTx}
-                  </a>
-                </p>
-              )}
-              {error && (
-                <p className="warn" role="alert">
-                  {error.text}
-                  {error.hash && (
-                    <>
-                      {" "}
-                      <a href={`${EXPLORER}/tx/${error.hash}`} target="_blank" rel="noreferrer">
+              <p className="strong">{t.giftsFinal}</p>
+              {WALLET_KIT && (
+                <>
+                  <button
+                    type="button"
+                    className="wb primary"
+                    disabled={state !== "idle"}
+                    onClick={() => void give(camp)}
+                  >
+                    {state === "idle"
+                      ? t.connect
+                      : state === "opening"
+                        ? t.opening
+                        : state === "signing"
+                          ? t.waitingWallet
+                          : t.sending}
+                  </button>
+                  {/* A wallet window closed without an answer never reports back: Cancel ends the wait. */}
+                  {(state === "opening" || state === "signing") && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        attempt.current++;
+                        setState("idle");
+                      }}
+                    >
+                      {t.cancel}
+                    </button>
+                  )}
+                  {done && (
+                    <p role="status">
+                      {t.onItsWay}{" "}
+                      <a href={`${EXPLORER}/tx/${done}`} target="_blank" rel="noreferrer">
                         {t.seeTx}
                       </a>
-                    </>
+                    </p>
                   )}
-                </p>
+                  {error && (
+                    <p className="warn" role="alert">
+                      {error.text}
+                      {error.hash && (
+                        <>
+                          {" "}
+                          <a href={`${EXPLORER}/tx/${error.hash}`} target="_blank" rel="noreferrer">
+                            {t.seeTx}
+                          </a>
+                        </>
+                      )}
+                    </p>
+                  )}
+                  <section className="card" aria-label={t.wallets}>
+                    <h3>{t.wallets}</h3>
+                    <ul className="results">
+                      {wallets.wallets.map((w) => (
+                        <li key={w.id}>
+                          {w.name} · {w.kind} · {w.tested ? t.testedCi : t.notTested}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                </>
               )}
-              <section className="card" aria-label={t.wallets}>
-                <h3>{t.wallets}</h3>
-                <ul className="results">
-                  {wallets.wallets.map((w) => (
-                    <li key={w.id}>
-                      {w.name} · {w.kind} · {w.tested ? t.testedCi : t.notTested}
-                    </li>
-                  ))}
-                </ul>
-              </section>
               <section className="card" aria-label={t.fromWalletApp}>
                 <h3>{t.fromWalletApp}</h3>
                 <p className="address">{groups(camp)}</p>

@@ -84,6 +84,12 @@ describe("LMS leaf choice (SPEC 3.8, I11)", () => {
     }
   });
 
+  it("a restored device can still sign with the last leaf, which the vault accepts", () => {
+    expect(chooseOwnerLeaf(null, 1022, fixed(0)).leaf).toBe(1023);
+    expect(chooseOwnerLeaf(null, 1023, fixed(0))).toEqual({ leaf: 1023, reuse: false });
+    expect(() => chooseOwnerLeaf(null, 1024, fixed(0))).toThrow(/no signatures left/);
+  });
+
   it("refuses an exhausted key or a bad mark", () => {
     expect(() => chooseOwnerLeaf(1023, 1023, fixed(0))).toThrow(/no signatures left/);
     expect(() => chooseOwnerLeaf(null, 1024, fixed(0))).toThrow(/no signatures left/);
@@ -149,6 +155,12 @@ class TestStore implements EntryStore {
   }
   saveLastNav(n: bigint) {
     this.nav = n;
+    return Promise.resolve();
+  }
+  loadFeeNeed() {
+    return Promise.resolve(null);
+  }
+  saveFeeNeed() {
     return Promise.resolve();
   }
 }

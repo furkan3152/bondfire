@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the web app for mainnet and checks that it carries nothing of the
-// practice site. Before the mainnet deploy there is no config/mainnet.json;
+// practice site and no wallet kit: the gift page shares the origin that holds
+// the owner's keys. Before the mainnet deploy there is no config/mainnet.json;
 // the check then builds from a "check-only" stand-in (testnet contract IDs,
 // the pinned mainnet assets), which no other build accepts. The stand-in and
 // the build go to a temporary directory: nothing is written to the checkout.
@@ -50,12 +51,14 @@ try {
 
   const forbidden =
     /play money|practice camp|test wood|test site|rogue keeper|pUSTRY|\/api\/practice|friendbot is|friendbot plays|friendbot did/i;
+  const walletKit =
+    /StellarWalletsKit|stellar-wallets-kit|creit\.tech|swk-|albedo|xbull|metamask|connect a wallet/i;
   const problems = [];
   const files = readdirSync(dist, { recursive: true }).filter((f) => /\.(js|html|css)$/.test(f));
   for (const file of files) {
     const text = readFileSync(new URL(file, dist), "utf8");
-    const found = forbidden.exec(text);
-    if (found) {
+    for (const found of [forbidden.exec(text), walletKit.exec(text)]) {
+      if (!found) continue;
       problems.push(`${file}: ${text.slice(Math.max(0, found.index - 60), found.index + 60)}`);
     }
   }
@@ -64,7 +67,10 @@ try {
   if (problems.length > 0) {
     console.error(problems.join("\n"));
     process.exitCode = 1;
-  } else console.log(`mainnet build: ${files.length} files, nothing of the practice site`);
+  } else
+    console.log(
+      `mainnet build: ${files.length} files, nothing of the practice site, no wallet kit`,
+    );
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

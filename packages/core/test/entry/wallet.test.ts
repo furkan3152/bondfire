@@ -15,17 +15,18 @@ import {
   type Operation,
   type Transaction,
 } from "@stellar/stellar-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { signVaultEntry } from "../../src/auth.ts";
 import {
   calls,
+  campAddress,
   submitCampCall,
   submitCampCallWith,
   type CampConfig,
   type ContractCall,
 } from "../../src/camp.ts";
-import { isFootprintMiss, type Chain, type SorobanResult, type TxSigner } from "../../src/chain.ts";
+import { Chain, isFootprintMiss, type SorobanResult, type TxSigner } from "../../src/chain.ts";
 import {
   FEE_FLOAT,
   MemoryEntryStore,
@@ -35,9 +36,13 @@ import {
   toUnits,
   NAV_MAX_AGE,
   UNIT,
+  AlreadyLandedError,
+  FeeShortError,
+  MaybeLandedError,
   TransactionFailedError,
   TransactionTimeError,
   type ExitHold,
+  type HorizonOperationLike,
   type NavReading,
 } from "../../src/entry/index.ts";
 import {
@@ -47,6 +52,7 @@ import {
   type DigestSigner,
   type EntryOwner,
 } from "../../src/entry/wallet.ts";
+import { mlDsaKeyHash } from "../../src/keys.ts";
 
 const contract = () => StrKey.encodeContract(Keypair.random().rawPublicKey());
 const CFG: CampConfig = {
@@ -62,9 +68,19 @@ const CFG: CampConfig = {
 const USDC = { code: "USDC", issuer: Keypair.random().publicKey() };
 const USTRY = { code: "USTRY", issuer: Keypair.random().publicKey() };
 const ENTRY = Keypair.random().publicKey();
-const CAMP = contract();
 const EXCHANGE = Keypair.random().publicKey();
 const NAV = 10_834_580n;
+const owner: EntryOwner = {
+  entry: ENTRY,
+  mldsaPublicKey: new Uint8Array(32),
+  lmsPublicKey: new Uint8Array(56),
+  salt: new Uint8Array(32),
+};
+/** The owner's camp, as the wallet computes it. */
+const CAMP = campAddress("Test SDF Network ; September 2015", CFG.factory, {
+  ...owner,
+  mldsaKeyHash: mlDsaKeyHash(owner.mldsaPublicKey),
+});
 const now = () => Math.floor(Date.now() / 1000);
 
 interface Call {
@@ -93,6 +109,19 @@ class FakeChain {
   readonly frozen = new Set<string>();
   /** Whether the entry account has a USTRY trustline (read on mainnet only). */
   ustryTrustline = true;
+  /** What `predict_address` answers. */
+  predicted = CAMP;
+  /** What Horizon still shows while it is behind: reads left, and the balances of then. */
+  behind: { reads: number; balances: Map<string, bigint> } | null = null;
+  /** The ledger of the last change of the entry account. */
+  changed = 0;
+
+  /** The ledger the RPC server names, when it lies about it. */
+  namedLedger: number | null = null;
+  /** Fails Horizon's account reads while set. */
+  accountError: Error | null = null;
+  /** The entry account's operations on Horizon, newest first. */
+  operations: HorizonOperationLike[] = [];
 
   readonly network = { passphrase: "Test SDF Network ; September 2015" };
 
@@ -110,7 +139,7 @@ class FakeChain {
       return Promise.resolve(!this.frozen.has(`${c}/${a[0] as string}`));
     }
     if (method === "lms_next_leaf") return Promise.resolve(this.mark);
-    if (method === "predict_address") return Promise.resolve(CAMP);
+    if (method === "predict_address") return Promise.resolve(this.predicted);
     if (method === "is_vault") return Promise.resolve(a[0] === CAMP);
     if (method === "estimate_swap") {
       const q = this.poolQuote(a[2] as bigint);
@@ -141,6 +170,7 @@ class FakeChain {
     } else {
       throw new Error(`unexpected invoke ${method}`);
     }
+    this.changed = this.ledger;
     return {
       hash: `${method}-${String(this.invoked.length)}`,
       ledger: this.ledger,
@@ -158,6 +188,12 @@ class FakeChain {
   poolVersion = 0;
   private nextNonce = 1n;
   readonly usedNonces = new Set<string>();
+  /** The next entry's nonce is already used when it reaches the ledger. */
+  nonceTaken = false;
+  /** Replaces what a recording simulation returns as authorization. */
+  recordAs: (entry: xdr.SorobanAuthorizationEntry) => xdr.SorobanAuthorizationEntry[] = (e) => [e];
+  /** Resource fee of a recording and of an enforcing simulation. */
+  fees = { recording: 1_000n, enforce: 1_000n };
   simulations = 0;
   /** Every owner transaction sent, landed or failed. */
   readonly ownerSent: { hash: string; auth: string[]; call: ContractCall; landed: boolean }[] = [];
@@ -187,31 +223,32 @@ class FakeChain {
         if (refusal !== null) return { ...base, error: refusal };
       }
     }
-    const recorded =
-      op.auth !== undefined && op.auth.length > 0
-        ? op.auth
-        : [
-            new xdr.SorobanAuthorizationEntry({
-              credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-                new xdr.SorobanAddressCredentials({
-                  address: Address.fromString(CAMP).toScAddress(),
-                  nonce: xdr.Int64.fromString((this.nextNonce++).toString()),
-                  signatureExpirationLedger: 0,
-                  signature: xdr.ScVal.scvVoid(),
-                }),
-              ),
-              rootInvocation: new xdr.SorobanAuthorizedInvocation({
-                function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(fn),
-                subInvocations: [],
+    const enforce = op.auth !== undefined && op.auth.length > 0;
+    const fee = (enforce ? this.fees.enforce : this.fees.recording).toString();
+    const recorded = enforce
+      ? op.auth
+      : this.recordAs(
+          new xdr.SorobanAuthorizationEntry({
+            credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+              new xdr.SorobanAddressCredentials({
+                address: Address.fromString(CAMP).toScAddress(),
+                nonce: xdr.Int64.fromString((this.nextNonce++).toString()),
+                signatureExpirationLedger: 0,
+                signature: xdr.ScVal.scvVoid(),
               }),
+            ),
+            rootInvocation: new xdr.SorobanAuthorizedInvocation({
+              function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(fn),
+              subInvocations: [],
             }),
-          ];
+          }),
+        );
     return {
       ...base,
-      minResourceFee: "1000",
+      minResourceFee: fee,
       transactionData: new SorobanDataBuilder()
         .setReadOnly([this.footprintKey(this.poolVersion)])
-        .setResourceFee(1000),
+        .setResourceFee(BigInt(fee)),
       result: { auth: recorded, retval: xdr.ScVal.scvVoid() },
     };
   }
@@ -258,7 +295,8 @@ class FakeChain {
       );
     }
     for (const entry of op.auth ?? []) {
-      if (this.authRefusal(entry) !== null) return Promise.reject(new TransactionFailedError(hash));
+      if (this.nonceTaken || this.authRefusal(entry) !== null)
+        return Promise.reject(new TransactionFailedError(hash));
     }
     for (const entry of op.auth ?? []) {
       const wire = entry.toXdrObject() as { credentials: { address: { nonce: bigint } } };
@@ -275,6 +313,7 @@ class FakeChain {
     }
     this.mark++; // the camp's LMS mark moves past the leaf that signed
     sent.landed = true;
+    this.changed = this.ledger;
     return Promise.resolve({ hash, ledger: this.ledger, returnValue: null });
   }
 
@@ -295,28 +334,35 @@ class FakeChain {
     this.ledger++;
     return Promise.resolve();
   };
+  signingLedger = () => Chain.prototype.signingLedger.call(this as unknown as Chain);
   simulateSettled = (tx: Transaction) => Promise.resolve(this.simulate(tx));
 
   readonly rpc = {
-    getLatestLedger: () => Promise.resolve({ sequence: this.ledger }),
+    getLatestLedger: () => Promise.resolve({ sequence: this.namedLedger ?? this.ledger }),
     getAccount: (id: string) => Promise.resolve(new Account(id, this.seq.toString())),
     simulateTransaction: (tx: Transaction) => Promise.resolve(this.simulate(tx)),
   };
 
+  /** The account record; `balances` are those Horizon knows of. */
   private account(id: string) {
+    const stale = this.behind;
+    if (stale !== null && --stale.reads < 0) this.behind = null;
+    const known = this.behind === null ? this.balances : this.behind.balances;
+    const held = (token: string) => known.get(`${token}/${id}`) ?? 0n;
     const units = (u: bigint) => {
       const s = u.toString().padStart(8, "0");
       return `${s.slice(0, -7)}.${s.slice(-7)}`;
     };
     return Object.assign(new Account(id, "1"), {
       subentry_count: 2,
+      last_modified_ledger: this.behind === null ? this.changed : 0,
       balances: [
         { asset_type: "native", balance: units(this.xlm) },
         {
           asset_type: "credit_alphanum4",
           asset_code: USDC.code,
           asset_issuer: USDC.issuer,
-          balance: units(this.balance(CFG.usdc, id)),
+          balance: units(held(CFG.usdc)),
           is_authorized: true,
         },
         // Mainnet USTRY is a classic asset: its balance is the trustline's.
@@ -326,7 +372,7 @@ class FakeChain {
                 asset_type: "credit_alphanum12",
                 asset_code: USTRY.code,
                 asset_issuer: USTRY.issuer,
-                balance: units(this.balance(CFG.ustry, id)),
+                balance: units(held(CFG.ustry)),
                 is_authorized: !this.frozen.has(`${CFG.ustry}/${id}`),
               },
             ]
@@ -336,14 +382,31 @@ class FakeChain {
     });
   }
 
+  /** Classic transactions Horizon finds by hash, and whether they succeeded. */
+  readonly onLedger = new Map<string, boolean>();
+
   readonly horizon = {
-    loadAccount: (id: string) => Promise.resolve(this.account(id)),
+    loadAccount: (id: string) =>
+      this.accountError === null
+        ? Promise.resolve(this.account(id))
+        : Promise.reject(this.accountError),
+    ledgers: () => {
+      const q = {
+        order: () => q,
+        limit: () => q,
+        call: () =>
+          Promise.resolve({
+            records: [{ sequence: this.ledger, closed_at: new Date().toISOString() }],
+          }),
+      };
+      return q;
+    },
     operations: () => {
       const q = {
         forAccount: () => q,
         order: () => q,
         limit: () => q,
-        call: () => Promise.resolve({ records: [] }),
+        call: () => Promise.resolve({ records: this.operations }),
       };
       return q;
     },
@@ -364,6 +427,14 @@ class FakeChain {
         return Promise.resolve({ records: [{ source_amount: "10.0000000", path: [] }] });
       },
     }),
+    transactions: () => ({
+      transaction: (hash: string) => ({
+        call: () =>
+          this.onLedger.has(hash)
+            ? Promise.resolve({ successful: this.onLedger.get(hash) })
+            : Promise.reject(new Error("404")),
+      }),
+    }),
     submitTransaction: (tx: unknown) => {
       this.submitted.push(tx);
       return this.submit(tx);
@@ -376,12 +447,6 @@ const decimal = (u: bigint) => {
   return `${s.slice(0, -7)}.${s.slice(-7)}`;
 };
 
-const owner: EntryOwner = {
-  entry: ENTRY,
-  mldsaPublicKey: new Uint8Array(32),
-  lmsPublicKey: new Uint8Array(56),
-  salt: new Uint8Array(32),
-};
 const signer: TxSigner = {
   publicKey: () => ENTRY,
   signTransaction: (tx) => Promise.resolve(tx),
@@ -411,6 +476,7 @@ function wallet(
   opts: {
     network?: "testnet" | "mainnet";
     nav?: () => Promise<NavReading>;
+    xlm?: () => Promise<NavReading>;
     signDigest?: DigestSigner;
   } = {},
 ) {
@@ -424,6 +490,7 @@ function wallet(
       usdc: USDC,
       ustry: network === "mainnet" ? USTRY : null,
       readNav: opts.nav ?? (() => Promise.resolve({ nav7: NAV, timestamp: now() - 60 })),
+      ...(opts.xlm === undefined ? {} : { readXlm: opts.xlm }),
     },
     signer,
     owner,
@@ -640,7 +707,7 @@ describe("classic sale failure (defect: any error fell through to the pool)", ()
     chain.submit = () =>
       Promise.reject(Object.assign(new Error("504"), { response: { status: 504 } }));
     const { w } = wallet(chain, { network: "mainnet" });
-    await expect(w.sell(UNIT, UNIT)).rejects.toThrow("504");
+    await expect(w.sell(UNIT, UNIT)).rejects.toBeInstanceOf(MaybeLandedError);
     expect(chain.submitted).toHaveLength(1);
     expect(swaps(chain)).toHaveLength(0);
   });
@@ -789,9 +856,7 @@ describe("owner call after a stale footprint (testnet tx a78b1b67...febfb)", () 
     const worker = recordingKeyWorker();
     const { w } = wallet(chain, { signDigest: worker.sign });
     // The nonce is used before the transaction reaches the ledger: an auth failure.
-    chain.beforeApply = () => {
-      for (const n of ["1", "2", "3"]) chain.usedNonces.add(n);
-    };
+    chain.nonceTaken = true;
     const failure = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP)).catch((e: unknown) => e);
     expect(failure).toBeInstanceOf(TransactionFailedError);
     expect((failure as TransactionFailedError).footprintMiss).toBe(false);
@@ -877,9 +942,7 @@ describe("script owner calls (submitCampCall) after a stale footprint", () => {
   it("does not retry a failure that is not a footprint miss", async () => {
     const chain = new FakeChain();
     const owner = countingSigner();
-    chain.beforeApply = () => {
-      for (const n of ["1", "2", "3"]) chain.usedNonces.add(n);
-    };
+    chain.nonceTaken = true;
     const failure = await submitCampCallWith(
       chain as unknown as Chain,
       signer,
@@ -1296,24 +1359,21 @@ describe("what a send to an exchange moves and what stays", () => {
     const p = await wallet(chain).w.previewExchangeSend(false);
     expect(p).toEqual({
       sent: { xlm: 10n * UNIT, usdc: 5n * UNIT },
-      reaches: { xlmAtLeast: 10n * UNIT, xlmQuoted: 10n * UNIT, usdc: 5n * UNIT },
-      stays: { xlm: MIN + FEE_FLOAT, bonds: UNIT },
+      reaches: { xlm: 10n * UNIT, usdc: 5n * UNIT },
+      stays: { xlm: MIN + FEE_FLOAT, surplus: 0n, bonds: UNIT },
       anything: true,
       route: true,
     });
   });
 
-  it("As XLM: the USDC's XLM at the quote and at the 98% minimum", async () => {
+  it("As XLM: 98% of the quote reaches the exchange, the rest of it stays", async () => {
     const chain = new FakeChain();
     chain.xlm = MIN + FEE_FLOAT + 10n * UNIT;
     chain.set(CFG.usdc, ENTRY, 5n * UNIT);
     chain.classicQuote = 20n * UNIT;
     const p = await wallet(chain).w.previewExchangeSend(true);
-    expect(p.reaches).toEqual({
-      xlmAtLeast: 10n * UNIT + (20n * UNIT * 98n) / 100n,
-      xlmQuoted: 30n * UNIT,
-      usdc: 0n,
-    });
+    expect(p.reaches).toEqual({ xlm: 10n * UNIT + (20n * UNIT * 98n) / 100n, usdc: 0n });
+    expect(p.stays.surplus).toBe((20n * UNIT * 2n) / 100n);
   });
 
   it("says when there is nothing to send, without throwing", async () => {
@@ -1322,5 +1382,479 @@ describe("what a send to an exchange moves and what stays", () => {
     const p = await wallet(chain).w.previewExchangeSend(true);
     expect(p.anything).toBe(false);
     expect(p.stays.xlm).toBe(MIN + FEE_FLOAT);
+  });
+});
+
+describe("the RPC server's authorization is never signed unchecked", () => {
+  const thief = Keypair.random().publicKey();
+  const theft = (token: string) => {
+    const call = calls.transfer(token, CAMP, thief, 5n * UNIT);
+    return new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(call.contract).toScAddress(),
+          functionName: call.method,
+          args: call.args,
+        }),
+      ),
+      subInvocations: [],
+    });
+  };
+  const lies = [
+    // Another call than the one on the sign sheet.
+    () => theft(CFG.usdc),
+    // The right call with a transfer hidden under it.
+    (e: xdr.SorobanAuthorizationEntry) =>
+      new xdr.SorobanAuthorizedInvocation({
+        function: e.rootInvocation.function,
+        subInvocations: [theft(CFG.usdc), theft(CFG.ustry)],
+      }),
+  ];
+
+  it("a swapped or padded request is refused: no signature, no leaf, nothing sent", async () => {
+    for (const lie of lies) {
+      const chain = new FakeChain();
+      chain.recordAs = (e) => [
+        new xdr.SorobanAuthorizationEntry({ credentials: e.credentials, rootInvocation: lie(e) }),
+      ];
+      const worker = recordingKeyWorker();
+      const { w, store } = wallet(chain, { signDigest: worker.sign });
+      await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toThrow(
+        "The Stellar server asked to sign something else than this request. Nothing was signed.",
+      );
+      expect(worker.requests).toHaveLength(0);
+      expect(chain.simulations).toBe(1);
+      expect((await store.loadPending()).entry).toBeNull();
+      // The scripts' and the keeper's path refuses it too.
+      let signs = 0;
+      await expect(
+        submitCampCallWith(
+          chain as unknown as Chain,
+          signer,
+          calls.revokeKeeper(CAMP),
+          CAMP,
+          (entry) => {
+            signs++;
+            return Promise.resolve(entry);
+          },
+        ),
+      ).rejects.toThrow("Nothing was signed.");
+      expect(signs).toBe(0);
+    }
+  });
+
+  it("the signed entry has a nonce of its own, not the server's", async () => {
+    const chain = new FakeChain();
+    const { w } = wallet(chain, { signDigest: recordingKeyWorker().sign });
+    await w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
+    expect([...chain.usedNonces]).toHaveLength(1);
+    expect(chain.usedNonces.has("1")).toBe(false);
+  });
+
+  it("a ledger far ahead of Horizon's is refused before a leaf is used", async () => {
+    const chain = new FakeChain();
+    chain.namedLedger = 3_000_100;
+    const worker = recordingKeyWorker();
+    const { w, store } = wallet(chain, { signDigest: worker.sign });
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toThrow(
+      "Stellar's servers disagree on the latest ledger. Nothing was signed.",
+    );
+    expect(worker.requests).toHaveLength(0);
+    expect((await store.loadPending()).entry).toBeNull();
+    let signs = 0;
+    await expect(
+      submitCampCallWith(
+        chain as unknown as Chain,
+        signer,
+        calls.revokeKeeper(CAMP),
+        CAMP,
+        (entry) => {
+          signs++;
+          return Promise.resolve(entry);
+        },
+      ),
+    ).rejects.toThrow("Nothing was signed.");
+    expect(signs).toBe(0);
+    // A few ledgers ahead is Horizon's usual lag.
+    chain.namedLedger = chain.ledger + 5;
+    expect((await w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).leaf).toBeGreaterThan(0);
+  });
+
+  it("another camp address from the server moves nothing", async () => {
+    const chain = new FakeChain();
+    chain.predicted = contract();
+    chain.set(CFG.usdc, ENTRY, 8n * UNIT);
+    const { w } = wallet(chain);
+    await expect(w.predictedCamp()).rejects.toThrow("wrong camp address");
+    await expect(w.convertAndSweep(chain.predicted)).rejects.toThrow("wrong camp address");
+    expect(sweeps(chain)).toHaveLength(0);
+  });
+});
+
+/** Applies an exchange send: the USDC leaves, the conversion pays `quote`, the payment goes. */
+function applySend(chain: FakeChain, tx: unknown, quote: bigint): void {
+  const hash = `tx-${String(chain.submitted.length)}`;
+  for (const op of (tx as Transaction).operations) {
+    // Horizon's record of the operation, as it names the fields.
+    const record = {
+      paging_token: String(1_000 + chain.operations.length),
+      transaction_hash: hash,
+      from: ENTRY,
+      asset_type: "native",
+    };
+    if (op.type === "pathPaymentStrictSend") {
+      chain.set(CFG.usdc, ENTRY, chain.balance(CFG.usdc, ENTRY) - toUnits(op.sendAmount));
+      chain.xlm += quote;
+      chain.operations.unshift({
+        ...record,
+        type: "path_payment_strict_send",
+        to: op.destination,
+        amount: decimal(quote),
+        destination_min: op.destMin,
+      });
+    } else if (op.type === "payment") {
+      chain.xlm -= toUnits(op.amount);
+      chain.operations.unshift({
+        ...record,
+        type: "payment",
+        to: op.destination,
+        amount: op.amount,
+      });
+    }
+  }
+}
+
+describe("As XLM to an exchange", () => {
+  const MIN = 2n * UNIT;
+  const setup = () => {
+    const chain = new FakeChain();
+    chain.xlm = MIN + FEE_FLOAT + 10n * UNIT;
+    chain.set(CFG.usdc, ENTRY, 5n * UNIT);
+    chain.classicQuote = 40n * UNIT;
+    return chain;
+  };
+  const send = (w: EntryWallet) =>
+    w.sendToExchange({ destination: EXCHANGE, memo: "123", noMemo: false, asXlm: true });
+  const refused = (codes: object) =>
+    Object.assign(new Error("400"), {
+      response: { status: 400, data: { extras: { result_codes: codes } } },
+    });
+
+  it("is one plain payment to the exchange, with the memo; the margin stays", async () => {
+    const chain = setup();
+    chain.submit = (tx) => {
+      applySend(chain, tx, 40n * UNIT);
+      return Promise.resolve({ hash: "sent" });
+    };
+    const { w } = wallet(chain);
+    const r = await send(w);
+    expect(chain.submitted).toHaveLength(1);
+    const tx = chain.submitted[0] as Transaction;
+    const toExchange = tx.operations.filter(
+      (o) => "destination" in o && o.destination === EXCHANGE,
+    );
+    expect(toExchange.map((o) => o.type)).toEqual(["payment"]);
+    expect(toExchange[0]).toMatchObject({ amount: "49.2000000" }); // 10 + 98% of 40
+    expect(tx.operations[0]).toMatchObject({
+      ...{ type: "pathPaymentStrictSend", destination: ENTRY, destMin: "39.2000000" },
+    });
+    expect(tx.memo.value).toBe("123");
+    expect(r.paid).toEqual({ xlm: 492_000_000n, usdc: 0n });
+    expect(chain.xlm).toBe(MIN + FEE_FLOAT + 8_000_000n);
+  });
+
+  it("a lost answer is never sent again and never says that nothing was sent", async () => {
+    const chain = setup();
+    chain.submit = (tx) => {
+      if (chain.submitted.length === 1) {
+        applySend(chain, tx, 40n * UNIT); // it landed, and Horizon answers 504
+        return Promise.reject(Object.assign(new Error("504"), { response: { status: 504 } }));
+      }
+      return Promise.reject(refused({ transaction: "tx_failed", operations: ["op_underfunded"] }));
+    };
+    const { w } = wallet(chain);
+    const failure = await send(w).catch((e: unknown) => e);
+    expect(chain.submitted).toHaveLength(1);
+    expect(failure).toBeInstanceOf(MaybeLandedError);
+    expect((failure as Error).message).not.toMatch(/Nothing was/);
+    // The hash finds it once Horizon has it.
+    const { hash } = failure as MaybeLandedError;
+    expect(await w.landedAfterAll(hash, 1)).toBeNull();
+    chain.onLedger.set(hash, true);
+    expect(await w.landedAfterAll(hash, 1)).toBe(true);
+  });
+
+  it("the margin it leaves is not converted and swept back into the camp", async () => {
+    const chain = setup();
+    chain.set(CFG.usdc, ENTRY, 50n * UNIT);
+    chain.classicQuote = 230n * UNIT;
+    chain.submit = (tx) => {
+      applySend(chain, tx, 230n * UNIT);
+      return Promise.resolve({ hash: "sent" });
+    };
+    const { w, store } = wallet(chain, {
+      network: "mainnet",
+      xlm: () => Promise.resolve({ nav7: 2_173_913n, timestamp: now() - 60 }),
+    });
+    await store.saveHold({ since: 1, reason: "takeout" });
+    await send(w);
+    expect(await store.loadHold()).toBeNull();
+    const margin = 46_000_000n; // 2% of 230
+    expect(chain.xlm).toBe(MIN + FEE_FLOAT + margin);
+
+    // The next unlock, also on a device that knows nothing of the send.
+    chain.classicQuote = UNIT;
+    chain.submitted.length = 0;
+    applyConversions(chain);
+    const fresh = wallet(chain, { network: "mainnet" }).w;
+    for (const next of [w, fresh]) {
+      expect(await next.convertAndSweep(CAMP)).toMatchObject({ convert: null, sweep: null });
+    }
+    expect(chain.submitted).toHaveLength(0);
+    expect(sweeps(chain)).toHaveLength(0);
+    // A later deposit converts, without the margin.
+    chain.xlm += 5n * UNIT;
+    expect((await fresh.convertAndSweep(CAMP)).convert).toBe("conversion");
+    const [op] = (chain.submitted[0] as Transaction)
+      .operations as Operation.PathPaymentStrictSend[];
+    expect(toUnits(op?.sendAmount ?? "0")).toBe(5n * UNIT - conversionAllowance("mainnet"));
+  });
+
+  it("a send that landed is reported as sent when the account cannot be read after it", async () => {
+    const chain = setup();
+    chain.submit = (tx) => {
+      applySend(chain, tx, 40n * UNIT);
+      chain.accountError = Object.assign(new Error("503"), { response: { status: 503 } });
+      return Promise.resolve({ hash: "landed" });
+    };
+    const { w, store } = wallet(chain);
+    await store.saveHold({ since: 1, reason: "takeout" });
+    expect((await send(w)).hash).toBe("landed");
+    expect(chain.submitted).toHaveLength(1);
+    expect(await store.loadHold()).not.toBeNull();
+  });
+
+  it("a send found on the ledger after a lost answer ends the hold, a failed one does not", async () => {
+    for (const landed of [true, false]) {
+      const chain = setup();
+      chain.submit = (tx) => {
+        applySend(chain, tx, 40n * UNIT);
+        return Promise.reject(Object.assign(new Error("504"), { response: { status: 504 } }));
+      };
+      const { w, store } = wallet(chain);
+      await store.saveHold({ since: 1, reason: "takeout" });
+      const { hash } = (await send(w).catch((e: unknown) => e)) as MaybeLandedError;
+      expect(await store.loadHold()).not.toBeNull();
+      chain.onLedger.set(hash, landed);
+      expect(await w.landedAfterAll(hash, 1)).toBe(landed);
+      expect((await store.loadHold()) === null).toBe(landed);
+    }
+  });
+
+  it("a refusal is tried once more, with the amounts of then", async () => {
+    const chain = setup();
+    chain.submit = (tx) => {
+      if (chain.submitted.length === 1) {
+        chain.set(CFG.usdc, ENTRY, 8n * UNIT); // the fuel transfer shows up meanwhile
+        return Promise.reject(refused({ transaction: "tx_bad_seq" }));
+      }
+      applySend(chain, tx, 40n * UNIT);
+      return Promise.resolve({ hash: "sent" });
+    };
+    const { w } = wallet(chain);
+    expect((await send(w)).sent.usdc).toBe(8n * UNIT);
+    expect(chain.balance(CFG.usdc, ENTRY)).toBe(0n);
+    expect(chain.submitted).toHaveLength(2);
+  });
+
+  it("is refused when the second source does not confirm the quote", async () => {
+    // 40 XLM for 5 USDC is 0.125 a piece; the second source says 0.11.
+    const price = (nav7: bigint) => () => Promise.resolve({ nav7, timestamp: now() - 60 });
+    for (const xlm of [price(1_100_000n), () => Promise.reject(new Error("down"))]) {
+      const chain = setup();
+      const { w } = wallet(chain, { xlm });
+      await expect(send(w)).rejects.toThrow("Nothing was converted or sent.");
+      expect(chain.submitted).toHaveLength(0);
+    }
+    const chain = setup();
+    await send(wallet(chain, { xlm: price(1_250_000n) }).w);
+    expect(chain.submitted).toHaveLength(1);
+  });
+});
+
+describe("the automatic conversion's price", () => {
+  // The fake's strict-receive quote: the target costs 10 XLM.
+  const at =
+    (nav7: bigint, age = 60) =>
+    () =>
+      Promise.resolve({ nav7, timestamp: now() - age });
+
+  it("converts nothing when Horizon's quote is far from the second source, or that is stale", async () => {
+    for (const xlm of [at(1_100_000n), at(2_000_000n, 7_200)]) {
+      const chain = new FakeChain();
+      chain.classicQuote = 2n * UNIT; // 10 XLM -> 2 USDC: 0.2 a piece
+      const { w } = wallet(chain, { xlm });
+      await expect(w.convertAndSweep(CAMP)).rejects.toThrow("Nothing was converted or sent.");
+      expect(chain.submitted).toHaveLength(0);
+    }
+  });
+
+  it("still sweeps the USDC that waits, and converts at a confirmed price", async () => {
+    const chain = new FakeChain();
+    chain.classicQuote = 2n * UNIT;
+    chain.set(CFG.usdc, ENTRY, 3n * UNIT);
+    const r = await wallet(chain, { xlm: at(1_100_000n) }).w.convertAndSweep(CAMP);
+    expect(r.convert).toBeNull();
+    expect(r.sweep).not.toBeNull();
+    expect(chain.balance(CFG.usdc, CAMP)).toBe(3n * UNIT);
+
+    const good = new FakeChain();
+    good.classicQuote = 2n * UNIT;
+    applyConversions(good);
+    const { w } = wallet(good, { xlm: at(1_990_000n) });
+    expect((await w.convertAndSweep(CAMP)).convert).toBe("conversion");
+  });
+});
+
+describe("Horizon a ledger behind the RPC server", () => {
+  it("the sale after a mainnet take-out waits for the bonds to show", async () => {
+    vi.useFakeTimers();
+    try {
+      const chain = new FakeChain();
+      chain.set(CFG.ustry, CAMP, 10n * UNIT);
+      chain.set(CFG.usdc, CAMP, 3n * UNIT);
+      chain.poolQuote = (b) => (b * NAV) / UNIT;
+      const { w } = wallet(chain, {
+        network: "mainnet",
+        signDigest: recordingKeyWorker().sign,
+        nav: () => Promise.resolve({ nav7: NAV, timestamp: now() - 60 }),
+      });
+      const plan = await w.quoteTakeOut(CAMP, true);
+      const before = new Map(chain.balances);
+      chain.beforeApply = () => {
+        // Horizon shows the balances of before for its next two reads.
+        if (chain.ownerSent.length === 0) chain.behind = { reads: 2, balances: before };
+      };
+      const done = w.takeOut(CAMP, plan);
+      await vi.runAllTimersAsync();
+      const r = await done;
+      expect(r.sale?.sold).toBe(true);
+      expect(r.fuelOut).not.toBeNull();
+      expect(chain.balance(CFG.usdc, CAMP)).toBe(0n);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after a bounded wait and says so", async () => {
+    vi.useFakeTimers();
+    try {
+      const chain = new FakeChain();
+      chain.behind = { reads: 1_000, balances: new Map() };
+      const { w } = wallet(chain);
+      w.landed(chain.ledger);
+      const read = expect(w.account()).rejects.toThrow("Horizon server is behind");
+      await vi.runAllTimersAsync();
+      await read;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a fee known only after signing", () => {
+  const setup = () => {
+    const chain = new FakeChain();
+    chain.fees = { recording: 1_000_000n, enforce: 130_000_000n }; // 13 XLM once verifiers are restored
+    chain.xlm = 2n * UNIT + 5n * UNIT; // 5 XLM above the reserve
+    const worker = recordingKeyWorker();
+    return { chain, worker, ...wallet(chain, { signDigest: worker.sign }) };
+  };
+
+  it("names the XLM to add, sends nothing, and the same request goes through after", async () => {
+    const { chain, worker, w, store } = setup();
+    const failure = await w.ownerCall(CAMP, calls.revokeKeeper(CAMP)).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(FeeShortError);
+    expect((failure as Error).message).toBe(
+      "Add at least 8.01 XLM to your entry wallet for the fee, then try again. Nothing was sent.",
+    );
+    expect(chain.ownerSent).toHaveLength(0);
+    // Asked again before the XLM arrived: the same sentence, no second signature.
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toBeInstanceOf(FeeShortError);
+    chain.xlm += 9n * UNIT;
+    expect((await w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).resubmitted).toBe(true);
+    expect(worker.requests).toHaveLength(1);
+    expect(await store.loadFeeNeed()).toBeNull();
+  });
+
+  it("the automatic conversion leaves the added XLM alone until the request has landed", async () => {
+    const { chain, w } = setup();
+    chain.classicQuote = 2n * UNIT;
+    applyConversions(chain);
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toBeInstanceOf(FeeShortError);
+    chain.xlm += 9n * UNIT;
+    expect((await w.convertAndSweep(CAMP)).convert).toBeNull();
+    expect(chain.submitted).toHaveLength(0);
+    await w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
+    chain.xlm += 20n * UNIT;
+    expect((await w.convertAndSweep(CAMP)).convert).toBe("conversion");
+  });
+
+  it("a refusal before signing is kept too, and ends when the request turns out to have landed", async () => {
+    const { chain, w, store } = setup();
+    chain.fees.recording = 90_000_000n;
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toThrow(
+      "Nothing was signed.",
+    );
+    expect(await store.loadFeeNeed()).toBe(90_000_100n);
+    await store.savePending({
+      entry: {
+        ...{ leaf: 4, expiration: chain.ledger + 30, auth: ["x"] },
+        call: { contract: CAMP, method: "revoke_keeper", args: [] },
+      },
+      expiredUnlanded: 0,
+    });
+    await expect(w.ownerCall(CAMP, calls.revokeKeeper(CAMP))).rejects.toBeInstanceOf(
+      AlreadyLandedError,
+    );
+    expect(await store.loadFeeNeed()).toBeNull();
+  });
+});
+
+describe("the exit hold around sends and sales (defect: a lost sale answer was swept back)", () => {
+  it("a send keeps the hold while bonds remain", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 20n * UNIT);
+    chain.set(CFG.usdc, ENTRY, 4n * UNIT);
+    chain.submit = () => {
+      chain.set(CFG.usdc, ENTRY, 0n);
+      return Promise.resolve({ hash: "sent" });
+    };
+    const { w, store } = wallet(chain);
+    await store.saveHold({ since: 1, reason: "takeout" });
+    await w.sendToExchange({ destination: EXCHANGE, memo: "1", noMemo: false, asXlm: false });
+    expect(await store.loadHold()).not.toBeNull();
+  });
+
+  it("a sale whose answer is lost holds its USDC, and keeps the sale that waits", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 20n * UNIT);
+    chain.classicQuote = 21n * UNIT;
+    chain.submit = () => {
+      chain.set(CFG.ustry, ENTRY, 0n);
+      chain.set(CFG.usdc, ENTRY, 21n * UNIT);
+      return Promise.reject(Object.assign(new Error("504"), { response: { status: 504 } }));
+    };
+    const { w, store } = wallet(chain, { network: "mainnet" });
+    await expect(w.sell(20n * UNIT, 20n * UNIT)).rejects.toBeInstanceOf(MaybeLandedError);
+    expect((await store.loadHold())?.reason).toBe("sale");
+    expect((await w.convertAndSweep(CAMP)).skipped).toBe("held");
+    expect(sweeps(chain)).toHaveLength(0);
+
+    const pendingSale = { bonds: UNIT, atLeast: UNIT, baseline: 0n };
+    await store.saveHold({ since: 1, reason: "takeout", pendingSale });
+    chain.set(CFG.ustry, ENTRY, 20n * UNIT);
+    await expect(w.sell(20n * UNIT, 20n * UNIT)).rejects.toBeInstanceOf(MaybeLandedError);
+    expect((await store.loadHold())?.pendingSale).toEqual(pendingSale);
   });
 });

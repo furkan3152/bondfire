@@ -14,6 +14,8 @@ export const EXIT_USAGE = `usage: npm run exit -- [--network testnet|mainnet] [-
 
 --words-file takes the recovery file the app saved (bondfire-camp-*.json) or a
 text file with the 24 words. Without it the words are read from standard input.
+--network is not needed with a recovery file, which names its network; without
+either it is testnet.
 --record names another testnet deployment record than config/testnet.json.
 The guide is docs/EXIT.md.`;
 
@@ -44,6 +46,23 @@ export function wordsFromFile(text: string, file: string): string[] {
       `${file} does not hold 24 camp words. Use the recovery file the app saved, or a text file with the 24 words.`,
     );
   }
+}
+
+/** What the app's recovery file says about where the camp is; nulls for a plain words file. */
+export function recoveryFileOrigin(text: string): {
+  network: string | null;
+  factory: string | null;
+} {
+  let file: { network?: unknown; factory?: unknown } = {};
+  if (text.trimStart().startsWith("{")) {
+    try {
+      file = JSON.parse(text) as typeof file;
+    } catch {
+      // `wordsFromFile` refuses it with the file's name.
+    }
+  }
+  const word = (v: unknown) => (typeof v === "string" ? v : null);
+  return { network: word(file.network), factory: word(file.factory) };
 }
 
 /** The short name of the bond on a network: `pUSTRY` (the testnet stand-in) or `USTRY`. */

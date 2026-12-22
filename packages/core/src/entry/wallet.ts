@@ -10,20 +10,22 @@ import {
   AccountRequiresMemoError,
   Asset,
   Memo,
+  Networks,
   Operation,
   StrKey,
-  inspectAuthEntry,
   rpc,
   scValToNative,
   xdr,
   type Transaction,
 } from "@stellar/stellar-sdk";
 
-import { countInvocations, signVaultEntry } from "../auth.ts";
+import { signVaultEntry } from "../auth.ts";
 import {
   OWNER_AUTH_LEDGERS,
   SimulationError,
   calls,
+  campAuthEntry,
+  checkedCampAddress,
   diagnosticCodes,
   type CampConfig,
   type ContractCall,
@@ -32,15 +34,17 @@ import { assembleWithMargin, type Chain, type SorobanResult, type TxSigner } fro
 import { toHex } from "../hex.ts";
 import { mlDsaKeyHash } from "../keys.ts";
 import { signatureLeaf } from "../lms.ts";
-import { readMainnetNav } from "../nav.ts";
-import { addr, bytes, i128, u128, u32 } from "../scval.ts";
-import { TransactionFailedError } from "./failure.ts";
+import { readMainnetNav, readMainnetXlm } from "../nav.ts";
+import { addr, i128, u128, u32 } from "../scval.ts";
+import { HorizonBehindError, MaybeLandedError, TransactionFailedError } from "./failure.ts";
 import { fundingMinimum, type EntryNetwork } from "./funding.ts";
 import {
   exitHoldActive,
   holdEvidenceFromOperations,
   resumeStep,
+  sendSurplusFromOperations,
   type HoldEvidence,
+  type HorizonOperationLike,
   type PendingSale,
 } from "./hold.ts";
 import { pendingAction, sameCall, type PendingEntry } from "./leaf.ts";
@@ -53,7 +57,7 @@ import {
 } from "./memo.ts";
 import { freshNav, type NavReading } from "./nav.ts";
 import {
-  checkOwnerAuth,
+  AlreadyLandedError,
   finishPending,
   runOwnerCall,
   settledPending,
@@ -61,7 +65,8 @@ import {
   type OwnerCallResult,
   type OwnerPorts,
 } from "./owner-flow.ts";
-import { ownerPreflight, type TrustAsset } from "./preflight.ts";
+import { FeeShortError, PreflightError, ownerPreflight, type TrustAsset } from "./preflight.ts";
+import { XlmPriceError, checkXlmQuote, freshXlmPrice } from "./price.ts";
 import { SerialQueue } from "./queue.ts";
 import { StellarRefusal, isPriceRefusal, type ResultCodes } from "./refusal.ts";
 import {
@@ -143,6 +148,12 @@ export interface EntryWalletConfig {
   feePayer?: TxSigner;
   /** The USTRY NAV source; the RedStone feed on mainnet when absent. */
   readNav?: () => Promise<NavReading>;
+  /**
+   * The second source of the XLM price (USDC per XLM) that every conversion
+   * is checked against. When absent: the RedStone feed on the mainnet
+   * ledger, and no check on another ledger, whose XLM has no such price.
+   */
+  readXlm?: () => Promise<NavReading>;
 }
 
 /** The owner's public keys, for the camp address and the rule-0 signatures. */
@@ -198,10 +209,8 @@ export interface ExchangeSendPreview {
   sent: ExchangeSendAmounts;
   /** What the exchange receives. */
   reaches: {
-    /** The XLM payment, plus with `As XLM` the USDC's XLM at the minimum the path accepts. */
-    xlmAtLeast: bigint;
-    /** With `As XLM`, the USDC's XLM at the current quote, added to the payment. */
-    xlmQuoted: bigint;
+    /** The one XLM payment; with `As XLM` it includes the USDC's XLM at the conversion's minimum. */
+    xlm: bigint;
     /** USDC paid as USDC (`As USDC`), else 0. */
     usdc: bigint;
   };
@@ -209,6 +218,8 @@ export interface ExchangeSendPreview {
   stays: {
     /** XLM kept: the account's minimum balance plus `FEE_FLOAT` (the fee comes from it). */
     xlm: bigint;
+    /** With `As XLM`: XLM the conversion is expected to bring above its minimum, which stays too. */
+    surplus: bigint;
     /** Bonds in the entry wallet; a send never moves them. */
     bonds: bigint;
   };
@@ -255,9 +266,28 @@ const encode = (call: ContractCall): EncodedCall => ({
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+/** Reads of the entry account, one a second, until Horizon shows the last landed transaction. */
+const HORIZON_TRIES = 30;
+
+/** The newest ledger that changed the account or a trustline of it, by Horizon's record. */
+function changedAt(acc: {
+  last_modified_ledger?: number;
+  balances: readonly object[];
+}): number | null {
+  if (acc.last_modified_ledger === undefined) return null;
+  const lines = acc.balances.map(
+    (b) => (b as { last_modified_ledger?: number }).last_modified_ledger ?? 0,
+  );
+  return Math.max(acc.last_modified_ledger, ...lines);
+}
+
 export class EntryWallet {
   /** Every money operation runs alone (sweep, take-out, sale, send, owner call). */
   private readonly queue = new SerialQueue();
+  /** The ledger of the last transaction the RPC server confirmed that changed the entry account. */
+  private landedLedger = 0;
+  /** The exchange send whose answer was lost, until {@link landedAfterAll} finds it. */
+  private unanswered: { hash: string; xlmSent: boolean } | null = null;
 
   constructor(
     readonly chain: Chain,
@@ -296,8 +326,7 @@ export class EntryWallet {
   /** A classic account, or null while it does not exist. */
   async accountOf(id: string): Promise<EntryAccount | null> {
     try {
-      const acc = await this.chain.horizon.loadAccount(id);
-      return entryAccountFromHorizon(acc);
+      return entryAccountFromHorizon(await this.loadAccount(id));
     } catch (error) {
       const status = (error as { response?: { status?: number } }).response?.status;
       if (status === 404 || (error as { name?: string }).name === "NotFoundError") return null;
@@ -305,9 +334,52 @@ export class EntryWallet {
     }
   }
 
-  /** A classic transaction from the entry account; Horizon runs the SEP-29 check on submit. */
+  /**
+   * Tells the wallet of a transaction that the RPC server confirmed in
+   * `ledger` and that changed the entry account: Horizon can be a ledger or
+   * more behind, and the next read of the account waits for it.
+   */
+  landed(ledger: number): void {
+    this.landedLedger = Math.max(this.landedLedger, ledger);
+  }
+
+  /**
+   * An account from Horizon. The entry account is read again, about
+   * {@link HORIZON_TRIES} seconds at most, until its record shows the last
+   * {@link landed} transaction: an older one misses bonds that have just
+   * arrived and carries a used sequence number.
+   */
+  private async loadAccount(id: string) {
+    for (let attempt = 1; ; attempt++) {
+      const acc = await this.chain.horizon.loadAccount(id);
+      const seen = id === this.owner.entry ? changedAt(acc) : null;
+      if (seen === null || seen >= this.landedLedger) return acc;
+      if (attempt >= HORIZON_TRIES) {
+        throw new HorizonBehindError();
+      }
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+  }
+
+  /** A Soroban call paid and signed by the entry account. */
+  private async invoke(
+    contract: string,
+    method: string,
+    args: xdr.ScVal[],
+  ): Promise<SorobanResult> {
+    const result = await this.chain.invokeWith(this.signer, contract, method, args);
+    this.landed(result.ledger);
+    return result;
+  }
+
+  /**
+   * A classic transaction from the entry account; Horizon runs the SEP-29
+   * check on submit. A refusal (`StellarRefusal`, `TransactionTimeError`,
+   * `MemoError`) moved nothing; without an answer it throws
+   * `MaybeLandedError`.
+   */
   private async classic(ops: xdr.Operation[], memo?: Memo): Promise<string> {
-    const account = await this.chain.horizon.loadAccount(this.owner.entry);
+    const account = await this.loadAccount(this.owner.entry);
     const b = await this.chain.builder(
       new Account(account.accountId(), account.sequenceNumber()),
       "classic",
@@ -329,8 +401,36 @@ export class EntryWallet {
       if (codes?.transaction === "tx_too_early")
         throw this.chain.timeRefusal("early", toHex(signed.hash()));
       if (codes) throw new StellarRefusal(codes, { cause: error });
-      throw error;
+      throw new MaybeLandedError(toHex(signed.hash()), { cause: error });
     }
+  }
+
+  /**
+   * Whether a classic transaction whose answer was lost has landed, read
+   * from Horizon for about `tries` x 2 seconds: false when it reached the
+   * ledger and failed, null when it is not there (yet) or Horizon does not
+   * answer. An exchange send found this way ends the exit hold as one that
+   * was answered does.
+   */
+  async landedAfterAll(hash: string, tries = 10): Promise<boolean | null> {
+    const landed = await this.onLedger(hash, tries);
+    const send = this.unanswered;
+    if (landed !== null && send?.hash === hash) {
+      this.unanswered = null;
+      if (landed) await this.queue.run(() => this.settleSend(send.xlmSent));
+    }
+    return landed;
+  }
+
+  private async onLedger(hash: string, tries: number): Promise<boolean | null> {
+    for (let attempt = 1; attempt <= tries; attempt++) {
+      try {
+        return (await this.chain.horizon.transactions().transaction(hash).call()).successful;
+      } catch {
+        if (attempt < tries) await new Promise((r) => setTimeout(r, 2_000));
+      }
+    }
+    return null;
   }
 
   /**
@@ -349,13 +449,13 @@ export class EntryWallet {
     return this.classic(missing.map((t) => Operation.changeTrust({ asset: toAsset(t) })));
   }
 
-  /** The camp address the factory gives the owner's keys. */
-  async predictedCamp(): Promise<string> {
-    return (await this.chain.read(this.config.camp.factory, "predict_address", [
-      bytes(mlDsaKeyHash(this.owner.mldsaPublicKey)),
-      bytes(this.owner.lmsPublicKey),
-      bytes(this.owner.salt),
-    ])) as string;
+  /** The camp address of the owner's keys, computed here ({@link checkedCampAddress}). */
+  predictedCamp(): Promise<string> {
+    return checkedCampAddress(this.chain, this.config.camp.factory, {
+      mldsaKeyHash: mlDsaKeyHash(this.owner.mldsaPublicKey),
+      lmsPublicKey: this.owner.lmsPublicKey,
+      salt: this.owner.salt,
+    });
   }
 
   /** The camp is the seed's own and the factory registered it (`is_vault`). */
@@ -366,6 +466,15 @@ export class EntryWallet {
 
   /** The entry account's recent history as hold evidence; null when Horizon cannot be read. */
   async holdEvidence(camp: string): Promise<HoldEvidence | null> {
+    return this.evidenceIn(await this.history(), camp);
+  }
+
+  private evidenceIn(ops: HorizonOperationLike[] | null, camp: string): HoldEvidence | null {
+    return ops === null ? null : holdEvidenceFromOperations(ops, this.owner.entry, camp);
+  }
+
+  /** The entry account's last 200 operations; null when Horizon cannot be read. */
+  private async history(): Promise<HorizonOperationLike[] | null> {
     try {
       const page = await this.chain.horizon
         .operations()
@@ -373,12 +482,9 @@ export class EntryWallet {
         .order("desc")
         .limit(200)
         .call();
-      return holdEvidenceFromOperations(page.records, this.owner.entry, camp);
+      return page.records;
     } catch (error) {
-      if ((error as { response?: { status?: number } }).response?.status === 404) {
-        return { lastCampOut: null, lastSweepIn: null, lastSendOut: null };
-      }
-      return null;
+      return (error as { response?: { status?: number } }).response?.status === 404 ? [] : null;
     }
   }
 
@@ -488,6 +594,37 @@ export class EntryWallet {
     return nav;
   }
 
+  /**
+   * Refuses a conversion of `xlm` against `usdc` whose quote the second
+   * source does not confirm ({@link XlmPriceError}): the quote, its minimum
+   * and its route all come from Horizon.
+   */
+  private async checkXlmPrice(xlm: bigint, usdc: bigint): Promise<void> {
+    const onMainnet = this.chain.network.passphrase === (Networks.PUBLIC as string);
+    const read = this.config.readXlm ?? (onMainnet ? () => readMainnetXlm(this.chain) : null);
+    if (read === null) return;
+    const price = await read().then(
+      async (reading) => freshXlmPrice(reading, await this.chain.networkNow()),
+      () => null,
+    );
+    checkXlmQuote(xlm, usdc, price);
+  }
+
+  /**
+   * XLM the automatic conversion leaves aside: the next fees, what an owner
+   * request was refused for, and what the last send said stays (`ops`).
+   */
+  private async conversionReserve(
+    camp: string,
+    ops: readonly HorizonOperationLike[],
+  ): Promise<bigint> {
+    return (
+      conversionAllowance(this.config.network) +
+      ((await this.store.loadFeeNeed()) ?? 0n) +
+      sendSurplusFromOperations(ops, this.owner.entry, camp)
+    );
+  }
+
   /** The camp value for the cap (conservative; null when unknown). */
   async campValue(camp: string): Promise<bigint | null> {
     const cfg = this.config.camp;
@@ -515,18 +652,26 @@ export class EntryWallet {
     });
   }
 
-  private async sweepInputs(camp: string, explicit: boolean): Promise<SweepInputs | null> {
+  private async sweepInputs(
+    camp: string,
+    explicit: boolean,
+  ): Promise<(SweepInputs & { reserve: bigint }) | null> {
     const acc = await this.account();
     if (acc === null) return null;
+    // One reading decides both the hold and the reserve; without it nothing is converted.
+    const ops = await this.history();
+    const held = exitHoldActive(await this.store.loadHold(), this.evidenceIn(ops, camp));
+    const reserve = await this.conversionReserve(camp, ops ?? []);
     return {
+      reserve,
       network: this.config.network,
       cap: this.cap,
-      held: explicit ? false : await this.held(camp),
+      held: explicit ? false : held,
       nextLeaf: Number(await this.chain.read(camp, "lms_next_leaf")),
       ownCamp: await this.isOwnCamp(camp),
       campValue: await this.campValue(camp),
       entryUsdc: trustlineBalance(acc, this.config.usdc) ?? 0n,
-      spendableXlm: spendableXlm(acc, conversionAllowance(this.config.network)),
+      spendableXlm: spendableXlm(acc, reserve),
     };
   }
 
@@ -534,7 +679,9 @@ export class EntryWallet {
    * Converts XLM to USDC for the room under the cap and sweeps USDC into the
    * camp. `confirmed` is the user's explicit `Move $X into camp` with its $X:
    * no conversion runs, at most $X moves, and the exit hold ends once that
-   * sweep has landed.
+   * sweep has landed. A price that the second source does not confirm stops
+   * the conversion, not the sweep; when nothing else moved,
+   * {@link XlmPriceError} says so.
    */
   async convertAndSweep(camp: string, confirmed: bigint | null = null): Promise<SweepResult> {
     return this.queue.run(() => this.convertAndSweepNow(camp, confirmed));
@@ -545,11 +692,17 @@ export class EntryWallet {
     if (before === null) return { convert: null, sweep: null, skipped: "nothingToMove" };
 
     let convert: string | null = null;
+    let unchecked: XlmPriceError | null = null;
     let skipped: SweepResult["skipped"] = null;
     if (confirmed === null) {
       const target = conversionTarget(before);
       if (typeof target === "bigint") {
-        convert = await this.convert(target, before.spendableXlm);
+        try {
+          convert = await this.convert(target, before.spendableXlm);
+        } catch (error) {
+          if (!(error instanceof XlmPriceError)) throw error;
+          unchecked = error;
+        }
         if (convert === null) skipped = "noRoute";
       } else {
         skipped = target;
@@ -561,7 +714,7 @@ export class EntryWallet {
     const after: SweepInputs = {
       ...before,
       entryUsdc: trustlineBalance(acc, this.config.usdc) ?? 0n,
-      spendableXlm: spendableXlm(acc, conversionAllowance(this.config.network)),
+      spendableXlm: spendableXlm(acc, before.reserve),
     };
     // The conversion left its own fee and the sweep's bound above the float,
     // so the sweep's bound is still there after the conversion was paid.
@@ -571,12 +724,15 @@ export class EntryWallet {
       confirmed === null
         ? planSweep(after, forFees, sweepFee)
         : planConfirmedSweep(after, confirmed, forFees, sweepFee);
-    if (typeof plan === "string") return { convert, sweep: null, skipped: skipped ?? plan };
+    if (typeof plan === "string") {
+      if (unchecked !== null) throw unchecked;
+      return { convert, sweep: null, skipped: skipped ?? plan };
+    }
     // A take-out may have set the hold since the inputs were read.
     if (confirmed === null && (await this.held(camp))) {
       return { convert, sweep: null, skipped: "held" };
     }
-    const result = await this.chain.invokeWith(this.signer, this.config.camp.usdc, "transfer", [
+    const result = await this.invoke(this.config.camp.usdc, "transfer", [
       addr(this.owner.entry),
       addr(camp),
       i128(plan.amount),
@@ -604,8 +760,10 @@ export class EntryWallet {
       .call();
     const best = send.records[0];
     if (!best) return null;
-    const plan = planConversion(sendXlm, toUnits(best.destination_amount));
+    const quoted = toUnits(best.destination_amount);
+    const plan = planConversion(sendXlm, quoted);
     if (plan === null) return null;
+    await this.checkXlmPrice(sendXlm, quoted);
     return this.classic([
       Operation.pathPaymentStrictSend({
         sendAsset: Asset.native(),
@@ -640,7 +798,9 @@ export class EntryWallet {
    * {@link pendingOwnerCall}); `AlreadyLandedError` when it has landed.
    */
   async finishPendingOwnerCall(camp: string): Promise<OwnerCallResult<SorobanResult> | null> {
-    return this.queue.run(() => finishPending(this.ownerPorts(camp), this.store));
+    return this.queue.run(() =>
+      this.keepingFee(() => finishPending(this.ownerPorts(camp), this.store)),
+    );
   }
 
   private ownerCallNow(
@@ -649,20 +809,49 @@ export class EntryWallet {
     needs: readonly TrustAsset[] = [],
     onSigned?: () => Promise<void>,
   ): Promise<OwnerCallResult<SorobanResult>> {
-    return runOwnerCall(this.ownerPorts(camp, needs), this.store, encode(call), onSigned);
+    return this.keepingFee(() =>
+      runOwnerCall(this.ownerPorts(camp, needs), this.store, encode(call), onSigned),
+    );
+  }
+
+  /**
+   * Runs an owner request; when it is refused because the entry account
+   * cannot pay its fee, that XLM is kept out of the automatic conversion
+   * until an owner request lands, so what the owner adds is still there.
+   */
+  private async keepingFee<R>(request: () => Promise<R | null>): Promise<R> {
+    try {
+      const result = await request();
+      if (result !== null) await this.store.saveFeeNeed(null);
+      return result as R;
+    } catch (error) {
+      if (error instanceof AlreadyLandedError) await this.store.saveFeeNeed(null);
+      const needed =
+        error instanceof FeeShortError || error instanceof PreflightError ? error.needed : null;
+      if (needed !== null && this.feePayer.publicKey() === this.owner.entry) {
+        await this.store.saveFeeNeed(needed);
+      }
+      throw error;
+    }
   }
 
   /** The chain and key-worker side of an owner call ({@link runOwnerCall}). */
   private ownerPorts(
     camp: string,
     needs: readonly TrustAsset[] = [],
-  ): OwnerPorts<xdr.SorobanAuthorizationEntry[], SorobanResult> {
+  ): OwnerPorts<xdr.SorobanAuthorizationEntry, SorobanResult> {
     const chain = this.chain;
     const payer = this.feePayer;
     const source = payer.publicKey();
     const passphrase = chain.network.passphrase;
     const cfg = this.config.camp;
     let rpcAccount: Account | null = null;
+    /** The ledger the signature's expiration counts from, checked before a leaf is reserved. */
+    let signingLedger: number | null = null;
+    const decode = (c: EncodedCall): ContractCall => ({
+      ...c,
+      args: c.args.map((a) => xdr.ScVal.fromXdr(a, "base64")),
+    });
     const build = async (
       c: EncodedCall,
       auth?: xdr.SorobanAuthorizationEntry[],
@@ -673,7 +862,7 @@ export class EntryWallet {
           Operation.invokeContractFunction({
             contract: c.contract,
             function: c.method,
-            args: c.args.map((a) => xdr.ScVal.fromXdr(a, "base64")),
+            args: decode(c).args,
             ...(auth === undefined ? {} : { auth }),
           }),
         )
@@ -690,66 +879,53 @@ export class EntryWallet {
         if (rpc.Api.isSimulationError(sim)) {
           throw new SimulationError(sim.error, diagnosticCodes(sim.events));
         }
-        const recorded = sim.result?.auth ?? [];
-        // One leaf signs one digest: refused here, before a leaf is reserved.
-        checkOwnerAuth(
-          recorded.map((e) => inspectAuthEntry(e).address),
-          camp,
-        );
         return {
           fee: BigInt(sim.minResourceFee) + BigInt(await chain.inclusionFee()),
-          recorded,
+          // Checked against the call here, before a leaf is reserved.
+          recorded: campAuthEntry(sim.result?.auth ?? [], decode(c), camp),
         };
       },
-      preflight: async (fee) =>
-        ownerPreflight(
+      preflight: async (fee) => {
+        const refusal = ownerPreflight(
           await this.accountOf(source),
           fee,
           0,
           needs,
           source === this.owner.entry ? undefined : await this.account(),
-        ),
+        );
+        if (refusal === null) signingLedger = await chain.signingLedger();
+        return refusal;
+      },
       mark: async () => Number(await chain.read(camp, "lms_next_leaf")),
       latestLedger: async () => (await chain.rpc.getLatestLedger()).sequence,
-      sign: async (entries, leaf) => {
-        const latest = (await chain.rpc.getLatestLedger()).sequence;
-        const expiration = latest + OWNER_AUTH_LEDGERS;
-        const signed: xdr.SorobanAuthorizationEntry[] = [];
-        for (const entry of entries) {
-          const info = inspectAuthEntry(entry);
-          if (info.address === null) {
-            signed.push(entry);
-            continue;
-          }
-          if (info.address !== camp)
-            throw new Error(`the call needs a signature from ${info.address}`);
-          signed.push(
-            await signVaultEntry(entry, {
-              networkPassphrase: passphrase,
-              expirationLedger: expiration,
-              ruleIds: new Array<number>(countInvocations(entry.rootInvocation)).fill(0),
-              sign: async (digest) => {
-                const sigs = await this.signDigest(digest, leaf);
-                if (signatureLeaf(sigs.lms) !== leaf) {
-                  throw new Error("LMS signature uses another leaf");
-                }
-                return [
-                  {
-                    verifier: cfg.mldsaVerifier,
-                    keyData: mlDsaKeyHash(this.owner.mldsaPublicKey),
-                    sigData: sigs.mldsa,
-                  },
-                  {
-                    verifier: cfg.lmsVerifier,
-                    keyData: this.owner.lmsPublicKey,
-                    sigData: sigs.lms,
-                  },
-                ];
+      sign: async (entry, leaf) => {
+        if (signingLedger === null) throw new Error("the pre-flight has not run");
+        const expiration = signingLedger + OWNER_AUTH_LEDGERS;
+        const signed = await signVaultEntry(entry, {
+          networkPassphrase: passphrase,
+          expirationLedger: expiration,
+          // One invocation, under rule 0: an owner call carries no other.
+          ruleIds: [0],
+          sign: async (digest) => {
+            const sigs = await this.signDigest(digest, leaf);
+            if (signatureLeaf(sigs.lms) !== leaf) {
+              throw new Error("LMS signature uses another leaf");
+            }
+            return [
+              {
+                verifier: cfg.mldsaVerifier,
+                keyData: mlDsaKeyHash(this.owner.mldsaPublicKey),
+                sigData: sigs.mldsa,
               },
-            }),
-          );
-        }
-        return { auth: signed.map((e) => e.toXdr("base64")), expiration };
+              {
+                verifier: cfg.lmsVerifier,
+                keyData: this.owner.lmsPublicKey,
+                sigData: sigs.lms,
+              },
+            ];
+          },
+        });
+        return { auth: [signed.toXdr("base64")], expiration };
       },
       submit: async (c, auth) => {
         await loadAccount();
@@ -763,7 +939,26 @@ export class EntryWallet {
           throw new SimulationError(enforced.error, diagnosticCodes(enforced.events));
         }
         const prepared = assembleWithMargin(tx, enforced);
-        return chain.send(await payer.signTransaction(prepared));
+        // The whole fee is known only now, with the signatures in the simulation.
+        const fee = BigInt(prepared.fee);
+        // A Horizon that does not answer now does not hold a signed request back.
+        const paying = await this.accountOf(source).catch(() => undefined);
+        const refusal = paying === undefined ? null : ownerPreflight(paying, fee, 0, []);
+        if (refusal !== null) throw new FeeShortError(fee, refusal.missing);
+        let result: SorobanResult;
+        try {
+          result = await chain.send(await payer.signTransaction(prepared));
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            /^send failed .*txInsufficientBalance/.test(error.message)
+          ) {
+            throw new FeeShortError(fee, null, { cause: error });
+          }
+          throw error;
+        }
+        if (source === this.owner.entry || this.reachesEntry(c)) this.landed(result.ledger);
+        return result;
       },
       random: () => {
         const r = new Uint32Array(1);
@@ -774,6 +969,13 @@ export class EntryWallet {
       pause: () => chain.nextLedger(),
       onExpired: (entry) => this.takeOutExpired(camp, entry),
     };
+  }
+
+  /** Whether a landed owner call changed the entry account without its paying for it. */
+  private reachesEntry(c: EncodedCall): boolean {
+    // Testnet's pUSTRY is a contract token: Horizon's account record does not show it.
+    if (c.contract === this.config.camp.ustry && this.config.ustry === null) return false;
+    return c.method === "transfer" && c.args[1] === addr(this.owner.entry).toXdr("base64");
   }
 
   /** NAV for the sale minimum: the RedStone feed on mainnet; none on testnet (SPEC 3.2, 28). */
@@ -872,7 +1074,10 @@ export class EntryWallet {
     };
   }
 
-  /** Persists the exit hold, keeping a pending sale unless `pendingSale` replaces it. */
+  /**
+   * Persists the exit hold with `pendingSale`; a take-out without one keeps
+   * the sale that waits, and a finished sale drops it.
+   */
   private async setHold(reason: "takeout" | "sale", pendingSale?: PendingSale): Promise<void> {
     const current = await this.store.loadHold();
     const keep = pendingSale ?? (reason === "takeout" ? current?.pendingSale : undefined);
@@ -976,6 +1181,8 @@ export class EntryWallet {
     if (held < bonds) {
       throw new Error("The entry wallet holds less USTRY than this sale. Nothing was sold.");
     }
+    // Before anything is sent: a sale whose answer is lost has its USDC held too.
+    await this.setHold("sale", (await this.store.loadHold())?.pendingSale);
     const before = await this.tokenBalance(cfg.usdc, entry);
     const sold = async (hash: string): Promise<SaleResult> => {
       await this.setHold("sale");
@@ -1013,7 +1220,7 @@ export class EntryWallet {
     let failure: string | undefined;
     if (d.sell) {
       try {
-        const r = await this.chain.invokeWith(this.signer, cfg.pool, "swap", [
+        const r = await this.invoke(cfg.pool, "swap", [
           addr(entry),
           u32(cfg.ustryIdx),
           u32(cfg.usdcIdx),
@@ -1112,7 +1319,7 @@ export class EntryWallet {
       }
       const bonds = await this.entryBondBalance();
       if (bonds === 0n) throw new Error("The entry wallet holds no bonds. Nothing was moved.");
-      const r = await this.chain.invokeWith(this.signer, this.config.camp.ustry, "transfer", [
+      const r = await this.invoke(this.config.camp.ustry, "transfer", [
         addr(this.owner.entry),
         addr(camp),
         i128(bonds),
@@ -1131,8 +1338,8 @@ export class EntryWallet {
    * What `Send to exchange` would move now and what stays, for the sheet
    * and the sign sheet: {@link sendToExchange} sends exactly `sent` (it
    * reads the balances again; a deposit in between is added). With `As XLM`
-   * the USDC's XLM is quoted now; the send takes a fresh quote and refuses
-   * below 98% of it.
+   * the USDC's XLM is quoted now; the send takes a fresh quote and pays the
+   * exchange 98% of it.
    */
   async previewExchangeSend(asXlm: boolean): Promise<ExchangeSendPreview> {
     const acc = await this.account();
@@ -1145,35 +1352,27 @@ export class EntryWallet {
       if (!(error instanceof NothingToSendError)) throw error;
       return {
         sent: { xlm: 0n, usdc: 0n },
-        reaches: { xlmAtLeast: 0n, xlmQuoted: 0n, usdc: 0n },
-        stays: { xlm: acc === null ? 0n : acc.xlm, bonds },
+        reaches: { xlm: 0n, usdc: 0n },
+        stays: { xlm: acc === null ? 0n : acc.xlm, surplus: 0n, bonds },
         anything: false,
         route: true,
       };
     }
-    const stays = { xlm: acc === null ? 0n : acc.xlm - sent.xlm, bonds };
+    const stays = { xlm: maxBig(acc === null ? 0n : acc.xlm - sent.xlm, keeps), bonds };
     if (!asXlm || sent.usdc === 0n) {
-      return {
-        sent,
-        reaches: { xlmAtLeast: sent.xlm, xlmQuoted: sent.xlm, usdc: sent.usdc },
-        stays: { ...stays, xlm: maxBig(stays.xlm, keeps) },
-        anything: true,
-        route: true,
-      };
+      const reaches = { xlm: sent.xlm, usdc: sent.usdc };
+      return { sent, reaches, stays: { ...stays, surplus: 0n }, anything: true, route: true };
     }
     const paths = await this.chain.horizon
       .strictSendPaths(toAsset(this.config.usdc), toDecimal(sent.usdc), [Asset.native()])
       .call();
     const best = paths.records[0];
     const quoted = best === undefined ? 0n : toUnits(best.destination_amount);
+    const converted = exchangeSendMin(quoted);
     return {
       sent,
-      reaches: {
-        xlmAtLeast: sent.xlm + exchangeSendMin(quoted),
-        xlmQuoted: sent.xlm + quoted,
-        usdc: 0n,
-      },
-      stays: { ...stays, xlm: maxBig(stays.xlm, keeps) },
+      reaches: { xlm: sent.xlm + converted, usdc: 0n },
+      stays: { ...stays, surplus: quoted - converted },
       anything: true,
       route: best !== undefined,
     };
@@ -1224,9 +1423,10 @@ export class EntryWallet {
    * truncated, and Horizon's SEP-29 check refuses a memo-less send to an
    * account that requires one. Everything the entry wallet may send goes:
    * all its USDC and, unless `xlm` is false, the XLM above its minimum
-   * balance plus `FEE_FLOAT`. `As XLM` (default) turns the USDC into XLM in
-   * the same transaction. Ends the exit hold once the send has landed and
-   * nothing it held is left ({@link sendEndsHold}).
+   * balance plus `FEE_FLOAT`. `As XLM` (default) converts the USDC in the
+   * same transaction ({@link exchangeSendOperations}). Ends the exit hold
+   * once the send has landed and nothing it held is left
+   * ({@link sendEndsHold}). `paid` is what the exchange received.
    */
   async sendToExchange(p: {
     destination: string;
@@ -1234,7 +1434,7 @@ export class EntryWallet {
     noMemo: boolean;
     asXlm: boolean;
     xlm?: boolean;
-  }): Promise<{ hash: string; sent: ExchangeSendAmounts }> {
+  }): Promise<{ hash: string; sent: ExchangeSendAmounts; paid: ExchangeSendAmounts }> {
     return this.queue.run(() => this.sendToExchangeNow(p));
   }
 
@@ -1244,87 +1444,105 @@ export class EntryWallet {
     noMemo: boolean;
     asXlm: boolean;
     xlm?: boolean;
-  }): Promise<{ hash: string; sent: ExchangeSendAmounts }> {
+  }): Promise<{ hash: string; sent: ExchangeSendAmounts; paid: ExchangeSendAmounts }> {
     const destination = p.destination.trim();
     const memo = await this.checkExchangeSend(destination, p.memo, p.noMemo);
-    const amounts = await this.exchangeSendAmounts(p.xlm === undefined ? {} : { xlm: p.xlm });
-    const usdcAsset = toAsset(this.config.usdc);
-    let hash: string | null = null;
-    if (!p.asXlm || amounts.usdc === 0n) {
-      hash = await this.classic(
-        exchangeSendOperations(destination, amounts, usdcAsset, null),
-        toSdkMemo(memo),
-      );
-    } else {
-      // A fresh quote for each attempt; the minimum is 2% under it. Two attempts.
-      let last: unknown = null;
-      for (let attempt = 0; attempt < 2 && hash === null; attempt++) {
-        const paths = await this.chain.horizon
-          .strictSendPaths(usdcAsset, toDecimal(amounts.usdc), [Asset.native()])
-          .call();
-        const best = paths.records[0];
-        if (!best) throw new Error("No route from USDC to XLM right now. Nothing was sent.");
-        const route = {
-          destMin: exchangeSendMin(toUnits(best.destination_amount)),
-          path: pathAssets(best.path),
-        };
-        try {
-          hash = await this.classic(
-            exchangeSendOperations(destination, amounts, usdcAsset, route),
-            toSdkMemo(memo),
-          );
-        } catch (error) {
-          if (error instanceof MemoError) throw error;
-          last = error;
+    const send = async () => {
+      const sent = await this.exchangeSendAmounts(p.xlm === undefined ? {} : { xlm: p.xlm });
+      const route = p.asXlm && sent.usdc > 0n ? await this.xlmRoute(sent.usdc) : null;
+      const usdc = toAsset(this.config.usdc);
+      const ops = exchangeSendOperations(this.owner.entry, destination, sent, usdc, route);
+      const hash = await this.classic(ops, toSdkMemo(memo)).catch((error: unknown) => {
+        if (error instanceof MaybeLandedError) {
+          this.unanswered = { hash: error.hash, xlmSent: p.xlm !== false };
         }
-      }
-      if (hash === null) throw last instanceof Error ? last : new Error(String(last));
+        throw error;
+      });
+      const paid = route === null ? sent : { xlm: sent.xlm + route.destMin, usdc: 0n };
+      return { hash, sent, paid };
+    };
+    let done: Awaited<ReturnType<typeof send>>;
+    try {
+      done = await send();
+    } catch (error) {
+      // A refusal moved nothing: once more, on fresh balances and a fresh quote.
+      // Anything else may have landed and is never sent again.
+      if (!p.asXlm || !(error instanceof StellarRefusal)) throw error;
+      done = await send();
     }
-    const left = await this.account();
-    const hold = await this.store.loadHold();
-    if (
-      sendEndsHold({
+    await this.settleSend(p.xlm !== false);
+    return done;
+  }
+
+  /**
+   * Ends the exit hold after a landed send, by {@link sendEndsHold}. The
+   * send is done whatever happens here: when the entry wallet cannot be
+   * read, the hold stays and nothing is thrown.
+   */
+  private async settleSend(xlmSent: boolean): Promise<void> {
+    try {
+      const hold = await this.store.loadHold();
+      if (hold === null) return;
+      const left = await this.account();
+      const ends = sendEndsHold({
         usdcLeft: left === null ? 0n : (trustlineBalance(left, this.config.usdc) ?? 0n),
-        xlmSent: p.xlm !== false,
-        saleWaiting: hold?.pendingSale !== undefined,
-      })
-    ) {
-      await this.store.saveHold(null);
+        bondsLeft: await this.entryBondBalance(left),
+        xlmSent,
+        saleWaiting: hold.pendingSale !== undefined,
+      });
+      if (ends) await this.store.saveHold(null);
+    } catch {
+      // Held for longer than needed; `Move into camp` or the next send ends it.
     }
-    return { hash, sent: amounts };
+  }
+
+  /** The USDC -> XLM route of an exchange send, its minimum 2% under a fresh, checked quote. */
+  private async xlmRoute(usdc: bigint): Promise<{ destMin: bigint; path: Asset[] }> {
+    const paths = await this.chain.horizon
+      .strictSendPaths(toAsset(this.config.usdc), toDecimal(usdc), [Asset.native()])
+      .call();
+    const best = paths.records[0];
+    if (!best) throw new Error("No route from USDC to XLM right now. Nothing was sent.");
+    const quoted = toUnits(best.destination_amount);
+    await this.checkXlmPrice(quoted, usdc);
+    return { destMin: exchangeSendMin(quoted), path: pathAssets(best.path) };
   }
 }
 
 /**
- * The operations of a send to an exchange: with `route`, the USDC becomes
- * XLM through a strict-send path payment with `route.destMin`; without it,
- * USDC is paid as USDC. XLM is a plain payment.
+ * The operations of a send to an exchange, in one transaction. With `route`,
+ * the USDC first becomes at least `route.destMin` XLM in the entry wallet
+ * itself, and the exchange gets one plain payment: that much and the XLM of
+ * `amounts`. Without it, the exchange gets a USDC payment and an XLM one.
  */
 export function exchangeSendOperations(
+  entry: string,
   destination: string,
   amounts: ExchangeSendAmounts,
   usdc: Asset,
   route: { destMin: bigint; path: Asset[] } | null,
 ): xdr.Operation[] {
   const ops: xdr.Operation[] = [];
+  let xlm = amounts.xlm;
   if (amounts.usdc > 0n) {
-    ops.push(
-      route === null
-        ? Operation.payment({ destination, asset: usdc, amount: toDecimal(amounts.usdc) })
-        : Operation.pathPaymentStrictSend({
-            sendAsset: usdc,
-            sendAmount: toDecimal(amounts.usdc),
-            destination,
-            destAsset: Asset.native(),
-            destMin: toDecimal(route.destMin),
-            path: route.path,
-          }),
-    );
+    if (route === null) {
+      ops.push(Operation.payment({ destination, asset: usdc, amount: toDecimal(amounts.usdc) }));
+    } else {
+      ops.push(
+        Operation.pathPaymentStrictSend({
+          sendAsset: usdc,
+          sendAmount: toDecimal(amounts.usdc),
+          destination: entry,
+          destAsset: Asset.native(),
+          destMin: toDecimal(route.destMin),
+          path: route.path,
+        }),
+      );
+      xlm += route.destMin;
+    }
   }
-  if (amounts.xlm > 0n) {
-    ops.push(
-      Operation.payment({ destination, asset: Asset.native(), amount: toDecimal(amounts.xlm) }),
-    );
+  if (xlm > 0n) {
+    ops.push(Operation.payment({ destination, asset: Asset.native(), amount: toDecimal(xlm) }));
   }
   return ops;
 }

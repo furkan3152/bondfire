@@ -42,6 +42,24 @@ export function recoveryFileProblem(
   return null;
 }
 
+/**
+ * Runs `task` unless `running` is set, and sets it meanwhile: opening a key
+ * file and the automatic steps share one key worker. False when it did not run.
+ */
+export async function alone(
+  running: { current: boolean },
+  task: () => Promise<void>,
+): Promise<boolean> {
+  if (running.current) return false;
+  running.current = true;
+  try {
+    await task();
+    return true;
+  } finally {
+    running.current = false;
+  }
+}
+
 /** Wait before the next automatic step after `failures` failures in a row: 15 s, doubling, at most 5 min. */
 export function autoBackoff(failures: number): number {
   if (failures <= 0) return 0;

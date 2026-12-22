@@ -79,6 +79,16 @@ const PRACTICE_STRINGS = {
     `${ustry}, made by this project, and a labelled testnet Aquarius pool. USTRY is the mainnet asset.`,
   noMainnetIds: "Mainnet contract IDs are not published yet.",
   networkTest: "Stellar testnet. Play money: nothing here has value.",
+  /** The gift page's wallet kit is only on the practice site: the origin of a mainnet build holds owner keys. */
+  connect: "Connect a wallet",
+  opening: "Opening wallets…",
+  waitingWallet: "Waiting for your wallet…",
+  cancel: "Cancel",
+  wallets: "Wallets",
+  testedCi: "Tested in CI (testnet)",
+  notTested: "Not tested by us",
+  noWalletTested: "No gift-page wallet is tested in CI yet.",
+  amountUsdc: "Amount in USDC",
 };
 
 export const STRINGS = {
@@ -153,6 +163,10 @@ export const STRINGS = {
   noPassInForce: "No pass in force.",
   /** The pool's price now (what the keeper pays), before signing a pass. */
   bondCosts: (p: string) => `A bond costs about $${p} today.`,
+  /** The pass's ceiling follows the lower of the pool's price and the NAV (packages/core passCeiling). */
+  poolOff:
+    "The pool's price is more than 2% away from the bond's NAV. Your price cap follows the lower one; you can also wait.",
+  poolNoNav: "The bond's NAV can't be read now, so the pool's price could not be compared with it.",
   upTo: (usd: string) => `Up to $${usd} a week`,
   paysAtMost: (p: string) => `Pays at most $${p} a bond`,
   until: (d: string) => `Until ${d}`,
@@ -220,27 +234,30 @@ export const STRINGS = {
     `Kept as ${bond} in your entry wallet. Sell them or move them back into camp from Take out.`,
   bondsStay: "The bonds stay in your entry wallet; a send to an exchange never moves them.",
   /** What a send to an exchange moves (packages/core previewExchangeSend). */
-  reachesXlm: (x: string) => `Reaches the exchange: at least ${x} XLM`,
+  reachesXlm: (x: string) => `Reaches the exchange: about ${x} XLM, in one payment`,
   reachesBoth: (x: string, u: string) => `Reaches the exchange: ${x} XLM and $${u} USDC`,
   alsoFromEntry: (x: string, u: string) =>
     `Also leaves your entry wallet: ${x} XLM and $${u} USDC already there`,
   plusTakeOut: "Plus what this take-out brings, once it lands.",
   staysXlm: (x: string) => `Stays in your entry wallet: ${x} XLM for its reserve and fees`,
+  /** `As XLM`: the conversion usually brings a little more than the payment counts on. */
+  staysMargin: (x: string) =>
+    `About ${x} XLM more stays there: the conversion's 2% price margin, yours to send later.`,
+  staysMarginLater:
+    "Up to 2% of the converted money also stays there as XLM: the conversion's price margin.",
   /** `As USDC`: what reached the exchange. */
   sentToExchange: (x: string, u: string, dest: string, memo: string | null) =>
     `Sent ${x} XLM and $${u} USDC to ${dest}${memo === null ? "" : `, memo ${memo}`}`,
   /** A memo sent as text (a leading zero, or not only digits), so the receipt says which kind. */
   memoText: (m: string) => `${m} (text)`,
-  /** `As XLM`: the exchange received XLM only; the USDC was converted in the same transaction. */
+  /** `As XLM`: the USDC was converted in the entry wallet, in the same transaction as the payment. */
   sentAsXlm: (x: string, u: string, dest: string, memo: string | null) =>
-    `Sent ${x} XLM to ${dest}${memo === null ? "" : `, memo ${memo}`} ($${u} USDC converted to XLM on the way)`,
-  /** `As XLM`, when the landed transaction could not be read back: the floor the route allowed. */
-  sentAsXlmAtLeast: (x: string, u: string, dest: string, memo: string | null) =>
-    `Sent at least ${x} XLM to ${dest}${memo === null ? "" : `, memo ${memo}`} ($${u} USDC converted to XLM on the way)`,
-  convertedOnTheWay: "The USDC is converted to XLM on the way; the exchange receives XLM only.",
-  /** A send whose reply was lost, and the entry wallet has nothing left to send: it went through. */
+    `Sent ${x} XLM to ${dest}${memo === null ? "" : `, memo ${memo}`} ($${u} USDC converted to XLM first)`,
+  convertedOnTheWay:
+    "The USDC is converted to XLM in your entry wallet first; the exchange receives one XLM payment.",
+  /** A send whose reply was lost, found on the ledger afterwards. */
   sentNoReply: (dest: string, memo: string | null) =>
-    `Sent to ${dest}${memo === null ? "" : `, memo ${memo}`}: the entry wallet has nothing left to send. Its account page lists the send.`,
+    `Sent to ${dest}${memo === null ? "" : `, memo ${memo}`}. Stellar's answer was lost, but the send is on the ledger.`,
   sendMaybe:
     "The send may or may not have gone through. Check your entry wallet before sending again.",
   nothingToSend: "Nothing to send: the entry wallet keeps only its reserve.",
@@ -262,6 +279,11 @@ export const STRINGS = {
   errors: {
     cantReach: "Can't reach Stellar.",
     cantReachSent: "Can't reach Stellar. Check the camp in a minute before trying again.",
+    wrongCamp:
+      "The Stellar server gave a wrong address for this camp. Send nothing now. Try again later.",
+    xlmPrice: (reason: "unavailable" | "differs") =>
+      `${reason === "unavailable" ? "The XLM price can't be checked with a second source right now." : "Two sources disagree on the XLM price."} Nothing was converted or sent: your money stays in your entry wallet.`,
+    horizonBehind: "Stellar's servers are still catching up. Try again in a minute.",
     busy: "Stellar is busy. Nothing was sent. Try again in a few seconds.",
     notConfirmed: "Sent, not confirmed yet. Check the camp before trying again.",
     failedOnChain: (code: number | null) =>
@@ -335,6 +357,10 @@ export const STRINGS = {
     buy_failed: "the buy failed; nothing spent",
     pool_wasm_changed: "the pool's code changed; no buys until it is checked",
     pool_swap_killed: "the pool has stopped swaps",
+    price_above_nav: "the pool asks over 1% more than the bond's NAV; nothing spent",
+    nav_stale: "there is no fresh NAV to compare the pool's price with; nothing spent",
+    camp_mismatch: "the camp or its pass does not match this site's contracts; nothing spent",
+    already_bought: "the keeper has just bought for this camp",
   } as Record<string, string>,
   signLines: "You are signing",
   fee: "Fee: from your entry wallet",
@@ -346,6 +372,8 @@ export const STRINGS = {
   sweeping: "Carrying wood into camp…",
   overCap: "Over the camp limit. Kept in your entry wallet.",
   addXlm: "Add XLM to your entry wallet.",
+  /** A key file opened while the app deploys or carries wood in. */
+  restoreWait: "The app is moving money now. Open the key file when it is done.",
   heldFor: (usd: string) => `Held for take-out: $${usd}`,
   moveIntoCamp: (usd: string) => `Move $${usd} into camp`,
   lastBuyLabel: "Last keeper buy",
@@ -430,7 +458,6 @@ export const STRINGS = {
   noReceipts: "None yet.",
   navLine: "USTRY NAV on mainnet (RedStone)",
   notAudited: "Not audited.",
-  noWalletTested: "No gift-page wallet is tested in CI yet.",
   restoreHint: "Open the camp key file you saved. One phone per camp.",
   forgotPin:
     "Forgot your PIN? Open the camp key file you saved and set a new one. One phone per camp.",
@@ -450,25 +477,17 @@ export const STRINGS = {
     "The gift may or may not have gone through. Check your wallet before sending again.",
   giftTitle: "Add wood to this fire",
   giftsFinal: "Gifts can't be undone.",
-  connect: "Connect a wallet",
-  opening: "Opening wallets…",
-  waitingWallet: "Waiting for your wallet…",
-  cancel: "Cancel",
   checkingCamp: "Checking this camp…",
   notACamp: "This link is not a Bondfire camp. Nothing can be sent.",
   cantCheckCamp: "Can't check this camp right now.",
   onItsWay: "Wood is on its way.",
   seeTx: "See the transaction",
   nothingSent: "Nothing was sent.",
-  wallets: "Wallets",
-  testedCi: "Tested in CI (testnet)",
-  notTested: "Not tested by us",
-  fromWalletApp: "Or send from a wallet app",
+  fromWalletApp: PRACTICE_SITE ? "Or send from a wallet app" : "Send USDC from a wallet app",
   noExchange: "Exchanges can't send to a camp. Use a wallet app.",
   campReceives: (c: string) => `The camp receives USDC (${c}…).`,
   keeperRunningNow: "keeper is running now",
   noCampLink: "This gift link has no camp address.",
-  amountUsdc: "Amount in USDC",
 };
 
 export type T = typeof STRINGS;

@@ -3,10 +3,11 @@
  * deploying a camp, owner actions under rule 0 (ML-DSA-65 + LMS) and keeper
  * buys under the agent rules.
  *
- * Every Soroban call follows SPEC 3.5: simulate in recording mode to get the
- * camp's authorization entry, sign that entry, simulate again in enforce
- * mode with the signed entry (so `__check_auth` is metered), assemble, sign
- * the envelope with the fee payer and submit.
+ * Every Soroban call follows SPEC 3.5: simulate in recording mode, compare
+ * the camp's recorded authorization with the call and sign an entry built
+ * here ({@link campAuthEntry}), simulate again in enforce mode with the
+ * signed entry (so `__check_auth` is metered), assemble, sign the envelope
+ * with the fee payer and submit.
  */
 import {
   Account,
@@ -14,6 +15,7 @@ import {
   Keypair,
   Operation,
   hash,
+  StrKey,
   inspectAuthEntry,
   rpc,
   scValToNative,
@@ -31,11 +33,12 @@ import {
 } from "./chain.ts";
 
 export { diagnosticCodes };
-import { TransactionFailedError } from "./entry/failure.ts";
+import { CampAddressError, TransactionFailedError } from "./entry/failure.ts";
+import { OwnerAuthError } from "./entry/owner-flow.ts";
 import { passState, type PassState } from "./entry/time.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
-import { addr, bytes, i128, u128, u32 } from "./scval.ts";
+import { addr, bytes, i128, u128, u32, vec } from "./scval.ts";
 
 /** Ledgers an owner's signed entry stays valid (SPEC 3.5). */
 export const OWNER_AUTH_LEDGERS = 36;
@@ -48,6 +51,12 @@ export interface ContractCall {
   contract: string;
   method: string;
   args: xdr.ScVal[];
+  /**
+   * The calls this one makes in the camp's name, which its authorization
+   * must carry, exactly: a pool swap's transfer of what it sells. None when
+   * absent.
+   */
+  carries?: ContractCall[];
 }
 
 export interface CampConfig {
@@ -197,10 +206,65 @@ async function buildCall(
     .build();
 }
 
+/** The authorized invocation of `call`, with what it {@link ContractCall.carries}. */
+function invocationOf(call: ContractCall): xdr.SorobanAuthorizedInvocation {
+  return new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: new Address(call.contract).toScAddress(),
+        functionName: call.method,
+        args: call.args,
+      }),
+    ),
+    subInvocations: (call.carries ?? []).map(invocationOf),
+  });
+}
+
 /**
- * Recording simulation of `call`, then the camp's entries signed by
- * `signCamp` (source-account entries pass unsigned). Any other address entry
- * fails the call.
+ * The camp's authorization entry for `call`, to be signed. A signed entry
+ * can be used by whoever holds it, so nothing the RPC server says is signed:
+ * the entry is built here from the call, with a random nonce, and `recorded`
+ * (the recording simulation's entries) must be one entry of the camp that
+ * authorizes exactly this call: same contract, function and argument XDR,
+ * and no calls under it but those the call {@link ContractCall.carries}.
+ * Anything else throws {@link OwnerAuthError} before a leaf is reserved. The
+ * expiration ledger is set when the entry is signed.
+ */
+export function campAuthEntry(
+  recorded: readonly xdr.SorobanAuthorizationEntry[],
+  call: ContractCall,
+  camp: string,
+): xdr.SorobanAuthorizationEntry {
+  const [entry, ...more] = recorded;
+  if (entry === undefined) throw new OwnerAuthError("none");
+  // One LMS leaf never signs two digests (a one-time key reused).
+  if (more.length > 0) throw new OwnerAuthError("several");
+  const { address } = inspectAuthEntry(entry);
+  if (address !== camp) throw new OwnerAuthError("foreign", address ?? "the fee payer");
+  const rootInvocation = invocationOf(call);
+  if (entry.rootInvocation.toXdr("base64") !== rootInvocation.toXdr("base64")) {
+    throw new OwnerAuthError("otherCall");
+  }
+  const credentials = new xdr.SorobanAddressCredentials({
+    address: new Address(camp).toScAddress(),
+    nonce: new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigInt64(0),
+    signatureExpirationLedger: 0,
+    signature: xdr.ScVal.scvVoid(),
+  });
+  return new xdr.SorobanAuthorizationEntry({
+    // The address-bound form (CAP-71) where the network records it.
+    credentials:
+      entry.credentials.type === "sorobanCredentialsAddressV2"
+        ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(credentials)
+        : xdr.SorobanCredentials.sorobanCredentialsAddress(credentials),
+    rootInvocation,
+  });
+}
+
+/**
+ * Recording simulation of `call`, then the camp's entry for it
+ * ({@link campAuthEntry}) signed by `signCamp`. Any other entry fails the
+ * call before anything is signed.
  */
 export async function authorizeCampCall(
   chain: Chain,
@@ -214,15 +278,8 @@ export async function authorizeCampCall(
     await buildCall(chain, feePayer, account.sequenceNumber(), call),
   );
   if (rpc.Api.isSimulationError(recording)) throw new SimulationError(recording.error);
-  const latest = (await chain.rpc.getLatestLedger()).sequence;
-  const entries: xdr.SorobanAuthorizationEntry[] = [];
-  for (const entry of recording.result?.auth ?? []) {
-    const info = inspectAuthEntry(entry);
-    if (info.address === null) entries.push(entry);
-    else if (info.address === camp) entries.push(await signCamp(entry, latest));
-    else throw new Error(`the call needs a signature from ${info.address}`);
-  }
-  return entries;
+  const entry = campAuthEntry(recording.result?.auth ?? [], call, camp);
+  return [await signCamp(entry, await chain.signingLedger())];
 }
 
 /**
@@ -354,18 +411,62 @@ export function popMessage(
   return hash(input);
 }
 
-/** The camp address the factory gives these keys and salt. */
-export async function predictCamp(
-  chain: Pick<Chain, "read">,
+/** The public values a camp's address commits to. */
+export interface CampOwner {
+  mldsaKeyHash: Uint8Array;
+  lmsPublicKey: Uint8Array;
+  salt: Uint8Array;
+}
+
+/**
+ * The address the factory gives a camp of these keys, computed here: the
+ * contract ID of a deploy by `factory` with the salt
+ * `sha256(XDR((key hash, LMS key, salt)))` (`chain_salt` in the factory).
+ */
+export function campAddress(passphrase: string, factory: string, owner: CampOwner): string {
+  const { mldsaKeyHash, lmsPublicKey, salt } = owner;
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: hash(new TextEncoder().encode(passphrase)),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: new Address(factory).toScAddress(),
+          salt: hash(vec([mldsaKeyHash, lmsPublicKey, salt].map(bytes)).toXdr()),
+        }),
+      ),
+    }),
+  );
+  return StrKey.encodeContract(hash(preimage.toXdr()));
+}
+
+/**
+ * {@link campAddress}, compared with the factory's own `predict_address`: an
+ * RPC server that names another address is wrong or lying, and
+ * {@link CampAddressError} stops before anything is shown, funded or sent.
+ */
+export async function checkedCampAddress(
+  chain: Pick<Chain, "read" | "network">,
+  factory: string,
+  owner: CampOwner,
+): Promise<string> {
+  const camp = campAddress(chain.network.passphrase, factory, owner);
+  const args = [owner.mldsaKeyHash, owner.lmsPublicKey, owner.salt].map(bytes);
+  if ((await chain.read(factory, "predict_address", args)) !== camp) throw new CampAddressError();
+  return camp;
+}
+
+/** The camp address of these keys and salt ({@link checkedCampAddress}). */
+export function predictCamp(
+  chain: Pick<Chain, "read" | "network">,
   factory: string,
   keys: OwnerKeys,
   salt: Uint8Array,
 ): Promise<string> {
-  return (await chain.read(factory, "predict_address", [
-    bytes(mlDsaKeyHash(keys.mldsa.publicKey)),
-    bytes(keys.lms.publicKey()),
-    bytes(salt),
-  ])) as string;
+  return checkedCampAddress(chain, factory, {
+    mldsaKeyHash: mlDsaKeyHash(keys.mldsa.publicKey),
+    lmsPublicKey: keys.lms.publicKey(),
+    salt,
+  });
 }
 
 /**
@@ -425,7 +526,7 @@ export interface DeployProofs {
 export async function sendDeploy(
   submit: (args: xdr.ScVal[]) => Promise<SorobanResult>,
   camp: string,
-  owner: { mldsaKeyHash: Uint8Array; lmsPublicKey: Uint8Array; salt: Uint8Array },
+  owner: CampOwner,
   pop: DeployProofs,
   onMiss?: (miss: TransactionFailedError) => void,
 ): Promise<SorobanResult> {
@@ -490,6 +591,14 @@ export const calls = {
       contract: config.pool,
       method: "swap",
       args: [addr(user), u32(inIdx), u32(outIdx), u128(inAmount), u128(outMin)],
+      carries: [
+        calls.transfer(
+          inIdx === config.usdcIdx ? config.usdc : config.ustry,
+          user,
+          config.pool,
+          inAmount,
+        ),
+      ],
     };
   },
 };

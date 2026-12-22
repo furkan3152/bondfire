@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   NAV_MAX_AGE,
-  OwnerAuthError,
   SerialQueue,
   StellarRefusal,
   UNIT,
-  checkOwnerAuth,
+  XLM_PRICE_MAX_AGE,
+  XlmPriceError,
+  checkXlmQuote,
   freshNav,
+  freshXlmPrice,
   isPriceRefusal,
+  passCeiling,
   planConfirmedSweep,
   resumeStep,
   saleOffer,
@@ -129,35 +132,62 @@ describe("isPriceRefusal (classic sale)", () => {
 
 describe("sendEndsHold (Send to exchange)", () => {
   it("ends the hold only when nothing it held is left", () => {
-    expect(sendEndsHold({ usdcLeft: 0n, xlmSent: true, saleWaiting: false })).toBe(true);
-    expect(sendEndsHold({ usdcLeft: 1n, xlmSent: true, saleWaiting: false })).toBe(false);
-    expect(sendEndsHold({ usdcLeft: 0n, xlmSent: false, saleWaiting: false })).toBe(false);
-    expect(sendEndsHold({ usdcLeft: 0n, xlmSent: true, saleWaiting: true })).toBe(false);
+    const none = { usdcLeft: 0n, bondsLeft: 0n };
+    expect(sendEndsHold({ ...none, xlmSent: true, saleWaiting: false })).toBe(true);
+    expect(sendEndsHold({ ...none, usdcLeft: 1n, xlmSent: true, saleWaiting: false })).toBe(false);
+    expect(sendEndsHold({ ...none, bondsLeft: 1n, xlmSent: true, saleWaiting: false })).toBe(false);
+    expect(sendEndsHold({ ...none, xlmSent: false, saleWaiting: false })).toBe(false);
+    expect(sendEndsHold({ ...none, xlmSent: true, saleWaiting: true })).toBe(false);
   });
 });
 
-describe("checkOwnerAuth (one leaf, one digest)", () => {
-  const camp = "CCAMP";
+describe("a quote against the second XLM price", () => {
+  const PRICE = 1_102_789n; // 0.1102789 USD, 7 decimals
 
-  it("accepts one camp entry, with source-account entries beside it", () => {
-    expect(() => {
-      checkOwnerAuth([null, camp], camp);
-    }).not.toThrow();
-    expect(() => {
-      checkOwnerAuth([], camp);
-    }).not.toThrow();
+  it("accepts a quote within 3% either way and refuses one further off", () => {
+    const usdc = (percent: bigint) => (100n * PRICE * percent) / 100n;
+    for (const percent of [97n, 100n, 103n]) {
+      expect(() => {
+        checkXlmQuote(100n * UNIT, usdc(percent), PRICE);
+      }).not.toThrow();
+    }
+    for (const percent of [50n, 96n, 104n]) {
+      expect(() => {
+        checkXlmQuote(100n * UNIT, usdc(percent), PRICE);
+      }).toThrow("Two sources disagree on the XLM price. Nothing was converted or sent.");
+    }
   });
 
-  it("refuses two camp entries before a leaf is reserved", () => {
+  it("refuses without a price, and does not use an old, future or zero one", () => {
     expect(() => {
-      checkOwnerAuth([camp, camp], camp);
-    }).toThrow("The call needs more than one camp signature. Nothing was signed.");
+      checkXlmQuote(UNIT, PRICE, null);
+    }).toThrow(XlmPriceError);
+    const at = (timestamp: number, nav7 = PRICE) => freshXlmPrice({ nav7, timestamp }, NOW);
+    expect(at(NOW - XLM_PRICE_MAX_AGE)).toBe(PRICE);
+    expect(at(NOW + 30)).toBe(PRICE); // this side's clock errs early
+    expect(at(NOW - XLM_PRICE_MAX_AGE - 1)).toBeNull();
+    expect(at(NOW + 3_600)).toBeNull();
+    expect(at(NOW, 0n)).toBeNull();
+    expect(at(Number.NaN)).toBeNull();
+  });
+});
+
+describe("passCeiling (the price a keeper's pass allows)", () => {
+  it("is 3% over the lower of the pool's price and the NAV", () => {
+    expect(passCeiling(10_829_800n, 10_843_500n)).toEqual({ ceiling: 11_154_694n, warn: null });
+    // A pool pushed up 10%: the pass follows the NAV, and the owner is told.
+    expect(passCeiling(11_927_850n, 10_843_500n)).toEqual({
+      ceiling: 11_168_805n,
+      warn: "poolOff",
+    });
+    expect(passCeiling(10_000_000n, 10_843_500n)).toEqual({
+      ceiling: 10_300_000n,
+      warn: "poolOff",
+    });
   });
 
-  it("refuses an entry for another address", () => {
-    expect(() => {
-      checkOwnerAuth(["GOTHER"], camp);
-    }).toThrow(OwnerAuthError);
+  it("says when there is no NAV to compare with", () => {
+    expect(passCeiling(10_000_000n, null)).toEqual({ ceiling: 10_300_000n, warn: "noNav" });
   });
 });
 

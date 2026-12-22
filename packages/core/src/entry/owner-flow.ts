@@ -29,7 +29,7 @@ import {
   type PendingEntry,
 } from "./leaf.ts";
 import { TransactionFailedError } from "./failure.ts";
-import type { PreflightError } from "./preflight.ts";
+import { FeeShortError, type PreflightError } from "./preflight.ts";
 import type { EntryStore, PendingState } from "./store.ts";
 
 /** A contract call with its arguments as base64 XDR. */
@@ -104,34 +104,26 @@ export class AlreadyLandedError extends Error {
   }
 }
 
-/** The call's authorization does not fit one owner signature. Nothing was signed. */
+/**
+ * The authorization the RPC server recorded for a camp call is not one camp
+ * signature over exactly that call (`campAuthEntry` in camp.ts). Nothing was
+ * signed.
+ */
 export class OwnerAuthError extends Error {
   constructor(
-    readonly reason: "foreign" | "several",
-    address: string,
+    readonly reason: "foreign" | "several" | "none" | "otherCall",
+    address = "",
   ) {
     super(
       reason === "foreign"
         ? `The call needs a signature from ${address}. Nothing was signed.`
-        : "The call needs more than one camp signature. Nothing was signed.",
+        : reason === "several"
+          ? "The call needs more than one camp signature. Nothing was signed."
+          : reason === "none"
+            ? "The Stellar server asked for no camp signature. Nothing was signed."
+            : "The Stellar server asked to sign something else than this request. Nothing was signed.",
     );
   }
-}
-
-/**
- * Checked on the recording simulation, before a leaf is reserved: the call
- * needs at most one signature, from the camp. One LMS leaf never signs two
- * digests (a one-time key reused).
- * @param addresses the address of each recorded auth entry; null for source-account entries
- */
-export function checkOwnerAuth(addresses: readonly (string | null)[], camp: string): void {
-  let campEntries = 0;
-  for (const a of addresses) {
-    if (a === null) continue;
-    if (a !== camp) throw new OwnerAuthError("foreign", a);
-    campEntries++;
-  }
-  if (campEntries > 1) throw new OwnerAuthError("several", camp);
 }
 
 /**
@@ -270,6 +262,8 @@ async function settlePending<R, Result>(
   try {
     result = await submitPending(ports, store, { ...state, entry: pending });
   } catch (error) {
+    // It says what to do; the signed entry still waits, as before.
+    if (error instanceof FeeShortError) throw error;
     throw new PendingEntryError(pending.expiration, { cause: error });
   }
   await store.savePending({ entry: null, expiredUnlanded: 0 });

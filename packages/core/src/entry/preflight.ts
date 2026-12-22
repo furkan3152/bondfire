@@ -22,13 +22,15 @@ const xlmUp = (stroops: bigint): string =>
 
 /**
  * The pre-flight refused. `message` is the one-line error of SPEC 5.2; nothing was signed.
- * `missing` is how much XLM the entry account lacks for a `fee` refusal, in stroops.
+ * For a `fee` refusal, `missing` is how much XLM the entry account lacks and
+ * `needed` what it must have above its reserve, in stroops.
  */
 export class PreflightError extends Error {
   constructor(
     readonly reason: PreflightRefusal,
     readonly detail = "",
     readonly missing: bigint | null = null,
+    readonly needed: bigint | null = null,
   ) {
     super(
       reason === "fee" && missing !== null && missing > 0n
@@ -39,6 +41,27 @@ export class PreflightError extends Error {
             ? `Your entry wallet cannot receive ${detail} yet. Nothing was signed.`
             : `The issuer paused this token (${detail}). Nothing was signed.`,
     );
+  }
+}
+
+/**
+ * The signed owner request needs a larger fee than the paying account has:
+ * only the simulation with the signatures knows the whole fee (verifying
+ * them, and restoring archived code). It was not sent; the signed request
+ * waits, and asking again sends it or, once it has expired, signs anew.
+ */
+export class FeeShortError extends Error {
+  /**
+   * @param needed XLM the account must have above its reserve, stroops
+   * @param missing how much of it the account lacks; null when it is not known
+   */
+  constructor(
+    readonly needed: bigint,
+    readonly missing: bigint | null,
+    options?: ErrorOptions,
+  ) {
+    const add = missing === null ? "Add XLM" : `Add at least ${xlmUp(missing)} XLM`;
+    super(`${add} to your entry wallet for the fee, then try again. Nothing was sent.`, options);
   }
 }
 
@@ -60,7 +83,7 @@ export function ownerPreflight(
   if (account === null) return new PreflightError("noAccount");
   const needed = fee + BigInt(newEntries) * BASE_RESERVE;
   const available = availableXlm(account);
-  if (available < needed) return new PreflightError("fee", "", needed - available);
+  if (available < needed) return new PreflightError("fee", "", needed - available, needed);
   for (const asset of needs) {
     const line = receiver?.trustlines.find(
       (t) => t.code === asset.code && t.issuer === asset.issuer,

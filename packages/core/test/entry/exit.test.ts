@@ -21,6 +21,7 @@ import {
   checkMemoRequired,
   isMuxedAddress,
   memoRequiredFromData,
+  exitNetwork,
   parseExitArgs,
   splitSecretInput,
   type ExchangeMemo,
@@ -55,6 +56,7 @@ function exchangeSend(memo: ExchangeMemo) {
     networkPassphrase: Networks.TESTNET,
   });
   const ops = exchangeSendOperations(
+    Keypair.random().publicKey(),
     PRACTICE_EXCHANGE.address,
     { usdc: 0n, xlm: 5n * UNIT },
     new Asset("USDC", Keypair.random().publicKey()),
@@ -65,6 +67,26 @@ function exchangeSend(memo: ExchangeMemo) {
   if (sdkMemo) builder.addMemo(sdkMemo);
   return builder.setTimeout(60).build();
 }
+
+describe("the network of an exit", () => {
+  const none = { network: null, record: null };
+
+  it("is the recovery file's own, and testnet only when nothing names one", () => {
+    expect(exitNetwork(none, "mainnet")).toBe("mainnet");
+    expect(exitNetwork(none, "testnet")).toBe("testnet");
+    expect(exitNetwork(none, null)).toBe("testnet");
+    expect(exitNetwork({ ...none, network: "mainnet" }, null)).toBe("mainnet");
+    expect(exitNetwork({ ...none, network: "mainnet" }, "mainnet")).toBe("mainnet");
+  });
+
+  it("refuses a file of another network than --network, and a rehearsal record on mainnet", () => {
+    expect(() => exitNetwork({ ...none, network: "testnet" }, "mainnet")).toThrow(
+      "The recovery file is for mainnet, not testnet. Leave --network out.",
+    );
+    expect(() => exitNetwork(none, "futurenet")).toThrow(ExitUsageError);
+    expect(() => exitNetwork({ ...none, record: "r.json" }, "mainnet")).toThrow(/testnet only/);
+  });
+});
 
 describe("npm run exit options (SPEC 4.5, I19)", () => {
   it("exit_script_exchange_send_requires_memo", () => {
@@ -100,7 +122,7 @@ describe("npm run exit options (SPEC 4.5, I19)", () => {
 
   it("reads defaults and every flag", () => {
     expect(parseExitArgs([])).toEqual({
-      network: "testnet",
+      network: null,
       wordsFile: null,
       to: null,
       memo: null,

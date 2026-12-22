@@ -25,6 +25,40 @@ export class TransactionFailedError extends Error {
 }
 
 /**
+ * The RPC server named another address for the camp than the one its keys
+ * give (`checkedCampAddress` in camp.ts). Nothing was shown or sent.
+ */
+export class CampAddressError extends Error {
+  constructor() {
+    super("The Stellar server gave a wrong camp address. Do not use it. Nothing was sent.");
+  }
+}
+
+/**
+ * Horizon still shows the entry account as it was before a transaction the
+ * RPC server confirmed, after a bounded wait. The step that needed the
+ * account did not start; steps before it may have landed.
+ */
+export class HorizonBehindError extends Error {
+  constructor() {
+    super("Stellar's Horizon server is behind. Try again in a minute.");
+  }
+}
+
+/**
+ * A classic transaction was sent and no answer came back (a timeout, a 5xx,
+ * a dropped connection): it may or may not have landed. Never sent again.
+ */
+export class MaybeLandedError extends Error {
+  constructor(
+    readonly hash: string,
+    options?: ErrorOptions,
+  ) {
+    super(`No answer for transaction ${hash}: it may or may not have landed.`, options);
+  }
+}
+
+/**
  * Stellar refused a transaction because of its time bounds
  * (`tx_too_late` / `tx_too_early`): nothing was applied and no fee was
  * charged. The bounds come from the network's time and the device clock

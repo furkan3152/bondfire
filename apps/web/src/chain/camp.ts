@@ -17,11 +17,11 @@ import {
   EntryWallet,
   NETWORKS,
   addr,
-  bytes,
   calls,
   freshNav,
   fromHex,
   mlDsaKeyHash,
+  passCeiling,
   popMessage,
   readMainnetNav,
   readPass,
@@ -32,6 +32,7 @@ import {
   type DeployProofs,
   type ExchangeSendAmounts,
   type ExchangeSendPreview,
+  type PassCeiling,
   type PassView,
   type PendingOwnerCall,
   type SaleOffer,
@@ -45,7 +46,7 @@ import {
 } from "@bondfire/core";
 
 import { DEPLOYMENT, IS_TESTNET, NETWORK, PRACTICE } from "../env.ts";
-import { UNIT, toUnits, type CampView, type KeeperPass } from "./constants.ts";
+import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
 import { PracticeFailure, PracticeRefusal, refusalCode } from "../ui/practice.ts";
 import type { KeyWorker } from "../worker/client.ts";
@@ -134,17 +135,13 @@ export class CampChain {
       this.entry,
       owner,
       (digest, leaf) => worker.signDigest(digest, leaf),
-      entryStore(NETWORK),
+      entryStore(NETWORK, owner.entry),
     );
   }
 
-  /** The camp address the factory gives these keys (known before deploy). */
-  async campAddress(): Promise<string> {
-    return (await this.chain.read(campConfig.factory, "predict_address", [
-      bytes(this.owner.mldsaKeyHash),
-      bytes(this.owner.lmsPublicKey),
-      bytes(this.owner.salt),
-    ])) as string;
+  /** The camp address of these keys (known before deploy), computed here and compared with the factory's. */
+  campAddress(): Promise<string> {
+    return this.wallet.predictedCamp();
   }
 
   async read(camp: string): Promise<CampView> {
@@ -346,7 +343,8 @@ export class CampChain {
       this.owner,
       this.proofs.pop,
     );
-    await setCampAddress(NETWORK, camp);
+    this.wallet.landed(result.ledger);
+    await setCampAddress(NETWORK, camp, this.owner.entry);
     return result;
   }
 
@@ -403,7 +401,7 @@ export class CampChain {
    * sale or buy can leave it a few percent off, and the hosted keeper
    * rebalances before it buys), waiting at most 15 s for that.
    */
-  async signingCeiling(): Promise<bigint> {
+  async signingCeiling(): Promise<PassCeiling> {
     if (PRACTICE) {
       await Promise.race([
         fetch("/api/practice/rebalance", {
@@ -417,11 +415,21 @@ export class CampChain {
     return this.defaultCeiling();
   }
 
-  /** The pass's default price ceiling: spot plus 3%, under the vault's spot x 1.05 bound. */
-  async defaultCeiling(): Promise<bigint> {
+  /**
+   * The pass's default price ceiling: 3% over the lower of the pool's spot
+   * price and a fresh NAV, with a warning when the two are far apart or
+   * there is no NAV ({@link passCeiling}). The practice pool stands for no
+   * asset with a NAV: spot plus 3%.
+   */
+  async defaultCeiling(): Promise<PassCeiling> {
     const r = (await this.chain.read(campConfig.pool, "get_reserves")) as bigint[];
     const spot = ((r[campConfig.usdcIdx] ?? 0n) * UNIT) / (r[campConfig.ustryIdx] ?? 1n);
-    return (spot * 103n) / 100n;
+    if (PRACTICE) return { ...passCeiling(spot, null), warn: null };
+    const nav = await readMainnetNav().then(
+      (n) => freshNav(n, Math.floor(Date.now() / 1000)),
+      () => null,
+    );
+    return passCeiling(spot, nav);
   }
 
   /**
@@ -534,18 +542,13 @@ export class CampChain {
     memo: string,
     noMemo: boolean,
     asXlm: boolean,
-  ): Promise<{ hash: string; sent: ExchangeSendAmounts; received: ExchangeReceived | null }> {
-    const r = await this.wallet.sendToExchange({ destination, memo, noMemo, asXlm });
-    // What the exchange received, from the landed transaction's operations; null if unread.
-    const received = await this.chain.horizon
-      .operations()
-      .forTransaction(r.hash)
-      .call()
-      .then(
-        (page) => exchangeReceived(page.records, DEPLOYMENT.assets.usdcIssuer),
-        () => null,
-      );
-    return { ...r, received };
+  ): Promise<{ hash: string; sent: ExchangeSendAmounts; paid: ExchangeSendAmounts }> {
+    return this.wallet.sendToExchange({ destination, memo, noMemo, asXlm });
+  }
+
+  /** Whether a send whose answer was lost has landed; null while Stellar does not say. */
+  async landedAfterAll(hash: string): Promise<boolean | null> {
+    return this.wallet.landedAfterAll(hash);
   }
 
   /** Practice routes of the testnet service (absent from the mainnet build). */
@@ -562,38 +565,6 @@ export class CampChain {
       throw new PracticeFailure(path, "unreadable");
     })) as T;
   }
-}
-
-/** What reached the exchange in a landed send, base units. */
-export interface ExchangeReceived {
-  xlm: bigint;
-  usdc: bigint;
-}
-
-/**
- * Sums the payments of a send's operations by the asset that arrived: a
- * path payment counts what it delivered (`amount`), not what it spent.
- */
-export function exchangeReceived(
-  records: readonly {
-    type: string;
-    amount?: string;
-    asset_type?: string;
-    asset_code?: string;
-    asset_issuer?: string;
-  }[],
-  usdcIssuer: string,
-): ExchangeReceived {
-  const out = { xlm: 0n, usdc: 0n };
-  for (const op of records) {
-    if (op.amount === undefined) continue;
-    if (op.type !== "payment" && !op.type.startsWith("path_payment")) continue;
-    if (op.asset_type === "native") out.xlm += toUnits(op.amount);
-    else if (op.asset_code === "USDC" && op.asset_issuer === usdcIssuer) {
-      out.usdc += toUnits(op.amount);
-    }
-  }
-  return out;
 }
 
 /** The exchange address cannot take this send; nothing was signed or sent. */

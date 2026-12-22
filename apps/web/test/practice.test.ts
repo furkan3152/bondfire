@@ -167,6 +167,17 @@ describe("keeper replies", () => {
         () => "https://guard",
       ).lines[0]?.error,
     ).toEqual({ label: "#5299", link: "https://guard" });
+    // One swap per ledger, named and linked: the newest error of the swap guard.
+    expect(
+      describeRogue(
+        [{ name: "odd", code: 5214, control: "swap guard", outcome: "refused_other" }],
+        t,
+        () => "https://guard",
+      ).lines[0]?.error,
+    ).toEqual({
+      label: "#5214 SwapInLedger",
+      link: "https://github.com/furkan3152/bondfire/blob/main/contracts/core/swap-guard/src/lib.rs",
+    });
     expect(r.summary).toBe("Rogue keeper: 2 refused, 1 NOT refused");
     const all = describeRogue(
       [{ name: SEND_AWAY, code: 5202, control: "swap guard", outcome: "refused" }],
@@ -254,7 +265,7 @@ describe("keeper replies", () => {
   });
 
   it("has words for every skip reason", () => {
-    // packages/keeper: reader skips, run skips and pool checks; grace_* share one sentence.
+    // packages/keeper: reader skips, run skips, pool and price checks; grace_* share one sentence.
     const reasons = [
       "no_keeper",
       "other_agent",
@@ -270,6 +281,10 @@ describe("keeper replies", () => {
       "buy_failed",
       "pool_wasm_changed",
       "pool_swap_killed",
+      "price_above_nav",
+      "nav_stale",
+      "camp_mismatch",
+      "already_bought",
     ];
     for (const r of reasons) expect(t.skipReasons[r], r).toBeTruthy();
     expect(t.causes["practice_request"]).toBeTruthy();

@@ -280,6 +280,11 @@ class RetryingRpcServer extends rpc.Server {
   }
 }
 
+/** Ledgers the RPC server may be ahead of what Horizon's latest ledger allows for ({@link Chain.signingLedger}). */
+const LEDGER_AHEAD_MAX = 36;
+/** The longest Horizon lag, in ledgers (an hour), that {@link Chain.signingLedger} allows for. */
+const HORIZON_LAG_MAX = 3_600 / LEDGER_SECONDS;
+
 export class Chain {
   readonly rpc: rpc.Server;
   readonly horizon: Horizon.Server;
@@ -366,6 +371,28 @@ export class Chain {
       this.fees = { inclusion: sorobanInclusionFee(p90), readAt: Date.now() };
     }
     return String(this.fees.inclusion);
+  }
+
+  /**
+   * The RPC server's latest ledger, for the expiration of a signature, once
+   * Horizon's latest ledger confirms that it is not far ahead: a server that
+   * names a ledger months away would get a signature it can hold back and
+   * use until then. A Horizon that lags is allowed for by its ledger's age.
+   * Throws before anything is signed.
+   */
+  async signingLedger(): Promise<number> {
+    const [page, latest] = await Promise.all([
+      this.horizon.ledgers().order("desc").limit(1).call(),
+      this.rpc.getLatestLedger(),
+    ]);
+    const seen = page.records[0];
+    const age = (Date.now() - Date.parse(seen?.closed_at ?? "")) / 1000 / LEDGER_SECONDS;
+    const lag = Math.min(Math.max(age, 0), HORIZON_LAG_MAX);
+    // Written so that an unreadable record (NaN) refuses too.
+    if (seen === undefined || !(latest.sequence <= seen.sequence + lag + LEDGER_AHEAD_MAX)) {
+      throw new Error("Stellar's servers disagree on the latest ledger. Nothing was signed.");
+    }
+    return latest.sequence;
   }
 
   /** Waits until the RPC server's latest ledger is at least `ledger` (about 15 s at most). */
@@ -517,7 +544,8 @@ export class Chain {
       const detail = sent.errorResult
         ? ` ${JSON.stringify(sent.errorResult.toXdrObject(), (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))}`
         : "";
-      throw new Error(`send failed (${sent.status}) for ${sent.hash}${detail}`);
+      const name = code === undefined ? "" : ` ${code}`;
+      throw new Error(`send failed (${sent.status}) for ${sent.hash}${name}${detail}`);
     }
     const final = await this.rpc.pollTransaction(sent.hash, {
       attempts: await this.pollAttempts(tx),

@@ -9,6 +9,7 @@
 import {
   LmsKey,
   TransactionFailedError,
+  campAddress,
   mlDsaFromSeed,
   mlDsaKeyHash,
   mlDsaSigData,
@@ -34,7 +35,7 @@ vi.mock("../src/store/secure.ts", () => ({
   setCampAddress: () => Promise.resolve(),
 }));
 
-const { CampChain, campConfig, exchangeReceived } = await import("../src/chain/camp.ts");
+const { CampChain, campConfig } = await import("../src/chain/camp.ts");
 const { DEPLOYMENT } = await import("../src/env.ts");
 
 const CAMP = StrKey.encodeContract(Buffer.alloc(32, 3));
@@ -120,40 +121,20 @@ describe("CampChain.deploy", () => {
   });
 });
 
-describe("what reached the exchange", () => {
-  it("counts what a path payment delivered, not what it spent, and the plain XLM payment", () => {
-    // The operations of a landed `As XLM` send, as Horizon lists them.
-    const ops = [
-      {
-        type: "path_payment_strict_send",
-        amount: "223.5259795",
-        asset_type: "native",
-        source_amount: "24.9403183",
-        source_asset_code: "USDC",
-      },
-      { type: "payment", amount: "9982.8221210", asset_type: "native" },
-    ];
-    expect(exchangeReceived(ops, DEPLOYMENT.assets.usdcIssuer)).toEqual({
-      xlm: 102_063_481_005n,
-      usdc: 0n,
-    });
+describe("the camp's address and the pass's ceiling", () => {
+  it("is computed from the keys; another address from the server is an error, not a camp", async () => {
+    const { chain } = setup([]);
+    const own = campAddress(Networks.TESTNET, campConfig.factory, owner);
+    const read = vi.spyOn(chain.chain, "read").mockResolvedValue(own);
+    expect(await chain.campAddress()).toBe(own);
+    read.mockResolvedValue(CAMP);
+    await expect(chain.campAddress()).rejects.toThrow("wrong camp address");
   });
 
-  it("counts USDC of this deployment's issuer only", () => {
-    const usdc = (issuer: string) => ({
-      type: "payment",
-      amount: "5.0000000",
-      asset_type: "credit_alphanum4",
-      asset_code: "USDC",
-      asset_issuer: issuer,
-    });
-    const other = Keypair.random().publicKey();
-    expect(
-      exchangeReceived(
-        [usdc(DEPLOYMENT.assets.usdcIssuer), usdc(other)],
-        DEPLOYMENT.assets.usdcIssuer,
-      ),
-    ).toEqual({ xlm: 0n, usdc: 50_000_000n });
+  it("follows the practice pool on the practice site, with no warning", async () => {
+    const { chain } = setup([]);
+    vi.spyOn(chain.chain, "read").mockResolvedValue([11_000_000n, 10_000_000n]);
+    expect(await chain.defaultCeiling()).toEqual({ ceiling: 11_330_000n, warn: null });
   });
 });
 

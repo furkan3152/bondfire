@@ -15,15 +15,17 @@
  * JS SDK's SEP-29 check stays on. With `--to` every bond in the entry wallet
  * is offered for sale, also bonds an earlier run left there. See
  * docs/EXIT.md for every option and for the equivalent raw `stellar` CLI
- * calls.
+ * calls. The exit code is 1 when nothing was moved or sent.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { Asset, Keypair, StrKey, type Horizon } from "@stellar/stellar-sdk";
 
 import {
+  CampAddressError,
   Chain,
   EntryWallet,
   ExitUsageError,
+  MaybeLandedError,
   MemoryEntryStore,
   NETWORKS,
   NothingToSendError,
@@ -34,6 +36,7 @@ import {
   isMuxedAddress,
   calls,
   entryKeypair,
+  exitNetwork,
   freshNav,
   keypairSigner,
   memoRequiredFromData,
@@ -51,6 +54,7 @@ import {
   u128,
   u32,
   type CampConfig,
+  type EntryNetwork,
   type ExitOptions,
   type TrustAsset,
 } from "../packages/core/src/index.ts";
@@ -60,6 +64,7 @@ import {
   bondName,
   directTransferProblem,
   dryRunSend,
+  recoveryFileOrigin,
   wordsFromFile,
   type ClassicAsset,
 } from "./exit-input.ts";
@@ -99,16 +104,17 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function fromFile(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    throw new ExitUsageError(`Cannot read ${path}. Nothing was read.`);
+  }
+}
+
 /** The camp words and the fee source's secret, from files or standard input. */
 async function readSecrets(o: ExitOptions): Promise<{ words: string[]; feeKey: string | null }> {
   const needFeeKey = o.feeSource !== null;
-  const fromFile = (path: string) => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      throw new ExitUsageError(`Cannot read ${path}. Nothing was read.`);
-    }
-  };
   const wordsInStdin = o.wordsFile === null;
   const feeInStdin = needFeeKey && o.feeSourceKeyFile === null;
   const stdin =
@@ -138,9 +144,17 @@ async function main(): Promise<void> {
   ) {
     throw new ExitUsageError("--to is not a valid Stellar address. Nothing was sent.");
   }
-  const deployment = loadDeployment(o.network, o.record);
+  // The keys, the camp and the deployment all depend on the network the recovery file names.
+  const origin = recoveryFileOrigin(o.wordsFile === null ? "" : fromFile(o.wordsFile));
+  const network = exitNetwork(o, origin.network);
+  const deployment = loadDeployment(network, o.record);
+  if (origin.factory !== null && origin.factory !== deployment.contracts.factory) {
+    throw new ExitUsageError(
+      `The recovery file is for another Bondfire deployment (factory ${origin.factory}). Nothing was read.`,
+    );
+  }
   const chain = new Chain({
-    ...NETWORKS[o.network],
+    ...NETWORKS[network],
     ...(o.rpcUrl === null ? {} : { rpcUrl: o.rpcUrl }),
     ...(o.horizonUrl === null ? {} : { horizonUrl: o.horizonUrl }),
   });
@@ -164,7 +178,7 @@ async function main(): Promise<void> {
 
   const { words, feeKey } = await readSecrets(o);
   const seed = wordsToSeed(words);
-  const entry = entryKeypair(seed, o.network);
+  const entry = entryKeypair(seed, network);
   if (o.writeEntryKey !== null) {
     // A new file only (never overwritten), readable by its owner alone; the key is never printed.
     writeFileSync(o.writeEntryKey, `${entry.secret()}\n`, { mode: 0o600, flag: "wx" });
@@ -193,7 +207,7 @@ async function main(): Promise<void> {
   };
   const usdc: TrustAsset = { code: "USDC", issuer: deployment.assets.usdcIssuer };
   const ustryIssuer = deployment.assets.ustryIssuer;
-  if (o.network === "mainnet" && ustryIssuer === undefined) {
+  if (network === "mainnet" && ustryIssuer === undefined) {
     throw new Error("the mainnet deployment record has no USTRY issuer");
   }
   const ustry: TrustAsset | null =
@@ -201,13 +215,18 @@ async function main(): Promise<void> {
       ? null
       : { code: deployment.assets.ustryCode ?? "USTRY", issuer: ustryIssuer };
 
-  const keys = { mldsa: ownerMlDsa(seed, o.network), lms: ownerLms(seed, o.network) };
-  const salt = campSalt(seed, o.network);
-  const camp = await predictCamp(chain, campConfig.factory, keys, salt);
+  const keys = { mldsa: ownerMlDsa(seed, network), lms: ownerLms(seed, network) };
+  const salt = campSalt(seed, network);
+  const { camp, exists } = o.entryOnly
+    ? // Nothing of the camp is read or moved.
+      { camp: null, exists: false }
+    : await findCamp(chain, campConfig.factory, () =>
+        predictCamp(chain, campConfig.factory, keys, salt),
+      );
   const wallet = new EntryWallet(
     chain,
     {
-      network: o.network,
+      network,
       camp: campConfig,
       usdc,
       ustry,
@@ -228,21 +247,17 @@ async function main(): Promise<void> {
     new MemoryEntryStore(),
   );
 
-  out(`network        ${o.network}`);
+  out(`network        ${network}`);
   out(`entry wallet   ${entry.publicKey()} (not post-quantum)`);
-  out(`camp           ${camp}`);
+  if (camp !== null) out(`camp           ${camp}`);
 
   const bond = bondName(deployment.assets.ustryLabel);
-  const link = (hash: string) => txLink(o.network, hash);
+  const link = (hash: string) => txLink(network, hash);
   // What goes from the camp to the entry wallet in this run (planned, in a dry run).
-  let fromCamp: CampMove = { bonds: 0n, usdc: 0n, xlm: 0n };
-  if (!o.entryOnly) {
-    const exists = await chain.rpc
-      .getContractWasmByContractId(camp)
-      .then(() => true)
-      .catch(() => false);
+  let fromCamp: CampMove = { bonds: 0n, usdc: 0n, xlm: 0n, moved: false };
+  if (camp !== null) {
     if (!exists) {
-      out("No camp is deployed for these words on this network.");
+      out(`No camp is deployed for these words on ${network}.${otherNetwork(o, origin, network)}`);
     } else {
       fromCamp = await campOut(o, chain, wallet, camp, campConfig, usdc, ustry, bond, link);
     }
@@ -250,6 +265,9 @@ async function main(): Promise<void> {
 
   if (o.to === null || o.memo === null) {
     if (o.dryRun) out("Dry run: nothing was signed or sent.");
+    else if (!fromCamp.moved) out("Nothing was moved.");
+    if (!fromCamp.moved) process.exitCode = 1;
+    else if (o.dryRun) return;
     else if (o.direct !== null) out(`Done. The money is at ${o.direct}.`);
     else out("Done. The money is in your entry wallet.");
     return;
@@ -268,12 +286,12 @@ async function main(): Promise<void> {
   let plannedSale: bigint | null = null;
   if (bonds > 0n) {
     const nav =
-      o.network === "mainnet"
+      network === "mainnet"
         ? await readMainnetNav()
             .then((n) => freshNav(n, Math.floor(Date.now() / 1000)))
             .catch(() => null)
         : null;
-    const min = saleMinimum(o.network, bonds, await poolQuote(chain, campConfig, bonds), nav);
+    const min = saleMinimum(network, bonds, await poolQuote(chain, campConfig, bonds), nav);
     if (min.atLeast === null) {
       out(`Kept as ${bond}: ${min.reason === "navUnavailable" ? "NAV unavailable" : "no quote"}.`);
     } else {
@@ -299,7 +317,7 @@ async function main(): Promise<void> {
   }
 
   const memo = o.memo.type === "none" ? "none" : o.memo.value;
-  const as = o.asUsdc ? "as USDC" : "as XLM";
+  const as = o.asUsdc ? "as USDC" : "(converted to XLM first)";
   if (o.dryRun) {
     // Nothing has moved yet: count what the steps above would bring into the entry wallet.
     const now = await wallet.exchangeSendAmounts().catch((error: unknown) => {
@@ -310,6 +328,7 @@ async function main(): Promise<void> {
     if (plan.usdc === 0n && plan.xlm === 0n) {
       out("Nothing to send: the entry wallet keeps its reserve and fee float.");
       out("Dry run: nothing was signed or sent.");
+      process.exitCode = 1;
       return;
     }
     out(
@@ -323,13 +342,36 @@ async function main(): Promise<void> {
   out(
     `send           ${amount(amounts.usdc)} USDC ${as} + ${amount(amounts.xlm)} XLM to ${o.to}, memo ${memo}`,
   );
-  const sent = await wallet.sendToExchange({
-    destination: o.to,
-    memo: o.memo.type === "none" ? "" : o.memo.value,
-    noMemo: o.memo.type === "none",
-    asXlm: !o.asUsdc,
-  });
-  out(`sent           ${link(sent.hash)}`);
+  try {
+    const sent = await wallet.sendToExchange({
+      destination: o.to,
+      memo: o.memo.type === "none" ? "" : o.memo.value,
+      noMemo: o.memo.type === "none",
+      asXlm: !o.asUsdc,
+    });
+    const usdcPaid = sent.paid.usdc > 0n ? `${amount(sent.paid.usdc)} USDC and ` : "";
+    out(`sent           ${usdcPaid}${amount(sent.paid.xlm)} XLM  ${link(sent.hash)}`);
+  } catch (error) {
+    if (!(error instanceof MaybeLandedError)) throw error;
+    // Never sent again without knowing: the ledger says what became of it.
+    const landed = await wallet.landedAfterAll(error.hash);
+    if (landed !== true) {
+      throw new Error(
+        landed === null
+          ? `no answer to the send: it may or may not have gone through. Open ${link(error.hash)} before running this again.`
+          : `the send failed on the ledger; the money is in your entry wallet (${link(error.hash)}).`,
+        { cause: error },
+      );
+    }
+    out(`sent           (its answer was lost; it is on the ledger)  ${link(error.hash)}`);
+  }
+  // The send is done: a balance that cannot be read now is not a failure of it.
+  const left = await wallet.account().catch(() => null);
+  if (left !== null) {
+    out(
+      `stays          ${amount(left.xlm)} XLM in the entry wallet: its reserve, the fee float${o.asUsdc ? "" : " and what the conversion brought above its minimum"}`,
+    );
+  }
   if (keptBonds > 0n) {
     out(
       `stays          ${amount(keptBonds)} ${bond} in the entry wallet. Run the same command later to sell them, or see docs/EXIT.md (--write-entry-key).`,
@@ -359,11 +401,45 @@ async function poolQuote(chain: Chain, cfg: CampConfig, bonds: bigint): Promise<
   }
 }
 
+/**
+ * The camp's address and whether it is deployed, by the factory's record. A
+ * server that does not answer is an error, never `No camp`: the savings are
+ * where they were.
+ */
+async function findCamp(
+  chain: Chain,
+  factory: string,
+  address: () => Promise<string>,
+): Promise<{ camp: string; exists: boolean }> {
+  try {
+    const camp = await address();
+    return { camp, exists: (await chain.read(factory, "is_vault", [addr(camp)])) === true };
+  } catch (error) {
+    if (error instanceof CampAddressError) throw error;
+    throw new Error(
+      `the camp could not be read from ${chain.network.rpcUrl} (${error instanceof Error ? error.message.slice(0, 200) : String(error)}). This says nothing about your savings. Nothing was moved. Try again, or name another server with --rpc <url>.`,
+      { cause: error },
+    );
+  }
+}
+
+/** A hint when neither `--network` nor a recovery file said which network these words are for. */
+function otherNetwork(
+  o: ExitOptions,
+  origin: { network: string | null },
+  network: EntryNetwork,
+): string {
+  if (o.network !== null || origin.network !== null) return "";
+  return ` Nothing named the network: ${network} was assumed. For a mainnet camp add --network mainnet.`;
+}
+
 /** What moves from the camp into the entry wallet (zero for a direct transfer). */
 interface CampMove {
   bonds: bigint;
   usdc: bigint;
   xlm: bigint;
+  /** Whether anything left the camp (or would, in a dry run), to the entry wallet or elsewhere. */
+  moved: boolean;
 }
 
 /**
@@ -433,9 +509,13 @@ async function campOut(
       const b = balances.find((x) => x.token === token);
       return o.direct !== null || b === undefined || isFrozen(b) ? 0n : b.amount;
     };
-    return { bonds: planned(cfg.ustry), usdc: planned(cfg.usdc), xlm: planned(xlmSac) };
+    return {
+      ...{ bonds: planned(cfg.ustry), usdc: planned(cfg.usdc), xlm: planned(xlmSac) },
+      moved: balances.some((b) => b.amount > 0n && !isFrozen(b)),
+    };
   }
 
+  let moved = false;
   let movedBonds = 0n;
   for (const b of balances) {
     if (b.amount === 0n || isFrozen(b)) continue;
@@ -449,6 +529,7 @@ async function campOut(
       out(
         `moved          ${amount(b.amount)} ${b.name}, LMS leaf ${String(r.leaf)}  ${link(r.result.hash)}`,
       );
+      moved = true;
       if (b.token === cfg.ustry && o.direct === null) movedBonds = b.amount;
     } catch (error) {
       if (error instanceof PreflightError) throw error;
@@ -460,7 +541,7 @@ async function campOut(
       );
     }
   }
-  return { bonds: movedBonds, usdc: 0n, xlm: 0n };
+  return { bonds: movedBonds, usdc: 0n, xlm: 0n, moved };
 }
 
 main().catch((error: unknown) => {

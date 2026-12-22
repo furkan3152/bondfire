@@ -38,6 +38,11 @@
     "address": "CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF",
     "wasmHash": "5700be217a7b5d91324bdc529fd1e8047c275647c9c576aaa5a2ca46f64fd04a"
   },
+  "xlmPrice": {
+    "feed": "CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF",
+    "asset": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+    "maxAgeSeconds": 3600
+  },
   "assetList": "https://api.stellar.expert/explorer/public/asset-list/top50",
   "maxWeeklyLimit": "1000000000"
 }
