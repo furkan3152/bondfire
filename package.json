@@ -44,5 +44,9 @@
     "vitest": "5.1.2",
     "@playwright/test": "1.63.0",
     "@axe-core/playwright": "4.14.1"
+  },
+  "overrides": {
+    "axios": "1.21.1",
+    "es-toolkit": "1.53.2"
   }
 }
