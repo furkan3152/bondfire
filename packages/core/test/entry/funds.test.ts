@@ -86,10 +86,12 @@ describe("funding minimum N (decision 27)", () => {
     expect(fundingMinimum("mainnet")).toBeGreaterThan(fundingMinimum("testnet"));
   });
 
-  it("mainnet asks for 7 XLM, from the dry-run estimate, labelled as one", () => {
+  it("mainnet asks for 7 XLM and covers the maximum fees of the first mainnet camp", () => {
     // 1 + 1 (USDC and USTRY) + 3 + 0.4603 + 0.5726 = 6.0329 -> 7 XLM.
     expect(fundingMinimum("mainnet")).toBe(7n * UNIT);
-    expect(OWNER_RENT.mainnet.source).toMatch(/estimate/);
+    // Deploy a4c3a2f3...3bc7 and grant 0c6367e6...a56d, 22 Dec 2026: their maximum fees.
+    expect(OWNER_RENT.mainnet.deploy).toBeGreaterThanOrEqual(4_580_566n);
+    expect(OWNER_RENT.mainnet.grant).toBeGreaterThanOrEqual(6_619_797n);
   });
 
   it("deploy_waits_until_balance_reaches_n", () => {
