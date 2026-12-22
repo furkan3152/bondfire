@@ -18,6 +18,7 @@ import {
   readCommit,
   readKeeperMode,
   readLastLoop,
+  paidOverNav,
   readOutcomes,
   readRogue,
   refusalCode,
@@ -340,5 +341,36 @@ describe("practice refusals", () => {
     for (const s of [t.practiceFailed, t.practiceUnreachable, t.practiceUnreadable]) {
       expect(s).not.toMatch(/Stellar|Nothing was/);
     }
+  });
+});
+
+describe("what is said under a buy", () => {
+  const bought = (quote_price?: unknown) => ({
+    camp: "C",
+    result: "bought" as const,
+    record: {
+      record: {
+        amount: "20000000",
+        decider: "rule",
+        cause: null,
+        note: null,
+        inputs: { quote_price },
+      },
+    },
+  });
+  const NAV = 10_843_520n;
+
+  it("explains a lower total only when the buy paid more than the NAV", () => {
+    expect(paidOverNav(bought("10862000"), NAV)).toBe(true);
+    // A dip buy, and a regular one under the NAV, raise the total.
+    expect(paidOverNav(bought("10560600"), NAV)).toBe(false);
+    expect(paidOverNav(bought(String(NAV)), NAV)).toBe(false);
+  });
+
+  it("claims nothing when a price is not known", () => {
+    expect(paidOverNav(bought("10862000"), null)).toBe(false);
+    expect(paidOverNav(bought(), NAV)).toBe(false);
+    expect(paidOverNav(bought(10_862_000), NAV)).toBe(false);
+    expect(paidOverNav({ camp: "C", result: "waited" }, NAV)).toBe(false);
   });
 });

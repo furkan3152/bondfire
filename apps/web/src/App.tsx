@@ -58,6 +58,7 @@ import {
   recoveryFileProblem,
   type RecoveryFile,
 } from "./ui/home.ts";
+import { planText, renewLine, woodLasts } from "./ui/plan.ts";
 import {
   addReceipt,
   browserStorage,
@@ -444,10 +445,14 @@ export function App() {
     ) {
       // Sweeps start once the first pass, signed with the re-opened file's keys, has landed.
       const attempt = { xlm: view.entry.xlm, usdc: entryUsdc };
-      void run(t.sweeping, async () => {
+      // Often there is nothing to carry (only the reserve and a margin are left): the wood is
+      // announced once a transaction moves it.
+      void run(t.readingCamp, async () => {
         lastOwnMove.current = Date.now();
         try {
-          const r = await chain.convertAndSweep(camp);
+          const r = await chain.convertAndSweep(camp, null, () => {
+            setBusy(t.sweeping);
+          });
           lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
           if (r.sweep) {
             store(`bondfire:swept:${camp}`, 1);
@@ -486,6 +491,7 @@ export function App() {
 
   async function create() {
     setBusy("…");
+    setError(null);
     try {
       // A browser that already holds a camp (another tab made one) opens it instead.
       if (await loadCamp(NETWORK)) {
@@ -543,9 +549,11 @@ export function App() {
         setError(
           problem === "notAKey"
             ? t.notAKey
-            : problem === "otherDeployment"
-              ? t.otherDeployment
-              : t.damagedKey,
+            : problem === "otherNetwork"
+              ? t.otherNetwork
+              : problem === "otherDeployment"
+                ? t.otherDeployment
+                : t.damagedKey,
         );
         return;
       }
@@ -794,6 +802,8 @@ export function App() {
               busy={busy !== null}
               error={error}
               onStart={() => {
+                // A wrong key file tried before says nothing about a new camp.
+                setError(null);
                 if (PRACTICE) void create();
                 else setPhase("risk");
               }}
@@ -809,6 +819,9 @@ export function App() {
                 nextRun={nextRun}
                 loopRunning={loopRunning}
                 paused={paused}
+                onRenew={() => {
+                  openSheet("pass");
+                }}
                 onRetry={() => {
                   setChainTry((n) => n + 1);
                   void refresh();
@@ -1058,13 +1071,28 @@ function Numbers(props: {
   nextRun: number | null;
   loopRunning: boolean;
   paused: boolean;
+  onRenew: () => void;
   onRetry: () => void;
 }) {
   const { view, t } = props;
+  // The toast and the entry wallet's tip sit under the last of these lines, however many there are.
+  const box = useRef<HTMLDivElement>(null);
+  const loading = view === null;
+  useEffect(() => {
+    const el = box.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      document.documentElement.style.setProperty("--nh", `${String(el.offsetHeight)}px`);
+    });
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+    };
+  }, [loading]);
   if (!view) {
     // Loading shows grey bars, never 0; a failed first read says so, with a retry.
     return (
-      <div className="numbers">
+      <div className="numbers" ref={box}>
         <div className="bars" aria-busy="true" role="img" aria-label={t.loading}>
           <span className="bar big" />
           <span className="bar mid" />
@@ -1083,8 +1111,10 @@ function Numbers(props: {
     );
   }
   const value = campValue(view);
+  const lasts = woodLasts(view, t);
+  const remind = renewLine(view, t);
   return (
-    <div className="numbers">
+    <div className="numbers" ref={box}>
       <a
         className={value === null ? "big na" : "big"}
         href={`${EXPLORER}/contract/${view.camp}`}
@@ -1105,6 +1135,15 @@ function Numbers(props: {
       <span className="small">
         {nextBuy(view, t, props.nextRun, props.loopRunning, props.paused)}
       </span>
+      {view.keeper !== null && view.keeper.state !== "ended" && (
+        <span className="small">{planText(view.keeper, t)}</span>
+      )}
+      {lasts !== null && <span className="small">{lasts}</span>}
+      {remind !== null && (
+        <button type="button" className="link small" onClick={props.onRenew}>
+          {remind}
+        </button>
+      )}
       {props.stale !== null && (
         <button type="button" className="link small" onClick={props.onRetry}>
           {t.updated(Math.floor((Date.now() - props.stale) / 60_000))}

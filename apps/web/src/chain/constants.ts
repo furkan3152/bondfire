@@ -8,10 +8,12 @@ import {
   FEE_FLOAT,
   TESTNET_CONVERT_MAX,
   UNIT,
-  LEDGERS_PER_DAY,
   entryTrustlineCount,
   fundingMinimum,
+  type BuyHistory,
   type PassState,
+  type Plan,
+  type PlanBuy,
 } from "@bondfire/core/entry";
 
 import { NETWORK } from "../env.ts";
@@ -46,11 +48,7 @@ export const CAMP_LIMIT = CAMP_CAP[NETWORK];
 export const CARRY_MAX =
   NETWORK === "testnet" && TESTNET_CONVERT_MAX < CAMP_LIMIT ? TESTNET_CONVERT_MAX : CAMP_LIMIT;
 
-/** The keeper's spending window and the swap guard's wait after a buy: 7 days (vault `PERIOD`). */
-export const KEEPER_PERIOD = 7 * LEDGERS_PER_DAY;
-
-export interface KeeperPass {
-  weeklyLimit: bigint;
+export interface KeeperPass extends Plan {
   maxPrice: bigint;
   validUntil: number;
   agentKeyHash: string;
@@ -63,6 +61,8 @@ export interface CampView {
   ledger: number;
   /** The network's time (Unix ms) when `ledger` was read; ledgers turn into dates from it. */
   ledgerAt: number;
+  /** Seconds per ledger, measured over the last day (5 when it cannot be read). */
+  pace: number;
   /**
    * The entry wallet. `read` is false when Horizon could not be read: the
    * amounts are then unknown (shown as such), never zero, and nothing
@@ -80,9 +80,13 @@ export interface CampView {
   fuel: bigint;
   bonds: bigint;
   keeper: KeeperPass | null;
-  remaining: bigint | null;
-  /** When the spending window has room for a 1 USDC buy again (Unix ms), if it has none now. */
-  reopensAt: number | null;
+  /** The buys the spending limit has recorded for this pass. */
+  planBuys: PlanBuy[];
+  /**
+   * What decides when a new pass may first buy; null when it could not be
+   * read, and then no pass is signed.
+   */
+  history: BuyHistory | null;
   nextLeaf: number;
   buys: number;
   /** The ledger of the keeper's last buy (0 when none). */

@@ -3,7 +3,7 @@
  * the line under the bonds, the wait between automatic steps, and the
  * recovery file's checks. Loaded with the first paint.
  */
-import { ledgerDate } from "@bondfire/core/entry";
+import { MIN_AMOUNT, ledgerDate, nextRegularBuy } from "@bondfire/core/entry";
 
 import type { CampView } from "../chain/constants.ts";
 import { DEPLOYMENT, NETWORK } from "../env.ts";
@@ -26,8 +26,11 @@ export interface RecoveryFile {
 /** Whether a parsed file has the recovery file's shape for this network and deployment. */
 export function recoveryFileProblem(
   raw: Partial<Record<keyof RecoveryFile, unknown>>,
-): "notAKey" | "otherDeployment" | "damaged" | null {
-  if (raw.app !== "bondfire" || raw.network !== NETWORK) return "notAKey";
+): "notAKey" | "otherNetwork" | "otherDeployment" | "damaged" | null {
+  if (raw.app !== "bondfire") return "notAKey";
+  if (raw.network !== NETWORK) {
+    return raw.network === "testnet" || raw.network === "mainnet" ? "otherNetwork" : "notAKey";
+  }
   if (raw.factory !== undefined && raw.factory !== DEPLOYMENT.contracts.factory) {
     return "otherDeployment";
   }
@@ -78,29 +81,36 @@ export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint |
 
 /**
  * The line under the bonds, from values the chain or the service report:
- * `next buy` with the day the spending window reopens when the week's limit
- * is spent; otherwise, while the service's keeper run is going, that it is
- * running (a run over every camp takes minutes, so the countdown restarts
- * long before this camp's turn; nothing is announced while the service says
- * it is not buying), else the minutes to its next run when it
+ * `add wood` when the camp holds too little USDC for any buy, whatever else
+ * is true of the pass, `next buy` with the day of the next regular buy when
+ * this period's are made (core `nextRegularBuy`), and, when the pass ends before that day, that it
+ * needs a renewal first; otherwise, while the service's keeper run is going,
+ * that it is running (a run over every camp takes minutes, so the countdown
+ * restarts long before this camp's turn; nothing is announced while the
+ * service says it is not buying), else the minutes to its next run when it
  * says (a run, not a promised buy: the run may still skip the camp), else
  * no number.
  */
 export function nextBuy(
-  v: Pick<CampView, "keeper" | "fuel" | "remaining" | "reopensAt" | "ledger" | "ledgerAt">,
+  v: Pick<CampView, "keeper" | "fuel" | "planBuys" | "ledger" | "ledgerAt" | "pace">,
   t: T,
   nextRun: number | null,
   running = false,
   paused = false,
 ): string {
+  const day = (ledger: number) => dayDate(ledgerDate(ledger, v.ledger, v.ledgerAt, v.pace));
   if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
   if (v.keeper.state === "ended") return `${t.nextBuy} · ${t.passEndedShort}`;
-  if (v.keeper.state === "notYet" && v.keeper.notBefore !== null) {
-    return `${t.nextBuy} · ${t.passStartsShort(dayDate(ledgerDate(v.keeper.notBefore, v.ledger, v.ledgerAt)))}`;
+  const starts = v.keeper.state === "notYet" ? v.keeper.notBefore : null;
+  if (v.fuel < MIN_AMOUNT) {
+    return `${t.nextBuy} · ${starts === null ? t.needWood : t.needWoodBefore(day(starts))}`;
   }
-  if (v.fuel < 10_000_000n) return `${t.nextBuy} · ${t.needWood}`;
-  if (v.remaining !== null && v.remaining < 10_000_000n) {
-    return `${t.nextBuy} · ${v.reopensAt === null ? t.onNextRun : t.limitReopens(dayDate(v.reopensAt))}`;
+  if (starts !== null) return `${t.nextBuy} · ${t.passStartsShort(day(starts))}`;
+  const next = nextRegularBuy(v.keeper, v.planBuys, v.ledger);
+  if (next.ledger > v.ledger) {
+    const late = next.ledger >= v.keeper.validUntil;
+    const when = day(next.ledger);
+    return `${t.nextBuy} · ${late ? t.afterRenewal(when) : next.dip ? t.orOnDip(when) : when}`;
   }
   if (paused) return `${t.nextBuy} · ${t.keeperPausedShort}`;
   if (running) return t.keeperRunningNow;
@@ -146,7 +156,7 @@ export function woodLines(
   if (a.campExists) return [a.testnet ? t.laterXlmTest : t.laterXlm(a.carry)];
   return [
     t.sendAtLeast(a.minimum),
-    t.firstXlm(a.minimum, a.keeps),
-    a.testnet ? t.aboveFirstTest(a.carry) : t.aboveFirst(a.carry),
+    a.testnet ? `${t.firstXlm(a.minimum, a.keeps)} ${t.testFees}` : t.firstXlm(a.minimum, a.keeps),
+    a.testnet ? t.aboveFirstTest(a.minimum, a.carry) : t.aboveFirst(a.carry),
   ];
 }

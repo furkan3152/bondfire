@@ -13,6 +13,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const practice = Boolean(process.env["PRACTICE_URL"]);
+const REBALANCE = "/api/practice/rebalance";
+const HOSTED = "https://bondfire-practice.onrender.com";
 
 async function axe(page: Page, where: string) {
   // @axe-core/playwright types a newer Page; the API it calls is the same in 1.63.
@@ -38,6 +40,13 @@ async function hold(page: Page, scope: Page | Locator) {
 test("judge path on testnet", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
+  // A pass is signed only once the practice service has moved the pool to its target. The
+  // static build has no such route, so there the hosted service is asked.
+  if (!practice) {
+    await page.route(`**${REBALANCE}`, async (route) => {
+      await route.fulfill({ response: await route.fetch({ url: HOSTED + REBALANCE }) });
+    });
+  }
 
   await page.goto("/");
   await expect(page.getByText("Save in US Treasuries.")).toBeVisible();
@@ -74,14 +83,32 @@ test("judge path on testnet", async ({ page }) => {
   // 3. The keeper's pass, then conversion and sweep with no tap.
   const pass = page.getByRole("dialog", { name: "Keeper's pass" });
   await expect(pass).toBeVisible({ timeout: 180_000 });
+  // The sheet opens at its top, with the first choice in view, while the camp's line still shows.
+  await expect(pass.getByText("Fire lit: camp made.")).toBeAttached();
+  await expect(pass.getByText("How often")).toBeInViewport({ ratio: 1 });
   await axe(page, "keeper's pass");
-  await pass.getByRole("radio", { name: "$10" }).click();
+  // It starts from every week, $10, dip buying off; another plan is chosen and signed here.
+  await expect(pass.getByRole("radio", { name: "Every week" })).toBeChecked();
+  await expect(pass.getByRole("radio", { name: "$10" })).toBeChecked();
+  const dip = pass.getByRole("switch", { name: "Buy the dip" });
+  await expect(dip).not.toBeChecked();
+  await pass.getByRole("radio", { name: "Every day" }).click();
+  await pass.getByRole("radio", { name: "$2" }).click();
+  await dip.check();
+  await expect(pass.getByText(/^First buy: can come at/)).toBeVisible();
+  // An amount outside the chain's bounds cannot be signed.
+  await pass.getByRole("radio", { name: "Other" }).click();
+  await pass.getByRole("textbox", { name: "Whole dollars" }).fill("8");
+  await expect(pass.getByRole("button", { name: "Hold to sign" })).toBeDisabled();
+  await axe(page, "keeper's pass: amount refused");
+  await pass.getByRole("radio", { name: "$2" }).click();
+  await axe(page, "keeper's pass: every day with the dip");
   await hold(page, pass);
   const signing = page.getByRole("dialog", { name: "You are signing" });
   // On a failure, name what the app said: the pass sheet's and the page's alert lines.
   await test.step("first pass signed", async () => {
     try {
-      await expect(signing.getByText("Up to $10 a week")).toBeVisible();
+      await expect(signing.getByText("Up to $2 a day, and one more $2 on a dip")).toBeVisible();
       await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
       // The signing moment names both post-quantum schemes.
       await expect(
@@ -109,6 +136,10 @@ test("judge path on testnet", async ({ page }) => {
   await expect(page.getByText(/(next buy|keeper's next run) · /)).toBeVisible({
     timeout: 120_000,
   });
+
+  // Home shows the signed plan and how long the wood lasts.
+  await expect(page.getByText("Up to $2 a day, and one more $2 on a dip")).toBeVisible();
+  await expect(page.getByText(/^\$\d+\.\d{2} lasts \d+ more buys?$/)).toBeVisible();
 
   // The gift page for this camp: its own page, no keys, wallets labelled honestly.
   const campHref = await page.locator(".numbers .big").getAttribute("href");

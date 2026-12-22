@@ -13,7 +13,8 @@ import { ledgerDate } from "@bondfire/core/entry";
 import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/decode.ts";
 import { P } from "../scene/art.ts";
 import type { KeyWorker } from "../worker/client.ts";
-import { PixelIcon, fullDate, priceCap, short, usd } from "./common.tsx";
+import { PixelIcon, WithAddresses, fullDate, priceCap, short, usd } from "./common.tsx";
+import { planText } from "./plan.ts";
 import type { T } from "./strings.ts";
 
 /** A fee in stroops as XLM with four decimals, in integers. */
@@ -31,6 +32,8 @@ const ON = { d: P.wdD, a: P.snH, b: P.ice };
 export interface LedgerClock {
   ledger: number;
   ledgerAt: number;
+  /** Seconds per ledger, measured. */
+  pace: number;
 }
 
 export function lines(d: Decoded, t: T, clock: LedgerClock): string[] {
@@ -44,11 +47,11 @@ export function lines(d: Decoded, t: T, clock: LedgerClock): string[] {
     if (d.exchange) out.push(t.goesTo(short(d.exchange.destination), d.exchange.memo));
     return out;
   }
-  // The date the chain enforces: ledgers at the contracts' pace from the network's time.
-  const until = ledgerDate(d.validUntil, clock.ledger, clock.ledgerAt);
+  // The ledger the chain enforces, dated from the network's time at the measured pace.
+  const until = ledgerDate(d.validUntil, clock.ledger, clock.ledgerAt, clock.pace);
   return [
     t.keeperMayBuy,
-    t.upTo(String(d.weekly / 10_000_000n)),
+    planText(d.plan, t),
     t.paysAtMost(priceCap(d.maxPrice)),
     t.until(fullDate(until)),
     t.cantWithdraw,
@@ -150,7 +153,9 @@ function SignSheet(props: {
           <>
             <ul className="card lines">
               {[...lines(decoded, t, props.clock), ...(props.request.notes ?? [])].map((l) => (
-                <li key={l}>{l}</li>
+                <li key={l}>
+                  <WithAddresses text={l} />
+                </li>
               ))}
             </ul>
             {decoded.kind === "takeout" && <p className="muted">{t.planLines}</p>}

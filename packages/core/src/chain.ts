@@ -241,8 +241,22 @@ export async function retryRpc<T>(
  * the transaction hash. Its refusal still becomes an {@link RpcRefusedError}.
  */
 class RetryingRpcServer extends rpc.Server {
+  /** The newest ledger an answer about ledger entries or a simulation came from. */
+  newestLedger = 0;
+
+  /** Notes the ledger an answer came from. */
+  private seen<T>(answer: T): T {
+    const { latestLedger } = answer as { latestLedger?: unknown };
+    if (typeof latestLedger === "number") {
+      this.newestLedger = Math.max(this.newestLedger, latestLedger);
+    }
+    return answer;
+  }
+
   override _getLedgerEntries(...keys: xdr.LedgerKey[]) {
-    return retryRpc("getLedgerEntries", () => super._getLedgerEntries(...keys));
+    return retryRpc("getLedgerEntries", () => super._getLedgerEntries(...keys)).then((r) =>
+      this.seen(r),
+    );
   }
   override _getTransaction(hash: string) {
     return retryRpc("getTransaction", () => super._getTransaction(hash));
@@ -269,7 +283,9 @@ class RetryingRpcServer extends rpc.Server {
     return retryRpc("getHealth", () => super.getHealth());
   }
   override _simulateTransaction(...args: Parameters<rpc.Server["_simulateTransaction"]>) {
-    return retryRpc("simulateTransaction", () => super._simulateTransaction(...args));
+    return retryRpc("simulateTransaction", () => super._simulateTransaction(...args)).then((r) =>
+      this.seen(r),
+    );
   }
   override async _sendTransaction(...args: Parameters<rpc.Server["_sendTransaction"]>) {
     try {
@@ -285,20 +301,37 @@ const LEDGER_AHEAD_MAX = 36;
 /** The longest Horizon lag, in ledgers (an hour), that {@link Chain.signingLedger} allows for. */
 const HORIZON_LAG_MAX = 3_600 / LEDGER_SECONDS;
 
+/** Tries of a read whose answer is older than asked for, a second apart ({@link Chain.read}). */
+const BEHIND_TRIES = 15;
+
 export class Chain {
   readonly rpc: rpc.Server;
   readonly horizon: Horizon.Server;
   /** Network time minus device time, ms, and when it was read (device ms). */
   private clock: { offsetMs: number; readAt: number } | null = null;
   private fees: { inclusion: number; readAt: number } | null = null;
+  private readonly newest: () => number;
 
   constructor(
     readonly network: NetworkSettings,
     options: ChainOptions = {},
   ) {
     const allowHttp = options.allowHttp === true;
-    this.rpc = new RetryingRpcServer(network.rpcUrl, { allowHttp });
+    const server = new RetryingRpcServer(network.rpcUrl, { allowHttp });
+    this.rpc = server;
+    this.newest = () => server.newestLedger;
     this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp });
+  }
+
+  /**
+   * The newest ledger the RPC server has answered from. One address can be
+   * several servers, and a later answer can come from an older ledger (one in
+   * twelve did on the mainnet server on 22 Dec 2026), so a check that must see
+   * everything an earlier read could have seen names this ledger to
+   * {@link read}.
+   */
+  get newestLedger(): number {
+    return this.newest();
   }
 
   /**
@@ -570,12 +603,17 @@ export class Chain {
     return Math.max(30, maxTime - (await this.networkNow()) + 20);
   }
 
-  /** Read-only call: simulates `method` on `contract` and decodes the result. */
+  /**
+   * Read-only call: simulates `method` on `contract` and decodes the result.
+   * An answer from a ledger before `since` is not used: the read is made
+   * again every second, and throws when the server stays behind.
+   */
   async read(
     contract: string,
     method: string,
     args: xdr.ScVal[] = [],
     source?: string,
+    since = 0,
   ): Promise<unknown> {
     const from = source ?? Keypair.random().publicKey();
     const account = await this.accountForSimulation(from);
@@ -586,7 +624,14 @@ export class Chain {
       .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
       .setTimeout(30)
       .build();
-    const sim = await this.rpc.simulateTransaction(tx);
+    let sim = await this.rpc.simulateTransaction(tx);
+    for (let tries = 1; sim.latestLedger < since; tries++) {
+      if (tries >= BEHIND_TRIES) {
+        throw new Error(`the Stellar RPC server is behind ledger ${String(since)}`);
+      }
+      await new Promise((r) => setTimeout(r, 1_000));
+      sim = await this.rpc.simulateTransaction(tx);
+    }
     if (rpc.Api.isSimulationError(sim)) throw new Error(`${method} on ${contract}: ${sim.error}`);
     const ret = sim.result?.retval;
     return ret === undefined ? undefined : scValToNative(ret);

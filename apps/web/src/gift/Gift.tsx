@@ -16,7 +16,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import wallets from "../../../../config/wallets.json";
 import { DEPLOYMENT, EXPLORER } from "../env.ts";
 import type { Scene, SceneState } from "../scene/scene.ts";
-import { CopyButton, Sheet, arrowChoose, groups } from "../ui/common.tsx";
+import { CopyButton, Sheet, WithAddresses, arrowChoose, groups } from "../ui/common.tsx";
 import { Qr } from "../ui/qr.tsx";
 import { Stage } from "../ui/Stage.tsx";
 import { STRINGS as t } from "../ui/strings.ts";
@@ -257,7 +257,9 @@ export function Gift() {
                 <p className="muted">{t.varial}</p>
                 <p className="muted">{t.noExchange}</p>
                 <p className="muted">
-                  {t.campReceives(groups(DEPLOYMENT.assets.usdc).slice(0, 9))}
+                  <WithAddresses
+                    text={t.campReceives(groups(DEPLOYMENT.assets.usdc).slice(0, 9))}
+                  />
                 </p>
               </section>
             </>

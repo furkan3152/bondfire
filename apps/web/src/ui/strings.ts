@@ -9,8 +9,10 @@ const PRACTICE_STRINGS = {
   practiceHint: "no wallet needed",
   practice: "Practice camp",
   /** Testnet: what the app really carries in, once (packages/core TESTNET_CONVERT_MAX). */
-  aboveFirstTest: (max: string) =>
-    `On this test site, up to $${max} of the XLM above that becomes USDC in camp, once; the rest waits in your entry wallet.`,
+  aboveFirstTest: (n: string, max: string) =>
+    `On this test site, up to $${max} of the XLM above ${n} becomes USDC in camp, once; the rest waits in your entry wallet.`,
+  /** Testnet's rent price is its own and can be hundreds of times mainnet's (docs/COSTS.md). */
+  testFees: "Fees on the test network can be much higher than that; test wood brings plenty.",
   /** Testnet, once the camp exists: nothing more is carried in automatically. */
   laterXlmTest:
     "On this test site wood is carried into camp once; XLM you add now waits in your entry wallet.",
@@ -26,7 +28,7 @@ const PRACTICE_STRINGS = {
   notRunWhy:
     "Not run means the camp's balance cannot cover the request, so the pass is never reached. With bonds and USDC in camp (a $5 or $10 pass, after the keeper's first buy) all five run.",
   sendAwayBySpendingLimit:
-    "This week's allowance is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice camp before its first buy.",
+    "The allowance of this period is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice camp before its first buy.",
   /** Which of the camp's controls refused a rogue request (packages/practice rogue.ts). */
   refusedBy: {
     "spending limit": "by the spending limit (OpenZeppelin)",
@@ -51,11 +53,18 @@ const PRACTICE_STRINGS = {
       "The rogue keeper needs a keeper's pass for the published keeper.",
     /** The 409 above when the pass names the published keeper but has not started yet. */
     not_yet_valid:
-      "The rogue keeper needs a pass in force. This pass starts a week after the last buy.",
+      "The rogue keeper needs a pass in force. This pass has not started yet: its start date is above.",
     expired: "The rogue keeper needs a pass in force. This pass has ended: renew it.",
     rate_limited: "Too many practice requests from here. Try again in a minute.",
     busy: "The practice keeper is busy with other camps. Try again in a minute.",
   } as Record<string, string>,
+  /** The pass's price limit is taken from the practice pool's target, so the pool must be at it. */
+  poolOffTarget: PRACTICE_SITE
+    ? "The practice pool is not back at its usual price yet. Nothing was signed. Try again in a minute."
+    : "",
+  poolPriceUnknown: PRACTICE_SITE
+    ? "The practice service did not answer with a price. Nothing was signed. Try again in a minute."
+    : "",
   practiceRefused: "The practice service refused this request. Nothing was run.",
   practiceFailed: "The practice service failed. Check the camp before trying again.",
   practiceUnreachable: "Can't reach the practice service. Check the camp before trying again.",
@@ -65,6 +74,7 @@ const PRACTICE_STRINGS = {
     `Send XLM from your exchange to your entry wallet. On this test site up to $${max} of it becomes USDC and moves into your camp, once. The entry wallet is not post-quantum: money waits there on its way in and out.`,
   fineTestnet:
     "On this test site the bond is pUSTRY, a practice stand-in made by this project; USTRY is the mainnet asset.",
+  dipPractice: "Here its worth is the practice pool's target price.",
   notRefused: "Not refused",
   /** Not-run requests are counted apart: they never reached the pass, so they are not passes. */
   rogueSummary: (c: { refused: number; notRefused: number; notRun: number }) =>
@@ -116,6 +126,9 @@ export const STRINGS = {
   openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",
   otherCamp: "This file is for another camp.",
   notAKey: "This is not a Bondfire key file.",
+  otherNetwork: PRACTICE_SITE
+    ? "This key is for the real-money site (mainnet), not for this practice site. Keep the file safe."
+    : "This key is for the practice site (testnet), not for real money. Keep the file for that site.",
   damagedKey: "This key file is damaged: its 24 words do not check. Use another copy.",
   otherDeployment: "This key file is for another Bondfire deployment.",
   campExists:
@@ -137,6 +150,7 @@ export const STRINGS = {
   nextRun: "keeper's next run",
   noPass: "no pass",
   needWood: "add wood",
+  needWoodBefore: (d: string) => `add wood before ${d}`,
   navUnavailable: "NAV unavailable",
   sendAtLeast: (n: string) => `Send at least ${n} XLM from your exchange. No memo needed.`,
   /** What the first N XLM pay for, and what stays (packages/core fundingMinimum). */
@@ -160,14 +174,46 @@ export const STRINGS = {
   checkEnds: (a: string, b: string) => `Check the first and last 4 characters: ${a} … ${b}.`,
   varial: "Varial (formerly Freighter) can send to a camp address (read in its source).",
   keeperMayBuy: "Keeper may buy bonds",
-  noPassInForce: "No pass in force.",
+  howOften: "How often",
+  everyDay: "Every day",
+  everyWeek: "Every week",
+  everyMonth: "Every month",
+  howMuch: "How much each time",
+  otherAmount: "Other",
+  otherAmountLabel: "Whole dollars",
+  amountBounds: (min: string, max: string) => `A whole number from $${min} to $${max}.`,
+  dip: "Buy the dip",
+  /** What the switch does (packages/keeper: the second buy of a period). */
+  dipHow: "Buys once more when the pool sells the bond for less than it is worth.",
+  /** The chain cannot tell a dip buy from a regular one (vault module docs). */
+  dipChain: "The chain limits the total; it can't check for a dip.",
+  endsOn: "Ends",
+  /** When the chain lets the first buy of this pass happen (packages/core firstPossibleBuy). */
+  buyNow: (first: boolean) => `${first ? "First" : "Next"} buy: can come at the keeper's next run.`,
+  buyFrom: (first: boolean, d: string) => `${first ? "First" : "Next"} buy: not before ${d}.`,
+  firstBuyWhy: "A pass with another period waits, counted from the keeper's last buy.",
+  /** Another period after a buy: the pass runs shorter than it waits (vault: same terms keep the start). */
+  mostlyWaits: (from: string, to: string) =>
+    `No buys until ${from}, and this pass ends ${to}. You can renew it any day before that; renewing does not restart the wait.`,
+  capChanged: (p: string) =>
+    `The price went up: the pass would now pay at most $${p} a bond. Nothing was signed. Check it and hold again.`,
+  firstBuyUnknown: "Can't read when this pass could buy. Nothing is signed until it can be read.",
+  noEndLeft: "No end date is late enough for a buy.",
+  nextBuyOrDip: (d: string) => `Next buy: not before ${d}, or sooner on a dip.`,
+  firstBuyMoved:
+    "The keeper has just bought, so the dates changed. Nothing was signed. Check them and hold again.",
+  monthly: "A pass runs at most 31 days, so a monthly plan needs your signature once a month.",
+  passNow: "Your pass now",
+  passNext: "Renew or change it",
   /** The pool's price now (what the keeper pays), before signing a pass. */
   bondCosts: (p: string) => `A bond costs about $${p} today.`,
   /** The pass's ceiling follows the lower of the pool's price and the NAV (packages/core passCeiling). */
   poolOff:
     "The pool's price is more than 2% away from the bond's NAV. Your price cap follows the lower one; you can also wait.",
   poolNoNav: "The bond's NAV can't be read now, so the pool's price could not be compared with it.",
-  upTo: (usd: string) => `Up to $${usd} a week`,
+  upTo: (usd: string, period: "day" | "week" | "month") =>
+    `Up to $${usd} a ${period}${period === "month" ? " (30 days)" : ""}`,
+  andOneMore: (each: string, usd: string) => `${each}, and one more $${usd} on a dip`,
   paysAtMost: (p: string) => `Pays at most $${p} a bond`,
   until: (d: string) => `Until ${d}`,
   cantWithdraw: "Can't withdraw or send.",
@@ -194,9 +240,16 @@ export const STRINGS = {
   passEnded: (d: string) => `Ended ${d}. Renew to let the keeper buy again.`,
   passEndedShort: "pass ended",
   passStartsShort: (d: string) => `${d}, when the pass starts`,
-  /** A pass signed after a buy starts a week after that buy (swap guard `not_before`). */
+  /** A pass signed after a buy waits, counted from that buy (swap guard `not_before`). */
   newPassWaits: (d: string) =>
-    `After this, a new pass can buy from ${d}, a week after the last buy.`,
+    `If you send the keeper home, a new pass can buy from ${d} at the earliest.`,
+  /** Home: the plan, and what the wood in camp is enough for. */
+  lasts: (usd: string, n: number) => `$${usd} lasts ${String(n)} more ${n === 1 ? "buy" : "buys"}`,
+  /** Home: the pass ends within days. */
+  endsSoon: (d: string) => `Your pass ends ${d}. Renew it`,
+  endedRenew: "Your pass has ended. Renew it",
+  afterRenewal: (d: string) => `${d}, after you renew the pass`,
+  orOnDip: (d: string) => `${d}, or sooner on a dip`,
   readingPrice: "Reading the price…",
   leavesCamp: (b: string) => `Leaves camp: ${b} bonds`,
   soldAtLeast: (u: string) => `Sold for at least $${u}`,
@@ -309,8 +362,9 @@ export const STRINGS = {
     refused: "Stellar refused the transaction. Nothing was sent.",
     unknown: "Something failed. Check the camp before trying again.",
   },
+  /** The camp could not be read again: the figures shown are from the last read. */
   updated: (m: number) =>
-    m < 1 ? "Updated just now · Retry" : `Updated ${String(m)} min ago · Retry`,
+    `Can't reach Stellar. Last read ${m < 1 ? "just now" : `${String(m)} min ago`} · Retry`,
   menu: "Menu",
   proof: "Proof",
   riskMenu: "Risk",
@@ -318,9 +372,10 @@ export const STRINGS = {
   networkMenu: "Network",
   close: "Close",
   bought: (usd: string) => `Keeper bought $${usd} of bonds.`,
-  /** Why the camp total can dip right after a buy: it counts bonds at NAV, the buy paid the pool. */
-  dipNote:
-    "The total counts bonds at NAV; the keeper pays the pool's price, a little above it, so the total can dip after a buy.",
+  boughtDip: (usd: string) => `Keeper bought $${usd} of bonds on a dip.`,
+  /** After a buy over the NAV: the total counts bonds at NAV, the buy paid the pool. */
+  overNavNote:
+    "The total counts bonds at NAV; this buy paid the pool's price, a little above it, so the total went down a little.",
   ranNothing: "The keeper did nothing for this camp.",
   /** The model the service names on /healthz (`modelId`); without one, no name is claimed. */
   decidedModel: (id: string | null) => `Decided by: ${id ?? "the model"}`,
@@ -346,7 +401,10 @@ export const STRINGS = {
     other_agent: "the pass names another keeper",
     expired: "the pass has ended",
     not_yet_valid: "the pass is not in force yet",
-    below_min_buy: "less than $1 of USDC or of this week's limit is left",
+    bought_this_period: "this period's buy is already made",
+    history_unclear: "the last buy is still being recorded; the next run looks again",
+    no_dip: "the regular buy is made, and the pool's price is not low enough for a second one",
+    below_min_buy: "less than $1 of USDC or of this pass's limit is left",
     rpc_error: "Stellar could not be read; the next run tries again",
     run_budget: "this run's buys are used up; the next run goes on",
     price_above_cap: "price above your cap; nothing spent. Renew the pass to set a new cap",
@@ -384,7 +442,7 @@ export const STRINGS = {
     `Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your camp, up to the camp limit of $${cap}. The entry wallet is not post-quantum: money waits there on its way in and out.`,
   step2Title: "Keeper's pass",
   step2: (bond: string) =>
-    `Savings sit for years, so your camp's owner key is two post-quantum signatures, ML-DSA-65 and LMS. With them you sign a weekly amount, a price cap and an end date. Inside that limit, which the chain enforces, the keeper (an AI model or a fixed rule) buys ${bond} bonds. It can't withdraw or send.`,
+    `Savings sit for years, so your camp's owner key is two post-quantum signatures, ML-DSA-65 and LMS. With them you sign a plan: how often, how much, a price cap and an end date. Inside those limits, which the chain enforces, the keeper (an AI model or a fixed rule) buys ${bond} bonds. It can't withdraw or send.`,
   step3Title: "Take out",
   step3: (bond: string) =>
     `Sell for USDC or keep ${bond}. Between the camp and your exchange, money passes through your entry wallet (not post-quantum).`,
@@ -417,7 +475,6 @@ export const STRINGS = {
   away: (n: number) => `While you were away: ${String(n)} ${n === 1 ? "buy" : "buys"}.`,
   rejectedShort: "Rejected",
   onNextRun: "keeper's next run",
-  limitReopens: (day: string) => `${day}, when the weekly limit reopens`,
   noDecisionList: "Recent keeper decisions with their signature check are not shown here yet.",
   noRegistryNames: "Stellar Registry names are not shown here yet.",
   checkAll: "Check the contracts and the claims below yourself:",

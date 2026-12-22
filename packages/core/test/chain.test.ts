@@ -286,6 +286,19 @@ describe("refused RPC requests (the public testnet RPC refuses bursts)", () => {
     const sim = await withoutWaits(chain.rpc.simulateTransaction(bumpTx()));
     expect(rpc.Api.isSimulationError(sim) && sim.error).toBe("HostError: Error(Contract, #3002)");
     expect(methods).toEqual(["simulateTransaction", "simulateTransaction"]);
+    expect(chain.newestLedger).toBe(7);
+  });
+
+  it("the newest ledger an account read or a simulation came from is kept", async () => {
+    const chain = new Chain(local, { allowHttp: true });
+    const from = async (latestLedger: number) => {
+      rpcServer(0, { latestLedger, entries: [] });
+      // No such account here: the answer still names its ledger.
+      await expect(chain.rpc.getAccount(Keypair.random().publicKey())).rejects.toThrow();
+      return chain.newestLedger;
+    };
+    expect(await from(9)).toBe(9);
+    expect(await from(8)).toBe(9);
   });
 
   it("the last refusal is an Error that says what the server answered", async () => {
@@ -578,6 +591,43 @@ describe("time bounds from the network, not the device clock", () => {
     // 300 s of validity left, plus 20 one-second polls.
     expect(attempts).toBeGreaterThanOrEqual(319);
     expect(attempts).toBeLessThanOrEqual(321);
+  });
+});
+
+describe("a read that must not be older than an earlier one", () => {
+  const contract = StrKey.encodeContract(Buffer.alloc(32, 9));
+  /** A server whose simulations answer from `ledgers`, one after the other. */
+  function laggingChain(ledgers: number[]) {
+    vi.stubGlobal("setTimeout", (f: () => void) => {
+      queueMicrotask(f);
+      return 0;
+    });
+    const chain = new Chain(local, { allowHttp: true });
+    let i = 0;
+    Object.assign(chain.rpc, {
+      getAccount: (a: string) => Promise.resolve(new Account(a, "0")),
+      simulateTransaction: () => {
+        const ledger = ledgers[Math.min(i++, ledgers.length - 1)] ?? 0;
+        const retval = xdr.ScVal.scvU32(ledger);
+        return Promise.resolve({ latestLedger: ledger, result: { auth: [], retval } });
+      },
+    });
+    return { chain, asked: () => i };
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is made again until the server has caught up", async () => {
+    const { chain } = laggingChain([99, 99, 100]);
+    expect(await chain.read(contract, "stats", [], undefined, 100)).toBe(100);
+  });
+
+  it("takes any ledger when none is named, and gives up on a server that stays behind", async () => {
+    expect(await laggingChain([99]).chain.read(contract, "stats")).toBe(99);
+    const { chain, asked } = laggingChain([99]);
+    await expect(chain.read(contract, "stats", [], undefined, 100)).rejects.toThrow(
+      "behind ledger 100",
+    );
+    expect(asked()).toBe(15);
   });
 });
 

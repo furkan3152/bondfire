@@ -21,8 +21,13 @@ export interface Toast {
 /** The current toast; shown in the open sheet, or over the scene when none is open. */
 export const ToastContext = createContext<Toast | null>(null);
 
-export function ToastLine(props: { toast: Toast | null; className?: string }) {
-  const { toast } = props;
+export function ToastLine(props: {
+  toast: Toast | null;
+  className?: string;
+  /** The line was there before the sheet opened: it does not move the sheet from its top. */
+  still?: boolean;
+}) {
+  const { toast, still = false } = props;
   const line = useRef<HTMLDivElement>(null);
   // In a sheet the line sits under everything else: a new one is scrolled into view, and
   // again when the lines above it grow (a balance line that wraps pushes it down).
@@ -30,7 +35,7 @@ export function ToastLine(props: { toast: Toast | null; className?: string }) {
   const shown = toast !== null;
   useEffect(() => {
     const el = line.current;
-    if (!inSheet || !shown || el === null) return;
+    if (!inSheet || !shown || still || el === null) return;
     el.scrollIntoView({ block: "nearest" });
     const body = el.parentElement;
     if (body === null || typeof ResizeObserver === "undefined") return;
@@ -41,7 +46,7 @@ export function ToastLine(props: { toast: Toast | null; className?: string }) {
     return () => {
       watch.disconnect();
     };
-  }, [inSheet, shown, toast?.text, toast?.link]);
+  }, [inSheet, shown, still, toast?.text, toast?.link]);
   return (
     <div ref={line} className={`toast ${props.className ?? ""}`} role="status" aria-live="polite">
       {toast &&
@@ -87,6 +92,10 @@ export function Sheet(props: {
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const toast = useContext(ToastContext);
+  // The line shown when the sheet opened, until another one (or none) takes its place.
+  const [openedWith, setOpenedWith] = useState(toast);
+  const still = toast !== null && openedWith?.text === toast.text && openedWith.link === toast.link;
+  if (openedWith !== null && !still) setOpenedWith(null);
   const modal = props.modal !== false;
   useEffect(() => {
     const d = ref.current;
@@ -141,7 +150,7 @@ export function Sheet(props: {
       </header>
       <div className="sheet-body">
         {props.children}
-        <ToastLine toast={toast} className="in-sheet" />
+        <ToastLine toast={toast} className="in-sheet" still={still} />
       </div>
     </dialog>
   );
@@ -286,6 +295,25 @@ export function PixelIcon(props: {
   );
 }
 
+/** An address or its shortened form in a sentence: `GABC…XYZ`, `CABC … WXYZ`, `CABC DEFG…`. */
+const ADDRESS = /([CGM][A-Z2-7]{3}(?: [A-Z2-7]{4})*(?: … [A-Z2-7]{4}|…(?:[A-Z2-7]{3})?))/;
+
+/** A sentence cut at its addresses ({@link ADDRESS}): text at even places, addresses at odd ones. */
+export const addressParts = (text: string): string[] => text.split(ADDRESS);
+
+/** A sentence with its addresses in the plain face: in the pixel face Z reads as 2 and B as G. */
+export function WithAddresses(props: { text: string }) {
+  return addressParts(props.text).map((part, i) =>
+    i % 2 === 0 ? (
+      part
+    ) : (
+      <span key={i} className="addr">
+        {part}
+      </span>
+    ),
+  );
+}
+
 export const groups = (s: string) => s.match(/.{1,4}/g)?.join(" ") ?? s;
 export const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-3)}`;
 
@@ -316,6 +344,13 @@ export const usd = (units: bigint): string => {
 };
 
 /**
+ * {@link usd} of what keeper buys spent. A dip buy spends one base unit under
+ * its amount (packages/keeper/src/due.ts); up to 999 of them still read as
+ * the whole dollars they stand for: $10.00, not $9.99.
+ */
+export const usdSpent = (units: bigint): string => usd(units + 999n);
+
+/**
  * A price cap with four decimals, rounded up: an "at most" figure on a
  * signing sheet is never below the limit the chain enforces.
  */
@@ -328,6 +363,10 @@ export const priceCap = (units: bigint): string => {
 /** A day with its date, e.g. "Mon, Dec 28" (never a weekday alone, which reads as today). */
 export const dayDate = (ms: number): string =>
   new Date(ms).toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" });
+
+/** A date without its year, e.g. "Jan 18", for a chip. */
+export const dayOfMonth = (ms: number): string =>
+  new Date(ms).toLocaleDateString("en-US", { day: "numeric", month: "short" });
 
 /** A full date, e.g. "Jan 18, 2027". */
 export const fullDate = (ms: number): string =>

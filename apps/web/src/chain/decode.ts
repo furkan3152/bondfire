@@ -11,8 +11,8 @@
  * after first paint.
  */
 import { TransactionBuilder, scValToNative, xdr, type Transaction } from "@stellar/stellar-sdk";
-import type { ContractCall, EncodedCall, TakeOutPlan } from "@bondfire/core";
-import { UNIT } from "@bondfire/core/entry";
+import type { ContractCall, EncodedCall, Plan, TakeOutPlan } from "@bondfire/core";
+import { planError, samePassEnd, samePlan } from "@bondfire/core/entry";
 
 /**
  * A request the owner signs. `notes` are lines the sheet adds under the
@@ -41,7 +41,7 @@ export function fromEncoded(call: EncodedCall): ContractCall {
 export type Decoded =
   | {
       kind: "grant" | "update";
-      weekly: bigint;
+      plan: Plan;
       maxPrice: bigint;
       validUntil: number;
       /** The keeper key hash the pass names (a grant only). */
@@ -72,6 +72,12 @@ const ledger = (v: unknown): number => {
   if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) throw new Error("not a ledger");
   return v;
 };
+/** A plan the vault accepts; any other one is not shown as if it could be signed. */
+const planOf = (most: unknown, buys: unknown, period: unknown): Plan => {
+  const plan = { amount: amount(most), buys: ledger(buys), period: ledger(period) };
+  if (planError(plan) !== null) throw new Error("not a plan");
+  return plan;
+};
 const hex = (b: unknown): string => {
   if (!(b instanceof Uint8Array)) throw new Error("not bytes");
   return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -85,23 +91,23 @@ export function decodeRequest(req: SignRequest): Decoded | null {
       if (call.method === "revoke_keeper")
         return call.args.length === 0 ? { kind: "revoke" } : null;
       if (call.method === "grant_keeper") {
-        const [key, weekly, maxPrice, until, ...rest] = roundTrip(call);
+        const [key, most, buys, period, maxPrice, until, ...rest] = roundTrip(call);
         if (rest.length > 0) return null;
         return {
           kind: "grant",
           agentKey: hex(key),
-          weekly: amount(weekly),
+          plan: planOf(most, buys, period),
           maxPrice: amount(maxPrice),
           validUntil: ledger(until),
         };
       }
       if (call.method === "update_keeper") {
-        const [weekly, maxPrice, until, ...rest] = roundTrip(call);
+        const [most, buys, period, maxPrice, until, ...rest] = roundTrip(call);
         if (rest.length > 0) return null;
         return {
           kind: "update",
           agentKey: null,
-          weekly: amount(weekly),
+          plan: planOf(most, buys, period),
           maxPrice: amount(maxPrice),
           validUntil: ledger(until),
         };
@@ -127,18 +133,23 @@ export function decodeRequest(req: SignRequest): Decoded | null {
 
 /**
  * Whether a pending signed owner request is the pass action now asked for:
- * a revoke for a revoke, or a grant or change whose weekly limit is
- * `weekly` whole dollars (the call carries base units).
+ * a revoke for a revoke, or a grant or change to the same plan with the same
+ * end date and a price limit no higher than `maxPrice`, the one on the sheet.
  */
 export function samePassAction(
   pending: EncodedCall,
   camp: string,
-  wanted: { revoke: true } | { revoke: false; weekly: bigint },
+  wanted: { revoke: true } | { revoke: false; plan: Plan; validUntil: number; maxPrice: bigint },
 ): boolean {
   const decoded = decodeRequest({ kind: "pass", camp, call: fromEncoded(pending) });
   if (decoded === null || decoded.kind === "takeout") return false;
   if (wanted.revoke) return decoded.kind === "revoke";
-  return decoded.kind !== "revoke" && decoded.weekly === wanted.weekly * UNIT;
+  return (
+    decoded.kind !== "revoke" &&
+    samePlan(decoded.plan, wanted.plan) &&
+    samePassEnd(decoded.validUntil, wanted.validUntil) &&
+    decoded.maxPrice <= wanted.maxPrice
+  );
 }
 
 /** The fee of a transaction the entry wallet is about to sign, in stroops; null if unreadable. */

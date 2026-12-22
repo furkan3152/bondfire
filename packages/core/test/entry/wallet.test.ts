@@ -1607,14 +1607,21 @@ describe("As XLM to an exchange", () => {
     chain.submitted.length = 0;
     applyConversions(chain);
     const fresh = wallet(chain, { network: "mainnet" }).w;
+    // The app says that wood is being carried only when this is called.
+    const moving = vi.fn();
     for (const next of [w, fresh]) {
-      expect(await next.convertAndSweep(CAMP)).toMatchObject({ convert: null, sweep: null });
+      expect(await next.convertAndSweep(CAMP, null, moving)).toMatchObject({
+        convert: null,
+        sweep: null,
+      });
     }
+    expect(moving).not.toHaveBeenCalled();
     expect(chain.submitted).toHaveLength(0);
     expect(sweeps(chain)).toHaveLength(0);
     // A later deposit converts, without the margin.
     chain.xlm += 5n * UNIT;
-    expect((await fresh.convertAndSweep(CAMP)).convert).toBe("conversion");
+    expect((await fresh.convertAndSweep(CAMP, null, moving)).convert).toBe("conversion");
+    expect(moving).toHaveBeenCalled();
     const [op] = (chain.submitted[0] as Transaction)
       .operations as Operation.PathPaymentStrictSend[];
     expect(toUnits(op?.sendAmount ?? "0")).toBe(5n * UNIT - conversionAllowance("mainnet"));

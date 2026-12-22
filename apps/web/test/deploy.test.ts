@@ -28,14 +28,21 @@ import {
   scValToNative,
   type xdr,
 } from "@stellar/stellar-sdk";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+const nav = vi.fn<() => Promise<{ nav7: bigint; timestamp: number }>>();
+vi.mock("@bondfire/core", async (original) => ({
+  ...(await original<typeof import("@bondfire/core")>()),
+  readMainnetNav: () => nav(),
+}));
 vi.mock("../src/store/secure.ts", () => ({
   entryStore: () => ({}),
   setCampAddress: () => Promise.resolve(),
 }));
 
 const { CampChain, campConfig } = await import("../src/chain/camp.ts");
+const { PoolOffTarget, PoolPriceUnknown } = await import("../src/ui/practice.ts");
+const { usd, usdSpent } = await import("../src/ui/common.tsx");
 const { DEPLOYMENT } = await import("../src/env.ts");
 
 const CAMP = StrKey.encodeContract(Buffer.alloc(32, 3));
@@ -131,10 +138,83 @@ describe("the camp's address and the pass's ceiling", () => {
     await expect(chain.campAddress()).rejects.toThrow("wrong camp address");
   });
 
-  it("follows the practice pool on the practice site, with no warning", async () => {
+  it("shows on the practice site the cap that signing will take, from the target", async () => {
     const { chain } = setup([]);
-    vi.spyOn(chain.chain, "read").mockResolvedValue([11_000_000n, 10_000_000n]);
-    expect(await chain.defaultCeiling()).toEqual({ ceiling: 11_330_000n, warn: null });
+    // The pool is in a dip; its target is the NAV.
+    vi.spyOn(chain.chain, "read").mockResolvedValue([10_737_900n, 10_000_000n]);
+    const now = Math.floor(Date.now() / 1000);
+    nav.mockResolvedValue({ nav7: 11_070_000n, timestamp: now });
+    expect(await chain.defaultCeiling()).toEqual({ ceiling: 11_402_100n, warn: null });
+    // Without a NAV, from the pool's price; the hold then compares the two.
+    nav.mockRejectedValue(new Error("down"));
+    expect(await chain.defaultCeiling()).toEqual({ ceiling: 11_060_037n, warn: null });
+  });
+
+  describe("signed on the practice site", () => {
+    const TARGET = 11_070_000n;
+    /** The pool 3% under its target: what its price would give if it were asked. */
+    const inADip = () => {
+      const { chain } = setup([]);
+      vi.spyOn(chain.chain, "read").mockResolvedValue([10_737_900n, 10_000_000n]);
+      return chain;
+    };
+    const reply = (body: unknown, status = 200) =>
+      vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response(JSON.stringify(body), { status }));
+    const prices = (priceAfter: bigint) => ({
+      priceBefore: "10737900",
+      priceAfter: String(priceAfter),
+      target: String(TARGET),
+      hash: null,
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("is 3% over the target the pool was moved back to, never over the pool's own price", async () => {
+      const chain = inADip();
+      const sent = reply(prices(TARGET - 20_000n));
+      expect(await chain.signingCeiling()).toEqual({ ceiling: 11_402_100n, warn: null });
+      expect(sent.mock.calls[0]?.[0]).toBe("/api/practice/rebalance");
+    });
+
+    it("signs nothing when the pool is not at its target, or the service does not say", async () => {
+      const chain = inADip();
+      const refused = (why: typeof PoolOffTarget | typeof PoolPriceUnknown = PoolOffTarget) =>
+        expect(chain.signingCeiling()).rejects.toThrow(why);
+      // Still in the dip (3% under), and just past half a percent on either side.
+      for (const p of [10_737_900n, TARGET - 55_351n, TARGET + 55_351n]) {
+        reply(prices(p));
+        await refused();
+      }
+      reply(prices(TARGET + 55_350n));
+      expect((await chain.signingCeiling()).ceiling).toBe(11_402_100n);
+      for (const [body, status] of [
+        [{ error: "busy" }, 503],
+        [{ error: "rate_limited" }, 429],
+        [prices(TARGET), 500],
+        [{ target: String(TARGET) }, 200],
+        [{ target: "0", priceAfter: "0" }, 200],
+        [{ target: 1.107, priceAfter: 1.107 }, 200],
+        [null, 200],
+      ] as const) {
+        reply(body, status);
+        await refused(PoolPriceUnknown);
+      }
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(new DOMException("late", "TimeoutError"));
+      await refused(PoolPriceUnknown);
+    });
+  });
+});
+
+describe("what keeper buys spent", () => {
+  it("shows a dip buy of 10 USDC, one base unit short, as $10.00", () => {
+    expect(usd(99_999_999n)).toBe("9.99");
+    expect(usdSpent(99_999_999n)).toBe("10.00");
+    expect(usdSpent(100_000_000n)).toBe("10.00");
+    // Three buys, two of them on a dip.
+    expect(usdSpent(299_999_998n)).toBe("30.00");
+    expect(usdSpent(45_600_000n)).toBe("4.56");
+    expect(usdSpent(0n)).toBe("0.00");
   });
 });
 

@@ -683,11 +683,19 @@ export class EntryWallet {
    * the conversion, not the sweep; when nothing else moved,
    * {@link XlmPriceError} says so.
    */
-  async convertAndSweep(camp: string, confirmed: bigint | null = null): Promise<SweepResult> {
-    return this.queue.run(() => this.convertAndSweepNow(camp, confirmed));
+  async convertAndSweep(
+    camp: string,
+    confirmed: bigint | null = null,
+    onMove: () => void = () => undefined,
+  ): Promise<SweepResult> {
+    return this.queue.run(() => this.convertAndSweepNow(camp, confirmed, onMove));
   }
 
-  private async convertAndSweepNow(camp: string, confirmed: bigint | null): Promise<SweepResult> {
+  private async convertAndSweepNow(
+    camp: string,
+    confirmed: bigint | null,
+    onMove: () => void,
+  ): Promise<SweepResult> {
     const before = await this.sweepInputs(camp, confirmed !== null);
     if (before === null) return { convert: null, sweep: null, skipped: "nothingToMove" };
 
@@ -698,7 +706,7 @@ export class EntryWallet {
       const target = conversionTarget(before);
       if (typeof target === "bigint") {
         try {
-          convert = await this.convert(target, before.spendableXlm);
+          convert = await this.convert(target, before.spendableXlm, onMove);
         } catch (error) {
           if (!(error instanceof XlmPriceError)) throw error;
           unchecked = error;
@@ -732,6 +740,7 @@ export class EntryWallet {
     if (confirmed === null && (await this.held(camp))) {
       return { convert, sweep: null, skipped: "held" };
     }
+    onMove();
     const result = await this.invoke(this.config.camp.usdc, "transfer", [
       addr(this.owner.entry),
       addr(camp),
@@ -746,7 +755,11 @@ export class EntryWallet {
   }
 
   /** A strict-send XLM -> USDC conversion to the entry account itself; null without a route. */
-  private async convert(targetUsdc: bigint, spendable: bigint): Promise<string | null> {
+  private async convert(
+    targetUsdc: bigint,
+    spendable: bigint,
+    onMove: () => void,
+  ): Promise<string | null> {
     const usdc = toAsset(this.config.usdc);
     const receive = await this.chain.horizon
       .strictReceivePaths([Asset.native()], usdc, toDecimal(targetUsdc))
@@ -764,6 +777,7 @@ export class EntryWallet {
     const plan = planConversion(sendXlm, quoted);
     if (plan === null) return null;
     await this.checkXlmPrice(sendXlm, quoted);
+    onMove();
     return this.classic([
       Operation.pathPaymentStrictSend({
         sendAsset: Asset.native(),

@@ -8,14 +8,14 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
-import { TESTNET_CONVERT_MAX } from "@bondfire/core/entry";
+import { TESTNET_CONVERT_MAX, ledgerDate } from "@bondfire/core/entry";
 
 import { CAMP_LIMIT, CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT } from "../src/chain/constants.ts";
 import { campFromLink, isContractId } from "../src/gift/camp-id.ts";
 import { giftFailure } from "../src/gift/failure.ts";
 import { DEPLOYMENT } from "../src/env.ts";
 import { pinDigits } from "../src/store/secure.ts";
-import { nextIndex } from "../src/ui/common.tsx";
+import { addressParts, dayDate, nextIndex } from "../src/ui/common.tsx";
 import { entryHasSpare, giftArrived, nextBuy, woodLines } from "../src/ui/home.ts";
 import { readPaused } from "../src/ui/practice.ts";
 import { memoLabel } from "../src/ui/receipts.ts";
@@ -43,8 +43,8 @@ describe("Add wood: what the first XLM pay for", () => {
     });
     expect(lines).toEqual([
       "Send at least 6 XLM from your exchange. No memo needed.",
-      t.firstXlm("6", "4.50"),
-      "On this test site, up to $25 of the XLM above that becomes USDC in camp, once; the rest waits in your entry wallet.",
+      `${t.firstXlm("6", "4.50")} ${t.testFees}`,
+      "On this test site, up to $25 of the XLM above 6 becomes USDC in camp, once; the rest waits in your entry wallet.",
     ]);
     expect(lines.join(" ")).not.toContain("$100");
     expect(t.step1Test("25")).toContain(
@@ -167,7 +167,9 @@ describe("arrow keys in a chip group or tab list", () => {
 describe("the home line", () => {
   const view = {
     keeper: {
-      weeklyLimit: 10n * UNIT,
+      amount: 10n * UNIT,
+      buys: 1,
+      period: 120_960,
       maxPrice: 11_000_000n,
       validUntil: 7_000_000,
       agentKeyHash: "",
@@ -175,8 +177,8 @@ describe("the home line", () => {
       state: "inForce" as const,
     },
     fuel: 25n * UNIT,
-    remaining: 10n * UNIT,
-    reopensAt: null,
+    planBuys: [],
+    pace: 5,
     ledger: 6_400_000,
     ledgerAt: Date.now(),
   };
@@ -185,6 +187,21 @@ describe("the home line", () => {
     const soon = Date.now() + 14 * 60_000;
     expect(nextBuy(view, t, soon)).toBe(`${t.nextRun} · 14 min`);
     expect(nextBuy(view, t, soon, true)).toBe(t.keeperRunningNow);
+  });
+
+  it("asks for wood when there is none, also before the pass starts", () => {
+    const starts = view.ledger + 17_280 * 7;
+    const waiting = {
+      ...view,
+      fuel: UNIT - 1n,
+      keeper: { ...view.keeper, state: "notYet" as const, notBefore: starts },
+    };
+    const day = dayDate(ledgerDate(starts, view.ledger, view.ledgerAt, view.pace));
+    expect(nextBuy(waiting, t, null)).toBe(`next buy · add wood before ${day}`);
+    expect(nextBuy({ ...waiting, fuel: UNIT }, t, null)).toBe(
+      `next buy · ${day}, when the pass starts`,
+    );
+    expect(nextBuy({ ...view, fuel: 0n }, t, null)).toBe("next buy · add wood");
   });
 
   it("announces no run while the service says its keeper is not buying", () => {
@@ -196,16 +213,28 @@ describe("the home line", () => {
     expect(nextBuy(view, t, soon, true, true)).toBe(`${t.nextBuy} · ${t.keeperPausedShort}`);
   });
 
-  it("keeps the day the weekly limit reopens while a run goes", () => {
-    const at = Date.UTC(2026, 11, 28, 5);
-    expect(nextBuy({ ...view, remaining: 0n, reopensAt: at }, t, null, true)).toMatch(
-      /when the weekly limit reopens$/,
-    );
+  it("keeps the day of the next buy while a run goes", () => {
+    const spent = { ...view, planBuys: [{ amount: 10n * UNIT, ledger: view.ledger - 960 }] };
+    const line = nextBuy(spent, t, null, true);
+    expect(line).not.toBe(t.keeperRunningNow);
+    expect(line).toBe(nextBuy(spent, t, null, false));
   });
 
-  it("says just now for a read less than a minute old", () => {
-    expect(t.updated(0)).toBe("Updated just now · Retry");
-    expect(t.updated(3)).toBe("Updated 3 min ago · Retry");
+  it("names the outage from its first minute, with the age of the figures", () => {
+    expect(t.updated(0)).toBe("Can't reach Stellar. Last read just now · Retry");
+    expect(t.updated(3)).toBe("Can't reach Stellar. Last read 3 min ago · Retry");
+  });
+});
+
+describe("addresses in a sentence", () => {
+  it("are set apart in their own face, and nothing else is", () => {
+    const parts = (text: string) => addressParts(text).filter((_, i) => i % 2 === 1);
+    expect(parts(t.toEntryWallet("GBOZ…Z2B"))).toEqual(["GBOZ…Z2B"]);
+    expect(parts(t.checkEnds("CAAI", "HP4Z"))).toEqual(["CAAI … HP4Z"]);
+    expect(parts(t.campReceives("CCW6 7TSZ"))).toEqual(["CCW6 7TSZ…"]);
+    expect(parts(t.goesTo("GDNF…HGG", "424242"))).toEqual(["GDNF…HGG"]);
+    for (const line of [t.cantWithdraw, t.keepHolding, "Up to $2 a day", t.signedBoth])
+      expect(parts(line)).toEqual([]);
   });
 });
 

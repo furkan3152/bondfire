@@ -44,6 +44,8 @@
  *   has a new nonce, so a new message: that is a second message on the leaf.
  */
 
+import { samePassEnd } from "./time.ts";
+
 /** Leaves of the owner LMS key (H = 10). */
 export const LMS_LEAVES = 1024;
 /** First leaf of the reserved band (vault `LMS_BAND_START`). */
@@ -168,19 +170,31 @@ export function sameCall(a: PendingEntry["call"], b: PendingEntry["call"]): bool
 
 /**
  * Methods whose last argument is the pass's `valid_until` ledger: a retry of
- * the same pass computes it again from a later ledger, so it is not part of
- * the request's intent.
+ * the same pass computes it again from a later ledger, so it may differ by
+ * minutes ({@link samePassEnd}); another end date is another request.
  */
 const VALIDITY_LAST: readonly string[] = ["grant_keeper", "update_keeper"];
 
+/** The ledger in a base64 XDR `ScVal` of type u32 (tag 3), or null for any other value. */
+function u32Of(arg: string | undefined): number | null {
+  if (arg === undefined || !/^AAAAA[A-Za-z0-9+/]{6}=$/.test(arg)) return null;
+  const b = Uint8Array.from(atob(arg), (c) => c.charCodeAt(0));
+  const view = new DataView(b.buffer);
+  return b.length === 8 && view.getUint32(0) === 3 ? view.getUint32(4) : null;
+}
+
 /**
- * Whether two calls are the same request apart from their validity: same
- * contract, method and XDR arguments, except the `valid_until` of a pass.
+ * Whether two calls are the same request: same contract, method and XDR
+ * arguments. Only a pass's `valid_until` may differ, by the minutes between
+ * two tries; a pass with another end date is another request.
  */
 export function sameIntent(a: PendingEntry["call"], b: PendingEntry["call"]): boolean {
   if (a.contract !== b.contract || a.method !== b.method || a.args.length !== b.args.length) {
     return false;
   }
-  const n = VALIDITY_LAST.includes(a.method) ? a.args.length - 1 : a.args.length;
-  return a.args.slice(0, n).every((x, i) => x === b.args[i]);
+  if (sameCall(a, b)) return true;
+  if (!VALIDITY_LAST.includes(a.method)) return false;
+  const [endA, endB] = [u32Of(a.args.at(-1)), u32Of(b.args.at(-1))];
+  if (endA === null || endB === null || !samePassEnd(endA, endB)) return false;
+  return a.args.slice(0, -1).every((x, i) => x === b.args[i]);
 }

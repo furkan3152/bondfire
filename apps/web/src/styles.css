@@ -140,6 +140,9 @@ button:disabled {
   image-rendering: crisp-edges;
 }
 .ov {
+  /* Where the toast and the sack's tip start: the scene's place for them, or lower when the
+     numbers (--nh high, from --ny down) reach past it. */
+  --tip: max(calc(var(--u) * var(--ty)), calc(var(--u) * (var(--ny) + 2) + var(--nh, 0px)));
   position: absolute;
   top: 0;
   left: var(--ox);
@@ -276,8 +279,9 @@ button:disabled {
   font-size: var(--f1);
   color: var(--snL);
   margin-top: var(--u);
-  /* A long line (the day the weekly limit reopens) wraps inside the 16px gutter on a phone. */
+  /* A long line (the plan, the day of the next buy) wraps inside the 16px gutter on a phone. */
   white-space: normal;
+  text-wrap: balance;
   max-width: 100%;
 }
 .numbers .link {
@@ -487,7 +491,7 @@ button:disabled {
  */
 .sack-tip {
   left: calc(var(--u) * 4);
-  top: calc(var(--u) * var(--ty));
+  top: var(--tip);
   width: calc(var(--u) * (var(--W) - 8));
   display: flex;
   flex-direction: column;
@@ -504,7 +508,7 @@ button:disabled {
 }
 .toast.over {
   left: calc(var(--u) * var(--nx));
-  top: calc(var(--u) * var(--ty));
+  top: var(--tip);
   transform: translateX(-50%);
   max-width: calc(var(--u) * (var(--W) - 8));
   width: max-content;
@@ -546,7 +550,8 @@ button:disabled {
 .error-line {
   left: calc(var(--u) * 4);
   width: calc(var(--u) * (var(--W) - 8));
-  top: calc(var(--u) * (var(--ply) - 16));
+  /* It grows upwards from just above the plank, so a long line never covers the buttons. */
+  bottom: calc(var(--u) * (var(--H) - var(--ply) + 2));
   background: var(--bar);
   border: var(--u) solid #c0331f;
   padding: var(--u) calc(var(--u) * 3);
@@ -709,6 +714,7 @@ dialog.sheet :focus-visible {
   flex: 1 1 0;
   /* Never narrower than its label (up to the row's width): the second button wraps instead. */
   min-width: fit-content;
+  padding-inline: calc(var(--u) * 3);
 }
 .row.two > .wb {
   justify-content: center;
@@ -788,6 +794,88 @@ dialog.sheet :focus-visible {
 .tabs [aria-selected="true"] {
   background: var(--ink);
   color: var(--parch);
+}
+/* A question of the pass sheet over its row of chips, which fits a 360px phone on one line. */
+.card.pass-card {
+  padding-inline: calc(var(--u) * 2);
+}
+/* One joined strip: neighbours share a border. */
+.choice .chips {
+  gap: 0;
+  row-gap: var(--u);
+  padding-left: var(--u);
+}
+.choice .chips button {
+  flex: 1 1 auto;
+  margin-left: calc(var(--u) * -1);
+  padding: 0 var(--u);
+}
+.choice .chips button:focus-visible {
+  position: relative;
+  outline-offset: calc(var(--u) * -3);
+}
+.choice .chips [aria-checked="true"]:focus-visible {
+  outline-color: var(--gold);
+}
+.pass-card strong {
+  text-wrap: balance;
+}
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--u);
+  margin-bottom: var(--u);
+}
+.amount-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--u) * 2);
+}
+.amount-field .dollar {
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  font-weight: 700;
+}
+.amount-field input {
+  min-height: 48px;
+  width: 5em;
+  border: var(--u) solid var(--ink);
+  background: var(--field);
+  color: var(--ink);
+  padding: 0 calc(var(--u) * 2);
+}
+/* On or off, drawn as a pixel switch: a dark track when on, the knob on its right. */
+.switch {
+  cursor: pointer;
+}
+.check.switch input {
+  appearance: none;
+  flex: none;
+  width: calc(var(--u) * 16);
+  height: calc(var(--u) * 9);
+  margin: 0;
+  border: var(--u) solid var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) left calc(var(--u) * 1) center / calc(var(--u) * 5)
+      calc(var(--u) * 5) no-repeat,
+    var(--field);
+}
+.check.switch input:checked {
+  background:
+    linear-gradient(var(--parch), var(--parch)) right calc(var(--u) * 1) center / calc(var(--u) * 5)
+      calc(var(--u) * 5) no-repeat,
+    var(--ink);
+}
+/* Addresses are compared letter by letter: a plain face, in which Z is not a 2 and B not a G. */
+.address,
+.addr,
+.form input.addr,
+.proof .hash {
+  font-family:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", "DejaVu Sans Mono", "Liberation Mono",
+    monospace;
 }
 .address {
   font-weight: 700;
@@ -1068,6 +1156,9 @@ dialog.sheet :focus-visible {
   .menu [aria-pressed="true"] {
     outline: var(--u) solid Highlight;
     outline-offset: calc(var(--u) * -2);
+  }
+  .check.switch input {
+    appearance: auto;
   }
   .hold::after {
     background: Highlight;

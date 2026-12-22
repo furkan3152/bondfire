@@ -11,7 +11,16 @@ export interface PracticeOutcome {
   reason?: string;
   hash?: string;
   record?: {
-    record: { amount: string; decider: string; cause: string | null; note: string | null };
+    record: {
+      amount: string;
+      decider: string;
+      cause: string | null;
+      note: string | null;
+      /** What the decision saw; `quote_price` is the full price of the buy, 7 decimals. */
+      inputs?: { quote_price?: unknown };
+      /** `dip` for the plan's second buy, on a dip. */
+      kind?: string;
+    };
   };
 }
 
@@ -37,6 +46,58 @@ export function readOutcomes(route: KeeperRoute, body: unknown): PracticeOutcome
   return outcomes as PracticeOutcome[];
 }
 const OUTCOME_RESULTS = new Set(["skipped", "waited", "bought"]);
+
+/** How far from its target the practice pool may be for a pass to be signed, in basis points. */
+const POOL_AT_TARGET_BPS = 50n;
+
+/**
+ * The practice pool's target price from the reply of `rebalance`, when the
+ * pool is at it. A pass signed while the pool is off its target would carry
+ * a wrong price limit (one signed in a dip stops every buy after it), so any
+ * other reply is an error and nothing is signed: {@link PoolOffTarget} when
+ * the pool is known to be off, {@link PoolPriceUnknown} for an unreadable one.
+ */
+export function readPoolTarget(body: unknown): bigint {
+  const price = (key: string): bigint | null => {
+    const v =
+      typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : null;
+    return typeof v === "string" && /^[1-9]\d{0,18}$/.test(v) ? BigInt(v) : null;
+  };
+  const target = price("target");
+  const now = price("priceAfter");
+  if (target === null || now === null) throw new PoolPriceUnknown();
+  const off = now > target ? now - target : target - now;
+  if (off * 10_000n > target * POOL_AT_TARGET_BPS) throw new PoolOffTarget();
+  return target;
+}
+
+/** The practice pool could not be brought to its target price; no pass was signed. */
+export class PoolOffTarget extends Error {
+  constructor() {
+    super("the practice pool is not at its target price");
+    this.name = "PoolOffTarget";
+  }
+}
+
+/** The practice service did not say where its pool is; no pass was signed. */
+export class PoolPriceUnknown extends Error {
+  constructor(options?: ErrorOptions) {
+    super("the practice service did not give the pool's price", options);
+    this.name = "PoolPriceUnknown";
+  }
+}
+
+/**
+ * Whether a buy paid more for a bond than the NAV the camp's total counts it
+ * at, so that the total goes down a little by it. False when either price is
+ * not known.
+ */
+export function paidOverNav(o: PracticeOutcome, nav7: bigint | null): boolean {
+  const paid = o.record?.record.inputs?.quote_price;
+  return (
+    nav7 !== null && typeof paid === "string" && /^\d{1,18}$/.test(paid) && BigInt(paid) > nav7
+  );
+}
 
 /** One request of the rogue keeper (packages/practice rogue.ts). */
 export interface RogueLine {

@@ -28,6 +28,7 @@ import {
   type PendingEntry,
   type PendingState,
 } from "../../src/entry/index.ts";
+import { u32 } from "../../src/scval.ts";
 
 const fixed = (r: number) => () => r;
 
@@ -167,9 +168,17 @@ class TestStore implements EntryStore {
 
 const CALL: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA"] };
 const OTHER: EncodedCall = { contract: "CCAMP", method: "revoke_keeper", args: [] };
-/** The same pass signed twice, the second time with a later valid_until. */
-const PASS_V1: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA", "V1"] };
-const PASS_V2: EncodedCall = { contract: "CCAMP", method: "grant_keeper", args: ["AAAA", "V2"] };
+const until = (ledger: number) => u32(ledger).toXdr("base64");
+const passTo = (ledger: number): EncodedCall => ({
+  contract: "CCAMP",
+  method: "grant_keeper",
+  args: ["AAAA", until(ledger)],
+});
+/** The same pass signed twice, the second time with a valid_until some minutes later. */
+const PASS_V1 = passTo(484_840);
+const PASS_V2 = passTo(484_876);
+/** The same plan with an end date three weeks earlier. */
+const PASS_SHORT = passTo(484_840 - 21 * 17_280);
 
 /** Chain and key-worker ports driven by the test (test double). */
 function ports(
@@ -273,6 +282,19 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     expect(store.local).toBe(3);
   });
 
+  it("refuses the same pass with another end date while the earlier one may land", async () => {
+    const log: string[] = [];
+    const store = new TestStore(log);
+    const { p } = ports(log, { markValue: 3 });
+    store.local = 3;
+    store.pending = {
+      entry: { leaf: 3, expiration: 1030, auth: ["old@3"], call: PASS_V1 },
+      expiredUnlanded: 0,
+    };
+    await expect(runOwnerCall(p, store, PASS_SHORT)).rejects.toBeInstanceOf(PendingOtherCallError);
+    expect(log.some((l) => l.startsWith("sign") || l.startsWith("submit"))).toBe(false);
+  });
+
   it("refuses a different request while an earlier one may land; sends neither", async () => {
     const log: string[] = [];
     const store = new TestStore(log);
@@ -365,9 +387,13 @@ describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
     expect(log.some((l) => l.startsWith("sign") || l.startsWith("submit"))).toBe(false);
   });
 
-  it("sameIntent ignores only a pass's valid_until", () => {
+  it("sameIntent lets only a pass's valid_until differ, and only by minutes", () => {
     expect(sameIntent(PASS_V1, PASS_V2)).toBe(true);
-    expect(sameIntent(PASS_V1, { ...PASS_V2, args: ["AAAA", "OTHER", "V2"] })).toBe(false);
+    expect(sameIntent(PASS_V1, PASS_SHORT)).toBe(false);
+    expect(sameIntent(PASS_V1, passTo(484_840 + 17_280))).toBe(false);
+    expect(sameIntent(PASS_V1, { ...PASS_V2, args: ["OTHER", until(484_876)] })).toBe(false);
+    // An end that cannot be read is not taken for the same one.
+    expect(sameIntent(PASS_V1, { ...PASS_V2, args: ["AAAA", "V2"] })).toBe(false);
     expect(sameIntent(PASS_V1, { ...PASS_V2, method: "update_keeper" })).toBe(false);
     const t = { contract: "C", method: "transfer", args: ["a", "b", "1"] };
     expect(sameIntent(t, { ...t, args: ["a", "b", "2"] })).toBe(false);

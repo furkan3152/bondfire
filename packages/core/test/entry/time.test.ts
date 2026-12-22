@@ -44,6 +44,8 @@ describe("ledger time (the date shown is the date enforced)", () => {
     const t0 = Date.UTC(2026, 11, 20);
     expect(measuredPace(1000, t0, 18_280, t0 + 86_400_000)).toBe(5);
     expect(measuredPace(1000, t0, 2000, t0 + 5_010_000)).toBeCloseTo(5.01);
+    // The network may close ledgers faster one day: the dates follow it.
+    expect(measuredPace(1000, t0, 18_280, t0 + 43_200_000)).toBe(2.5);
     // Too short a span, or a wrong answer, falls back to 5 s.
     expect(measuredPace(1000, t0, 1050, t0 + 900_000)).toBe(5);
     expect(measuredPace(1000, t0, 2000, t0 + 60_000_000)).toBe(5);

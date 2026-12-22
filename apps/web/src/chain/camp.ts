@@ -21,12 +21,17 @@ import {
   freshNav,
   fromHex,
   mlDsaKeyHash,
+  measuredPace,
   passCeiling,
   popMessage,
+  readBuyHistory,
   readMainnetNav,
   readPass,
   sendDeploy,
   u32,
+  LEDGERS_PER_DAY,
+  LEDGER_SECONDS,
+  type BuyHistory,
   type CampConfig,
   type ContractCall,
   type DeployProofs,
@@ -35,6 +40,8 @@ import {
   type PassCeiling,
   type PassView,
   type PendingOwnerCall,
+  type Plan,
+  type PlanBuy,
   type SaleOffer,
   type SaleResult,
   type SorobanResult,
@@ -48,37 +55,18 @@ import {
 import { DEPLOYMENT, IS_TESTNET, NETWORK, PRACTICE } from "../env.ts";
 import { UNIT, type CampView, type KeeperPass } from "./constants.ts";
 import { entryStore, setCampAddress } from "../store/secure.ts";
-import { PracticeFailure, PracticeRefusal, refusalCode } from "../ui/practice.ts";
+import {
+  PoolPriceUnknown,
+  PracticeFailure,
+  PracticeRefusal,
+  readPoolTarget,
+  refusalCode,
+} from "../ui/practice.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import type { OwnerPublicInfo } from "../worker/protocol.ts";
 
-/** The smallest keeper buy the app counts as possible: 1 USDC. */
-const MIN_BUY = UNIT;
-
-/**
- * The first ledger at which the spending window has room for `min` again:
- * entries leave the window `period` ledgers after they were spent. Null if
- * no entry in the window frees enough.
- */
-export function reopenLedger(
-  data: {
-    spending_limit: bigint;
-    period_ledgers: number;
-    spending_history: { amount: bigint; ledger_sequence: number }[];
-  },
-  ledger: number,
-  min: bigint,
-): number | null {
-  const live = data.spending_history
-    .filter((e) => e.ledger_sequence > ledger - data.period_ledgers)
-    .sort((a, b) => a.ledger_sequence - b.ledger_sequence);
-  let spent = live.reduce((n, e) => n + e.amount, 0n);
-  for (const e of live) {
-    spent -= e.amount;
-    if (data.spending_limit - spent >= min) return e.ledger_sequence + data.period_ledgers;
-  }
-  return null;
-}
+/** How long a measured ledger pace is used before it is measured again. */
+const PACE_TTL_MS = 60 * 60_000;
 
 export const campConfig: CampConfig = {
   factory: DEPLOYMENT.contracts.factory,
@@ -100,6 +88,8 @@ export class CampChain {
   private entrySeen = false;
   /** The camp's contract instance has been seen on chain. */
   private campSeen = false;
+  /** The last measured ledger pace ({@link pace}). */
+  private paceRead: { pace: number; at: number } | null = null;
   /** The proofs of possession signed for a camp in this session ({@link deploy}). */
   private proofs: { camp: string; pop: DeployProofs } | null = null;
 
@@ -160,8 +150,8 @@ export class CampChain {
     let fuel = 0n;
     let bonds = 0n;
     let keeper: KeeperPass | null = null;
-    let remaining: bigint | null = null;
-    let reopensAt: number | null = null;
+    let planBuys: PlanBuy[] = [];
+    let history: BuyHistory | null = null;
     let nextLeaf = 0;
     let buys = 0;
     let lastBuyLedger = 0;
@@ -172,7 +162,9 @@ export class CampChain {
       const k = await readPass(this.chain, camp, DEPLOYMENT.contracts.swapGuard, ledger);
       if (k) {
         keeper = {
-          weeklyLimit: k.weeklyLimit,
+          amount: k.amount,
+          buys: k.buys,
+          period: k.period,
           maxPrice: k.maxPrice,
           validUntil: k.validUntil,
           agentKeyHash: k.agentKeyHash,
@@ -183,25 +175,17 @@ export class CampChain {
           DEPLOYMENT.contracts.spendingLimit,
           "get_spending_limit_data",
           [u32(k.payRule), addr(camp)],
-        )) as {
-          spending_limit: bigint;
-          period_ledgers: number;
-          spending_history: { amount: bigint; ledger_sequence: number }[];
-        };
-        const spent = data.spending_history
-          .filter((e) => e.ledger_sequence > ledger - data.period_ledgers)
-          .reduce((n, e) => n + e.amount, 0n);
-        remaining = data.spending_limit > spent ? data.spending_limit - spent : 0n;
-        if (remaining < MIN_BUY) {
-          const at = reopenLedger(data, ledger, MIN_BUY);
-          if (at !== null) reopensAt = await this.ledgerTime(at, ledger);
-        }
+        )) as { spending_history: { amount: bigint; ledger_sequence: number }[] };
+        planBuys = data.spending_history.map((e) => ({
+          amount: e.amount,
+          ledger: e.ledger_sequence,
+        }));
       }
-      const stats = (await this.chain.read(DEPLOYMENT.contracts.swapGuard, "stats", [
-        addr(camp),
-      ])) as { buys: number; last_buy_ledger: number };
+      const stats = await this.guardStats(camp);
       buys = stats.buys;
-      lastBuyLedger = stats.last_buy_ledger;
+      lastBuyLedger = stats.lastBuyLedger;
+      // Unreadable: the camp still shows, and the pass sheet signs nothing.
+      history = await this.buyHistory(camp, k).catch(() => null);
     }
     // The exit hold: a held sack is never swept (decision 27). Unknown counts as held.
     const held = campExists ? await this.wallet.held(camp).catch(() => true) : false;
@@ -216,14 +200,15 @@ export class CampChain {
     return {
       ledger,
       ledgerAt,
+      pace: await this.pace(ledger),
       entry,
       camp,
       campExists,
       fuel,
       bonds,
       keeper,
-      remaining,
-      reopensAt,
+      planBuys,
+      history,
       nextLeaf,
       buys,
       lastBuyLedger,
@@ -235,10 +220,14 @@ export class CampChain {
   }
 
   /**
-   * When `target` closes, in Unix ms: the latest ledger's close time plus
-   * the gap at the pace of the last 1,000 ledgers; null if Horizon fails.
+   * Seconds per ledger over the last day before `latest`, measured once an
+   * hour; the contracts' 5 s while Horizon does not say ({@link measuredPace}
+   * also refuses an implausible reading).
    */
-  private async ledgerTime(target: number, latest: number): Promise<number | null> {
+  private async pace(latest: number): Promise<number> {
+    if (this.paceRead !== null && Date.now() - this.paceRead.at < PACE_TTL_MS) {
+      return this.paceRead.pace;
+    }
     try {
       // The SDK types a single-ledger call as a page; Horizon returns one ledger record.
       const closed = async (seq: number) => {
@@ -247,12 +236,27 @@ export class CampChain {
         };
         return Date.parse(r.closed_at);
       };
-      const now = await closed(latest);
-      const pace = (now - (await closed(latest - 1000))) / 1000;
-      return now + (target - latest) * pace;
+      // A few ledgers back: Horizon can be behind the RPC server.
+      const to = latest - 10;
+      const from = to - LEDGERS_PER_DAY;
+      const pace = measuredPace(from, await closed(from), to, await closed(to));
+      this.paceRead = { pace, at: Date.now() };
+      return pace;
     } catch {
-      return null;
+      return LEDGER_SECONDS;
     }
+  }
+
+  /** What decides when a new pass may first buy, read now. */
+  private buyHistory(camp: string, pass: PassView | null): Promise<BuyHistory> {
+    return readBuyHistory(this.chain, camp, DEPLOYMENT.contracts.swapGuard, pass);
+  }
+
+  /** The latest ledger and the {@link BuyHistory} at the moment of signing. */
+  async signingHistory(camp: string): Promise<{ ledger: number; history: BuyHistory }> {
+    const ledger = (await this.chain.rpc.getLatestLedger()).sequence;
+    const pass = await readPass(this.chain, camp, DEPLOYMENT.contracts.swapGuard, ledger);
+    return { ledger, history: await this.buyHistory(camp, pass) };
   }
 
   /**
@@ -354,20 +358,14 @@ export class CampChain {
    */
   passCall(
     camp: string,
-    weeklyLimit: bigint,
+    plan: Plan,
     maxPrice: bigint,
     validUntil: number,
     renew: boolean,
   ): ContractCall {
     return renew
-      ? calls.updateKeeper(camp, weeklyLimit, maxPrice, validUntil)
-      : calls.grantKeeper(
-          camp,
-          fromHex(DEPLOYMENT.agent.keyHash),
-          weeklyLimit,
-          maxPrice,
-          validUntil,
-        );
+      ? calls.updateKeeper(camp, plan, maxPrice, validUntil)
+      : calls.grantKeeper(camp, fromHex(DEPLOYMENT.agent.keyHash), plan, maxPrice, validUntil);
   }
 
   /** The camp's pass as the chain holds it now; null when it has none. */
@@ -396,48 +394,56 @@ export class CampChain {
   }
 
   /**
-   * The ceiling to sign with, read when the owner holds to sign: on testnet
-   * the practice pool is first moved back to its target (another visitor's
-   * sale or buy can leave it a few percent off, and the hosted keeper
-   * rebalances before it buys), waiting at most 15 s for that.
+   * The ceiling to sign with, read when the owner holds to sign. On testnet
+   * the practice pool is first moved back to its target, waiting at most 30 s,
+   * and the ceiling is taken from that target, never from the pool's price:
+   * another visitor's sale or a practice dip can leave the pool a few percent
+   * low, and a limit taken from it would stop every buy after the dip. When
+   * the pool is not at its target afterwards, or the service does not answer,
+   * this throws and nothing is signed.
    */
   async signingCeiling(): Promise<PassCeiling> {
-    if (PRACTICE) {
-      await Promise.race([
-        fetch("/api/practice/rebalance", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        }).catch(() => null),
-        new Promise((r) => setTimeout(r, 15_000)),
-      ]);
-    }
-    return this.defaultCeiling();
+    if (!PRACTICE) return this.defaultCeiling();
+    const reply = await this.practice<unknown>("rebalance", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(30_000),
+    }).catch((cause: unknown) => {
+      throw new PoolPriceUnknown({ cause });
+    });
+    return { ...passCeiling(readPoolTarget(reply), null), warn: null };
   }
 
   /**
    * The pass's default price ceiling: 3% over the lower of the pool's spot
    * price and a fresh NAV, with a warning when the two are far apart or
-   * there is no NAV ({@link passCeiling}). The practice pool stands for no
-   * asset with a NAV: spot plus 3%.
+   * there is no NAV ({@link passCeiling}). On the practice site it is taken
+   * from the pool's target, which is the same NAV, as when signing
+   * ({@link signingCeiling}); from the pool's price only without one.
    */
   async defaultCeiling(): Promise<PassCeiling> {
     const r = (await this.chain.read(campConfig.pool, "get_reserves")) as bigint[];
     const spot = ((r[campConfig.usdcIdx] ?? 0n) * UNIT) / (r[campConfig.ustryIdx] ?? 1n);
-    if (PRACTICE) return { ...passCeiling(spot, null), warn: null };
     const nav = await readMainnetNav().then(
       (n) => freshNav(n, Math.floor(Date.now() / 1000)),
       () => null,
     );
+    if (PRACTICE) return { ...passCeiling(nav ?? spot, null), warn: null };
     return passCeiling(spot, nav);
   }
 
   /**
    * Convert and sweep under the camp cap (decision 27); `confirmed` is the
    * $X of the user's explicit `Move $X into camp`, which ends the exit hold.
+   * `onMove` runs before each transaction that moves money: often there is none.
    */
-  async convertAndSweep(camp: string, confirmed: bigint | null = null): Promise<SweepResult> {
-    return this.wallet.convertAndSweep(camp, confirmed);
+  async convertAndSweep(
+    camp: string,
+    confirmed: bigint | null = null,
+    onMove?: () => void,
+  ): Promise<SweepResult> {
+    return this.wallet.convertAndSweep(camp, confirmed, onMove);
   }
 
   /** The `Take out` sheet's plan, with the sale minimum it shows (decision 28). */

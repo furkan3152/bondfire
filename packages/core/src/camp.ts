@@ -12,6 +12,7 @@
 import {
   Account,
   Address,
+  Contract,
   Keypair,
   Operation,
   hash,
@@ -35,6 +36,13 @@ import {
 export { diagnosticCodes };
 import { CampAddressError, TransactionFailedError } from "./entry/failure.ts";
 import { OwnerAuthError } from "./entry/owner-flow.ts";
+import {
+  decodeKeeperInfo,
+  decodeLastPlan,
+  type BuyHistory,
+  type LastPlan,
+  type Plan,
+} from "./entry/plan.ts";
 import { passState, type PassState } from "./entry/time.ts";
 import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
@@ -546,31 +554,28 @@ export async function sendDeploy(
   return result;
 }
 
+const planArgs = (plan: Plan): xdr.ScVal[] => [i128(plan.amount), u32(plan.buys), u32(plan.period)];
+
 /** Calls of the owner and keeper flows. */
 export const calls = {
   grantKeeper(
     camp: string,
     agentKeyHash: Uint8Array,
-    weeklyLimit: bigint,
+    plan: Plan,
     maxPrice: bigint,
     validUntil: number,
   ): ContractCall {
     return {
       contract: camp,
       method: "grant_keeper",
-      args: [bytes(agentKeyHash), i128(weeklyLimit), i128(maxPrice), u32(validUntil)],
+      args: [bytes(agentKeyHash), ...planArgs(plan), i128(maxPrice), u32(validUntil)],
     };
   },
-  updateKeeper(
-    camp: string,
-    weeklyLimit: bigint,
-    maxPrice: bigint,
-    validUntil: number,
-  ): ContractCall {
+  updateKeeper(camp: string, plan: Plan, maxPrice: bigint, validUntil: number): ContractCall {
     return {
       contract: camp,
       method: "update_keeper",
-      args: [i128(weeklyLimit), i128(maxPrice), u32(validUntil)],
+      args: [...planArgs(plan), i128(maxPrice), u32(validUntil)],
     };
   },
   revokeKeeper(camp: string): ContractCall {
@@ -610,8 +615,7 @@ export function minOutFloor(inAmount: bigint, maxPrice: bigint): bigint {
 }
 
 /** A camp's keeper's pass as the chain holds it, with its state at `ledger`. */
-export interface PassView {
-  weeklyLimit: bigint;
+export interface PassView extends Plan {
   maxPrice: bigint;
   /** The vault refuses a keeper buy at or after this ledger. */
   validUntil: number;
@@ -634,27 +638,67 @@ export async function readPass(
   swapGuard: string,
   ledger: number,
 ): Promise<PassView | null> {
-  const k = (await chain.read(camp, "keeper")) as {
-    weekly_limit: bigint;
-    max_price: bigint;
-    valid_until: number;
-    buy_rule: number;
-    pay_rule: number;
-    agent_key_hash: Uint8Array;
-  } | null;
-  if (!k) return null;
-  const rule = (await chain.read(swapGuard, "rule", [addr(camp), u32(k.buy_rule)])) as {
+  const k = decodeKeeperInfo(await chain.read(camp, "keeper"));
+  if (k === null) return null;
+  const rule = (await chain.read(swapGuard, "rule", [addr(camp), u32(k.buyRule)])) as {
     not_before: number;
   } | null;
   const notBefore = rule ? rule.not_before : null;
   return {
-    weeklyLimit: k.weekly_limit,
-    maxPrice: k.max_price,
-    validUntil: k.valid_until,
+    amount: k.amount,
+    buys: k.buys,
+    period: k.period,
+    maxPrice: k.maxPrice,
+    validUntil: k.validUntil,
     notBefore,
-    agentKeyHash: [...k.agent_key_hash].map((b) => b.toString(16).padStart(2, "0")).join(""),
-    buyRule: k.buy_rule,
-    payRule: k.pay_rule,
-    state: passState({ validUntil: k.valid_until, notBefore }, ledger),
+    agentKeyHash: [...k.agentKeyHash].map((b) => b.toString(16).padStart(2, "0")).join(""),
+    buyRule: k.buyRule,
+    payRule: k.payRule,
+    state: passState({ validUntil: k.validUntil, notBefore }, ledger),
   };
+}
+
+/**
+ * What decides when a new pass may first buy ({@link BuyHistory}): the swap
+ * guard's statistics and the pass's `not_before`, and the vault's record of
+ * its earlier plans, which no function returns and is read from the
+ * contract's instance storage. Throws when any of it cannot be read.
+ */
+export async function readBuyHistory(
+  chain: Pick<Chain, "read" | "rpc">,
+  camp: string,
+  swapGuard: string,
+  pass: Pick<PassView, "period" | "notBefore"> | null,
+): Promise<BuyHistory> {
+  const stats = (await chain.read(swapGuard, "stats", [addr(camp)])) as {
+    buys: number;
+    last_buy_ledger: number;
+  };
+  const lastPlan = await readLastPlan(chain, camp);
+  if (pass !== null && (pass.notBefore === null || lastPlan === null)) {
+    throw new Error("the camp's pass cannot be read");
+  }
+  return {
+    buys: stats.buys,
+    lastBuyLedger: stats.last_buy_ledger,
+    lastPlan,
+    current:
+      pass === null || pass.notBefore === null
+        ? null
+        : { period: pass.period, notBefore: pass.notBefore },
+  };
+}
+
+/** The vault's `LastPlan` from its instance storage; null when it never installed a plan. */
+async function readLastPlan(chain: Pick<Chain, "rpc">, camp: string): Promise<LastPlan | null> {
+  const { entries } = await chain.rpc.getLedgerEntries(new Contract(camp).getFootprint());
+  const data = entries[0]?.val;
+  if (data?.type !== "contractData" || data.contractData.val.type !== "scvContractInstance") {
+    throw new Error("the camp cannot be read");
+  }
+  for (const { key, val } of data.contractData.val.instance.storage ?? []) {
+    const name: unknown = scValToNative(key);
+    if (Array.isArray(name) && name[0] === "LastPlan") return decodeLastPlan(scValToNative(val));
+  }
+  return null;
 }

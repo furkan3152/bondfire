@@ -4,9 +4,16 @@ import {
   AlreadyLandedError,
   MaybeLandedError,
   NothingToSendError,
+  PERIOD_DAY,
+  PERIOD_MONTH,
+  PERIOD_WEEK,
+  firstPossibleBuy,
   ledgerDate,
   passValidUntil,
+  samePassEnd,
+  samePlan,
   type PassCeiling,
+  type Plan,
   type SaleOffer,
   type TakeOutPlan,
 } from "@bondfire/core/entry";
@@ -14,15 +21,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import wallets from "../../../../config/wallets.json";
 import type { CampChain } from "../chain/camp.ts";
-import {
-  CARRY_MAX,
-  ENTRY_KEEPS,
-  FUNDING_MIN,
-  KEEPER_PERIOD,
-  UNIT,
-  whole,
-  type CampView,
-} from "../chain/constants.ts";
+import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, whole, type CampView } from "../chain/constants.ts";
 import { samePassAction } from "../chain/decode.ts";
 import {
   BOND,
@@ -39,22 +38,44 @@ import {
   CopyButton,
   HoldButton,
   Sheet,
+  WithAddresses,
   arrowChoose,
+  dayOfMonth,
   fullDate,
   groups,
   priceCap,
   short,
   usd,
+  usdSpent,
   type Toast,
 } from "./common.tsx";
 import { errorText, quoteFailure, sendNotLanded, type QuoteFailure } from "./errors.ts";
 import { woodLines } from "./home.ts";
+import {
+  capToSign,
+  changed,
+  endChoices,
+  endOf,
+  datesHold,
+  firstBuyOf,
+  formOf,
+  maxDollars,
+  minDollars,
+  mostlyWaits,
+  planOfForm,
+  planText,
+  presets,
+  type PlanForm,
+} from "./plan.ts";
 import { memoLabel } from "./receipts.ts";
 import {
+  PoolOffTarget,
+  PoolPriceUnknown,
   PracticeFailure,
   PracticeRefusal,
   modelChoseToWait,
   offersBuyByRule,
+  paidOverNav,
   practiceErrorText,
   describeRogue,
   fetchHealth,
@@ -117,9 +138,9 @@ class SheetError extends Error {}
 
 /** Turns a ledger into a short time or date, from the view's network time. */
 const whenOf =
-  (view: Pick<CampView, "ledger" | "ledgerAt">) =>
+  (view: Pick<CampView, "ledger" | "ledgerAt" | "pace">) =>
   (ledger: number): string => {
-    const ms = ledgerDate(ledger, view.ledger, view.ledgerAt);
+    const ms = ledgerDate(ledger, view.ledger, view.ledgerAt, view.pace);
     return ms - view.ledgerAt < 86_400_000
       ? new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
       : fullDate(ms);
@@ -150,7 +171,11 @@ function useAction(t: T, onBusy: (busy: boolean) => void, when?: (ledger: number
           ? e.message
           : e instanceof PracticeRefusal || e instanceof PracticeFailure
             ? practiceErrorText(e, t)
-            : errorText(e, t.errors, when),
+            : e instanceof PoolOffTarget
+              ? t.poolOffTarget
+              : e instanceof PoolPriceUnknown
+                ? t.poolPriceUnknown
+                : errorText(e, t.errors, when),
       );
     } finally {
       clearTimeout(slow);
@@ -198,10 +223,10 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
         <li key={l.text + (l.error?.label ?? "")} className={l.note ? "muted note" : undefined}>
           {l.link ? (
             <a href={l.link} target="_blank" rel="noreferrer">
-              {l.text}
+              <WithAddresses text={l.text} />
             </a>
           ) : (
-            l.text
+            <WithAddresses text={l.text} />
           )}
           {l.error &&
             (l.error.link ? (
@@ -331,7 +356,9 @@ export function AddWoodSheet(p: Common) {
             <Qr text={p.camp} label={p.camp} />
             <CopyButton text={p.camp} label={t.copy} done={t.copied} />
           </div>
-          <p>{t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))}</p>
+          <p>
+            <WithAddresses text={t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))} />
+          </p>
           <p className="warn">{t.usdcOnlyHere}</p>
           <p className="muted">{t.varial}</p>
           {PRACTICE && (
@@ -352,6 +379,8 @@ function describeOutcome(
   modelId: string | null,
   /** When the pass starts, for a run that found it not in force yet. */
   startDate: string | null,
+  /** The NAV the camp's total counts bonds at; null when it cannot be read. */
+  nav7: bigint | null,
 ): Line[] {
   if (o.result === "skipped") {
     // Rule skips carry the rule's cause after `grace_`; one sentence covers them.
@@ -365,15 +394,53 @@ function describeOutcome(
     r?.decider === "model" ? t.decidedModel(modelId) : t.decidedRule(t.causes[r?.cause ?? ""]);
   const out: Line[] = [];
   if (o.result === "bought") {
-    const bought: Line = { text: t.bought(usd(BigInt(r?.amount ?? "0"))) };
+    const amount = usdSpent(BigInt(r?.amount ?? "0"));
+    const text = r?.kind === "dip" ? t.boughtDip(amount) : t.bought(amount);
+    const bought: Line = { text };
     if (o.hash) bought.link = tx(o.hash);
     out.push(bought);
   } else out.push({ text: t.waiting });
   out.push({ text: who });
   if (r?.note) out.push({ text: r.note });
-  if (o.result === "bought") out.push({ text: t.dipNote, note: true });
+  if (o.result === "bought" && paidOverNav(o, nav7)) out.push({ text: t.overNavNote, note: true });
   return out;
 }
+
+/** One question of the pass sheet: its label and a row of chips, one of which is chosen. */
+function Choice<V extends string | number>(p: {
+  label: string;
+  options: readonly (readonly [V, string])[];
+  chosen: V;
+  disabled: boolean;
+  onChoose: (value: V) => void;
+}) {
+  return (
+    <div className="choice">
+      <span className="strong">{p.label}</span>
+      <div className="chips" role="radiogroup" aria-label={p.label} onKeyDown={arrowChoose}>
+        {p.options.map(([value, text]) => (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={p.chosen === value}
+            disabled={p.disabled}
+            onClick={() => {
+              p.onChoose(value);
+            }}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** What the owner holds for: the keeper sent home, or the pass as the sheet shows it. */
+type Wanted =
+  | { revoke: true }
+  | { revoke: false; plan: Plan; validUntil: number; maxPrice: bigint; renew: boolean };
 
 export function PassSheet(
   p: Common & {
@@ -384,7 +451,9 @@ export function PassSheet(
 ) {
   const { t, view } = p;
   const pass = view.keeper;
-  const [weekly, setWeekly] = useState(pass ? pass.weeklyLimit / UNIT : 10n);
+  const [form, setForm] = useState<PlanForm>(() => formOf(pass));
+  /** The end the owner chose, in days from now; null until one is chosen. */
+  const [days, setDays] = useState<number | null>(null);
   const [ceiling, setCeiling] = useState<PassCeiling | null>(null);
   const [ceilingFailed, setCeilingFailed] = useState(false);
   const [ceilingTry, setCeilingTry] = useState(0);
@@ -432,26 +501,32 @@ export function PassSheet(
     });
   }, []);
 
-  const date = (ledger: number) => fullDate(ledgerDate(ledger, view.ledger, view.ledgerAt));
+  const date = (ledger: number) =>
+    fullDate(ledgerDate(ledger, view.ledger, view.ledgerAt, view.pace));
   const ceilingWarning = (warn: "poolOff" | "noNav") =>
     warn === "poolOff" ? t.poolOff : t.poolNoNav;
-  // A pass runs PASS_DAYS (28) days at the contracts' 5 s a ledger, under MAX_GRANT (31 days).
-  const validUntil = passValidUntil(view.ledger);
-  const renewing = pass !== null && weekly === pass.weeklyLimit / UNIT;
-  // A grant after a buy starts a week after that buy (swap guard `not_before`); an update keeps it.
-  const nextStart = view.buys > 0 ? view.lastBuyLedger + KEEPER_PERIOD : 0;
-  const startsLater = nextStart > view.ledger ? date(nextStart) : null;
+  const plan = planOfForm(form);
+  // When the chain lets this pass buy first; an end date before it is never offered.
+  const first = plan === null ? null : firstBuyOf(view, plan, view.ledger);
+  const choices = first === null ? [] : endChoices(view.ledger, first.ledger);
+  const end = endOf(days, choices, form.period, view.ledger, pass?.validUntil ?? 0);
+  const validUntil = end === null ? null : passValidUntil(view.ledger, end);
+  const waits = first !== null && first.ledger > view.ledger ? date(first.ledger) : null;
+  const renewing = pass !== null && plan !== null && samePlan(plan, pass);
+  // What sending the keeper home costs: the earliest a new pass (a daily one) could buy.
+  const after =
+    pass !== null && view.history !== null
+      ? firstPossibleBuy({ ...view.history, current: null }, PERIOD_DAY, view.ledger)
+      : 0;
+  const newPassFrom = after > view.ledger ? date(after) : null;
 
   /**
    * A pass, a change or a revoke. A request signed earlier that may still land
-   * is finished instead of signing a new one when it is the same action;
-   * otherwise nothing is signed until it expires. After a failure the camp is
+   * is finished instead of signing a new one when it is the same action (for a
+   * pass: the same plan, end date and price limit as on the sheet); otherwise nothing is signed until it expires. After a failure the camp is
    * read again: when the pass landed after all, that is what is shown.
    */
-  const ownerPass = (
-    wanted: { revoke: true } | { revoke: false; weekly: bigint; renew: boolean },
-    done: string,
-  ) =>
+  const ownerPass = (wanted: Wanted, done: string) =>
     act.run(t.signing, async (step) => {
       const pending = await p.chain.pendingOwnerCall(p.camp);
       if (pending !== null) {
@@ -469,17 +544,25 @@ export function PassSheet(
       const notes: string[] = [];
       if (wanted.revoke) {
         call = p.chain.revokeCall(p.camp);
-        // Sending the keeper home after a buy: a new pass then waits a week from that buy.
-        if (startsLater !== null) notes.push(t.newPassWaits(startsLater));
+        if (newPassFrom !== null) notes.push(t.newPassWaits(newPassFrom));
       } else {
         step(t.readingPrice);
         // The ceiling of this moment (testnet: after the practice pool is moved back to its target).
         const fresh = await p.chain.signingCeiling();
         setCeiling(fresh);
-        const { ceiling: cap, warn } = fresh;
-        call = p.chain.passCall(p.camp, wanted.weekly * UNIT, cap, validUntil, wanted.renew);
+        const { warn } = fresh;
+        const cap = capToSign(wanted.maxPrice, fresh.ceiling);
+        if (cap === null) throw new SheetError(t.capChanged(priceCap(fresh.ceiling)));
+        // The keeper may have bought since the dates were shown: they are read again, and a pass
+        // whose first buy moved, or that would end before it, is not signed.
+        const now = await p.chain.signingHistory(p.camp);
+        if (first === null || !datesHold(now, wanted, { buys: view.buys, first: first.ledger })) {
+          await p.onRefresh();
+          throw new SheetError(t.firstBuyMoved);
+        }
+        call = p.chain.passCall(p.camp, wanted.plan, cap, wanted.validUntil, wanted.renew);
         if (warn !== null) notes.push(ceilingWarning(warn));
-        if (!wanted.renew && startsLater !== null) notes.push(t.passStarts(startsLater));
+        notes.push(firstBuyLine(first));
         step(t.signing);
       }
       let hash = "";
@@ -505,14 +588,18 @@ export function PassSheet(
     });
 
   /** Whether the chain now shows what was asked (a retried or resubmitted request that landed). */
-  const passLanded = async (
-    wanted: { revoke: true } | { revoke: false; weekly: bigint; renew: boolean },
-  ): Promise<boolean> => {
+  const passLanded = async (wanted: Wanted): Promise<boolean> => {
     const now = await p.chain.passNow(p.camp).catch(() => undefined);
     if (now === undefined) return false;
     if (wanted.revoke) return pass !== null && now === null;
-    if (now === null || now.weeklyLimit !== wanted.weekly * UNIT) return false;
-    return pass === null || now.validUntil > pass.validUntil || now.maxPrice !== pass.maxPrice;
+    if (now === null || !samePlan(now, wanted.plan)) return false;
+    if (!samePassEnd(now.validUntil, wanted.validUntil)) return false;
+    return (
+      pass === null ||
+      !samePlan(now, pass) ||
+      now.validUntil !== pass.validUntil ||
+      now.maxPrice !== pass.maxPrice
+    );
   };
 
   const practice = async (path: KeeperRoute, step: (label: string) => void) => {
@@ -524,53 +611,156 @@ export function PassSheet(
     const outcomes = readOutcomes(path, body);
     const starts = pass?.notBefore ?? null;
     const startDate = starts !== null && starts > view.ledger ? date(starts) : null;
-    const lines = outcomes.flatMap((o) => describeOutcome(o, t, modelId, startDate));
+    const lines = outcomes.flatMap((o) =>
+      describeOutcome(o, t, modelId, startDate, view.nav?.nav7 ?? null),
+    );
     setResults(lines.length > 0 ? lines : [{ text: t.ranNothing }]);
     setModelWaited(modelChoseToWait(path, outcomes));
     const bought = outcomes.find((o) => o.result === "bought");
     if (bought) {
       p.scene?.play("buy");
-      const line = describeOutcome(bought, t, modelId, null)[0];
+      const line = describeOutcome(bought, t, modelId, null, null)[0];
       if (line) p.onToast(line);
     }
     step(t.readingCamp);
     await p.onRefresh();
   };
 
+  const firstBuyLine = (buy: { ledger: number; dip: boolean }): string =>
+    buy.ledger <= view.ledger
+      ? t.buyNow(view.buys === 0)
+      : buy.dip
+        ? t.nextBuyOrDip(date(buy.ledger))
+        : t.buyFrom(view.buys === 0, date(buy.ledger));
+  const shortDate = (ledger: number) =>
+    dayOfMonth(ledgerDate(ledger, view.ledger, view.ledgerAt, view.pace));
+  // Without a price, a readable first buy and an end after it, there is nothing to sign.
+  const signable = plan !== null && validUntil !== null && ceiling !== null;
+  const signPass = (renew: boolean) => {
+    if (plan === null || validUntil === null || ceiling === null) return;
+    const maxPrice = ceiling.ceiling;
+    void ownerPass({ revoke: false, plan, validUntil, maxPrice, renew }, t.granted);
+  };
+
   return (
     <Sheet title={t.pass} onClose={p.onClose} closeLabel={t.close} busy={act.busy}>
-      <div className="card pass-card">
-        {pass === null && <span className="strong">{t.noPassInForce}</span>}
-        <strong>{t.keeperMayBuy}</strong>
-        <div className="row">
-          <span>{t.upTo(String(weekly))}</span>
-          <div
-            className="chips"
-            role="radiogroup"
-            aria-label={t.upTo(String(weekly))}
-            onKeyDown={arrowChoose}
+      {pass !== null && (
+        <div className="card pass-card">
+          <h3>{t.passNow}</h3>
+          <strong>{planText(pass, t)}</strong>
+          <span>{t.paysAtMost(priceCap(pass.maxPrice))}</span>
+          {pass.state === "ended" ? (
+            <span className="strong">{t.passEnded(date(pass.validUntil))}</span>
+          ) : (
+            <span>{t.until(date(pass.validUntil))}</span>
+          )}
+          {pass.state === "notYet" && pass.notBefore !== null && (
+            <span className="strong">{t.passStarts(date(pass.notBefore))}</span>
+          )}
+          {/* The line's room is kept while the health route answers, so nothing below it moves. */}
+          <span
+            className={mode === null ? "muted unknown" : "muted"}
+            aria-hidden={mode === null ? true : undefined}
           >
-            {[5n, 10n, 25n].map((w) => (
-              <button
-                key={String(w)}
-                type="button"
-                role="radio"
-                aria-checked={weekly === w}
-                aria-label={`$${String(w)}`}
-                disabled={act.busy}
-                onClick={() => {
-                  setWeekly(w);
-                }}
-              >
-                {String(w)}
-              </button>
-            ))}
-          </div>
+            {t.keeperMode(mode ?? { model: false, keySet: false })}
+          </span>
+          {paused && <span className="strong">{t.keeperPaused}</span>}
         </div>
+      )}
+      <div className="card pass-card">
+        {pass === null ? <strong>{t.keeperMayBuy}</strong> : <h3>{t.passNext}</h3>}
+        <Choice
+          label={t.howOften}
+          options={[
+            [PERIOD_DAY, t.everyDay],
+            [PERIOD_WEEK, t.everyWeek],
+            [PERIOD_MONTH, t.everyMonth],
+          ]}
+          chosen={form.period}
+          disabled={act.busy}
+          onChoose={(period) => {
+            setForm((f) => changed(f, { period }));
+          }}
+        />
+        {form.period === PERIOD_MONTH && <span className="muted">{t.monthly}</span>}
+        <Choice
+          label={t.howMuch}
+          options={[
+            ...presets(form.period, form.dip).map((n) => [String(n), `$${String(n)}`] as const),
+            ["other", t.otherAmount],
+          ]}
+          chosen={form.custom === null ? String(form.dollars) : "other"}
+          disabled={act.busy}
+          onChoose={(n) => {
+            setForm((f) =>
+              n === "other"
+                ? { ...f, custom: f.custom ?? String(f.dollars) }
+                : { ...f, custom: null, dollars: BigInt(n) },
+            );
+          }}
+        />
+        {form.custom !== null && (
+          <label className="amount-field">
+            <span>{t.otherAmountLabel}</span>
+            <span className="dollar">
+              $
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={6}
+                value={form.custom}
+                disabled={act.busy}
+                aria-invalid={plan === null}
+                aria-describedby="amount-bounds"
+                onChange={(e) => {
+                  const custom = e.target.value;
+                  setForm((f) => ({ ...f, custom }));
+                }}
+              />
+            </span>
+          </label>
+        )}
+        {(form.custom !== null || plan === null) && (
+          <span id="amount-bounds" className={plan === null ? "warn" : "muted"} role="status">
+            {t.amountBounds(
+              String(minDollars(form.dip)),
+              String(maxDollars(form.period, form.dip)),
+            )}
+          </span>
+        )}
+        <label className="check switch">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={form.dip}
+            disabled={act.busy}
+            aria-describedby="dip-how"
+            onChange={(e) => {
+              const dip = e.target.checked;
+              setForm((f) => changed(f, { dip }));
+            }}
+          />
+          {t.dip}
+        </label>
+        <span id="dip-how" className="muted">
+          {t.dipHow}
+          {form.dip && ` ${PRACTICE ? `${t.dipPractice} ` : ""}${t.dipChain}`}
+        </span>
+        {choices.length > 0 && end !== null && (
+          <Choice
+            label={t.endsOn}
+            options={choices.map((d) => [d, shortDate(passValidUntil(view.ledger, d))] as const)}
+            chosen={end}
+            disabled={act.busy}
+            onChoose={setDays}
+          />
+        )}
+      </div>
+      <div className="card pass-card" aria-live="polite">
+        {plan !== null && <strong>{planText(plan, t)}</strong>}
         <span>
-          {pass !== null ? (
-            t.paysAtMost(priceCap(pass.maxPrice))
-          ) : ceiling !== null ? (
+          {ceiling !== null ? (
             t.paysAtMost(priceCap(ceiling.ceiling))
           ) : ceilingFailed ? (
             <>
@@ -589,40 +779,54 @@ export function PassSheet(
             <span className="bar" role="img" aria-label={t.loading} />
           )}
         </span>
-        {pass?.state === "ended" ? (
-          <span className="strong">{t.passEnded(date(pass.validUntil))}</span>
-        ) : (
-          <span>{t.until(date(pass ? pass.validUntil : validUntil))}</span>
-        )}
-        {pass?.state === "notYet" && pass.notBefore !== null && (
-          <span className="strong">{t.passStarts(date(pass.notBefore))}</span>
-        )}
-        {pass === null && startsLater !== null && (
-          <span className="strong">{t.passStarts(startsLater)}</span>
-        )}
         {view.poolPrice !== null && (
           <span className="muted">{t.bondCosts(usd(view.poolPrice))}</span>
         )}
         {ceiling !== null && ceiling.warn !== null && (
           <span className="strong">{ceilingWarning(ceiling.warn)}</span>
         )}
+        {validUntil !== null && <span>{t.until(date(validUntil))}</span>}
+        {plan !== null &&
+          (first === null ? (
+            <span className="warn">{t.firstBuyUnknown}</span>
+          ) : (
+            <>
+              <span className={waits === null ? undefined : "strong"}>{firstBuyLine(first)}</span>
+              {waits !== null && pass?.period !== plan.period && (
+                <span className="muted">{t.firstBuyWhy}</span>
+              )}
+              {pass?.period !== plan.period &&
+                validUntil !== null &&
+                mostlyWaits(view.ledger, first.ledger, validUntil) && (
+                  <span className="strong">
+                    {t.mostlyWaits(date(first.ledger), date(validUntil))}
+                  </span>
+                )}
+              {end === null && <span className="warn">{t.noEndLeft}</span>}
+            </>
+          ))}
         <span>{t.cantWithdraw}</span>
-        {/* The line's room is kept while the health route answers, so the hold button stays put. */}
-        <span
-          className={mode === null ? "muted unknown" : "muted"}
-          aria-hidden={mode === null ? true : undefined}
-        >
-          {t.keeperMode(mode ?? { model: false, keySet: false })}
-        </span>
-        {paused && <span className="strong">{t.keeperPaused}</span>}
+        {pass === null && (
+          <>
+            <span
+              className={mode === null ? "muted unknown" : "muted"}
+              aria-hidden={mode === null ? true : undefined}
+            >
+              {t.keeperMode(mode ?? { model: false, keySet: false })}
+            </span>
+            {paused && <span className="strong">{t.keeperPaused}</span>}
+          </>
+        )}
       </div>
       {!pass ? (
         <HoldButton
           label={t.holdToSign}
           hint={t.keepHolding}
           // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
-          disabled={act.busy || !view.campExists}
-          onHold={() => void ownerPass({ revoke: false, weekly, renew: false }, t.granted)}
+          disabled={act.busy || !view.campExists || !signable}
+          onHold={() => {
+            signPass(false);
+          }}
         />
       ) : (
         <>
@@ -630,8 +834,10 @@ export function PassSheet(
             <HoldButton
               label={renewing ? t.renew : t.change}
               hint={t.keepHolding}
-              disabled={act.busy}
-              onHold={() => void ownerPass({ revoke: false, weekly, renew: true }, t.granted)}
+              disabled={act.busy || !signable}
+              onHold={() => {
+                signPass(true);
+              }}
             />
             <HoldButton
               label={t.sendHome}
@@ -640,7 +846,7 @@ export function PassSheet(
               onHold={() => void ownerPass({ revoke: true }, t.sentHome)}
             />
           </div>
-          {startsLater !== null && <p className="muted">{t.newPassWaits(startsLater)}</p>}
+          {newPassFrom !== null && <p className="muted">{t.newPassWaits(newPassFrom)}</p>}
         </>
       )}
       {PRACTICE && pass && published && (
@@ -1111,6 +1317,7 @@ export function TakeOutSheet(
           <label>
             {t.exchangeAddress}
             <input
+              className="addr"
               value={dest}
               disabled={act.busy}
               onChange={(e) => {
@@ -1367,14 +1574,13 @@ function Proof(p: { t: T; view: CampView | null; chain: CampChain | null; receip
           <Row k={t.poolLabel}>{link(DEPLOYMENT.pool.address)}</Row>
           {view?.keeper && (
             <Row k={t.passInForce}>
-              {t.upTo(String(view.keeper.weeklyLimit / UNIT))} ·{" "}
-              {t.paysAtMost(priceCap(view.keeper.maxPrice))}
+              {planText(view.keeper, t)} · {t.paysAtMost(priceCap(view.keeper.maxPrice))}
             </Row>
           )}
           {view?.campExists && (
             <>
               <Row k={t.buysLabel}>{stats === null ? wait : String(stats.buys)}</Row>
-              <Row k={t.spentLabel}>{stats === null ? wait : `$${usd(stats.usdcIn)}`}</Row>
+              <Row k={t.spentLabel}>{stats === null ? wait : `$${usdSpent(stats.usdcIn)}`}</Row>
               <Row k={t.lastBuyLabel}>
                 {stats === null ? (
                   wait

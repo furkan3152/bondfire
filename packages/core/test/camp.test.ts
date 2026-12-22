@@ -27,6 +27,7 @@ import {
   minOutFloor,
   ownerSigner,
   popMessage,
+  readBuyHistory,
   type CampConfig,
   type ContractCall,
 } from "../src/camp.ts";
@@ -348,10 +349,16 @@ describe("campAddress (computed here, not read)", () => {
 
 describe("call builders", () => {
   it("grant_keeper arguments in contract order", () => {
-    const call = calls.grantKeeper(CAMP, new Uint8Array(32).fill(9), 100n, 1_100_000n, 77);
+    const plan = { amount: 100n, buys: 2, period: 17_280 };
+    const call = calls.grantKeeper(CAMP, new Uint8Array(32).fill(9), plan, 1_100_000n, 77);
     expect(call.contract).toBe(CAMP);
     expect(call.method).toBe("grant_keeper");
-    expect(call.args.map((a) => a.type)).toEqual(["scvBytes", "scvI128", "scvI128", "scvU32"]);
+    expect(call.args.map((a) => a.type)).toEqual([
+      ...["scvBytes", "scvI128", "scvU32", "scvU32", "scvI128", "scvU32"],
+    ]);
+    expect(call.args.slice(1).map((a): unknown => scValToNative(a))).toEqual([
+      ...[100n, 2, 17_280, 1_100_000n, 77],
+    ]);
   });
 
   it("swap arguments use u32 indexes and u128 amounts", () => {
@@ -367,7 +374,8 @@ describe("call builders", () => {
   });
 
   it("update, revoke and transfer", () => {
-    expect(calls.updateKeeper(CAMP, 1n, 2n, 3).args).toHaveLength(3);
+    const update = calls.updateKeeper(CAMP, { amount: 1n, buys: 1, period: 120_960 }, 2n, 3);
+    expect(update.args.map((a): unknown => scValToNative(a))).toEqual([1n, 1, 120_960, 2n, 3]);
     expect(calls.revokeKeeper(CAMP).args).toHaveLength(0);
     const t = calls.transfer(config.usdc, CAMP, CAMP, 5n);
     expect(t.method).toBe("transfer");
@@ -520,5 +528,74 @@ describe("deployCamp (real ML-DSA-65 and LMS, a factory double)", () => {
     await expect(deployCamp(fake, Keypair.random(), FACTORY, keys, salt)).rejects.toThrow(
       `factory deployed ${elsewhere}, expected ${CAMP}`,
     );
+  });
+});
+
+describe("readBuyHistory (a double of the camp's instance entry)", () => {
+  const GUARD = config.pool;
+  const lastPlanKey = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("LastPlan")]);
+  const record = struct({ period: u32(518_400), buys: u32(1), bought_period: u32(120_960) });
+  const node = (storage: xdr.ScMapEntry[] | null | "missing") => ({
+    read: (contract: string, method: string) =>
+      contract === GUARD && method === "stats"
+        ? Promise.resolve({ buys: 1, usdc_in: 5n, last_buy_ledger: 900 })
+        : Promise.reject(new Error(`unexpected read ${method}`)),
+    rpc: {
+      getLedgerEntries: () =>
+        Promise.resolve({
+          latestLedger: 1000,
+          entries:
+            storage === "missing"
+              ? []
+              : [
+                  {
+                    val: xdr.LedgerEntryData.contractData(
+                      new xdr.ContractDataEntry({
+                        ext: xdr.ExtensionPoint.v0(),
+                        contract: new Address(CAMP).toScAddress(),
+                        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+                        durability: xdr.ContractDataDurability.persistent,
+                        val: xdr.ScVal.scvContractInstance(
+                          new xdr.ScContractInstance({
+                            executable: xdr.ContractExecutable.contractExecutableStellarAsset(),
+                            storage,
+                          }),
+                        ),
+                      }),
+                    ),
+                  },
+                ],
+        }),
+    } as unknown as Chain["rpc"],
+  });
+  const entry = (key: xdr.ScVal, val: xdr.ScVal) => new xdr.ScMapEntry({ key, val });
+  const other = entry(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("LmsNextLeaf")]), u32(3));
+  const pass = { period: 518_400, notBefore: 519_300 };
+
+  it("joins the guard's statistics, not_before and the vault's own record", async () => {
+    const chain = node([other, entry(lastPlanKey, record)]);
+    expect(await readBuyHistory(chain, CAMP, GUARD, pass)).toEqual({
+      buys: 1,
+      lastBuyLedger: 900,
+      lastPlan: { period: 518_400, buys: 1, boughtPeriod: 120_960 },
+      current: pass,
+    });
+  });
+
+  it("knows no plan and no pass of a camp that never had one", async () => {
+    const history = await readBuyHistory(node([other]), CAMP, GUARD, null);
+    expect(history.lastPlan).toBeNull();
+    expect(history.current).toBeNull();
+  });
+
+  it("throws rather than guess when a part cannot be read", async () => {
+    await expect(readBuyHistory(node("missing"), CAMP, GUARD, null)).rejects.toThrow();
+    await expect(readBuyHistory(node([other]), CAMP, GUARD, pass)).rejects.toThrow();
+    const unknown = node([entry(lastPlanKey, struct({ period: u32(1) }))]);
+    await expect(readBuyHistory(unknown, CAMP, GUARD, null)).rejects.toThrow();
+    const full = node([entry(lastPlanKey, record)]);
+    await expect(
+      readBuyHistory(full, CAMP, GUARD, { period: 518_400, notBefore: null }),
+    ).rejects.toThrow();
   });
 });

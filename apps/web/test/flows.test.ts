@@ -10,6 +10,7 @@ import {
   CampAddressError,
   FeeShortError,
   LEDGERS_PER_DAY,
+  PERIOD_WEEK,
   HorizonBehindError,
   MaybeLandedError,
   NothingToSendError,
@@ -243,13 +244,13 @@ describe("amounts and dates on a signing sheet", () => {
     const call = calls.grantKeeper(
       StrKey.encodeContract(Buffer.alloc(32, 1)),
       new Uint8Array(32),
-      10n * UNIT,
+      { amount: 10n * UNIT, buys: 1, period: PERIOD_WEEK },
       11_167_060n,
       until,
     );
     const decoded = decodeRequest({ kind: "pass", camp: call.contract, call });
     if (decoded === null) throw new Error("not decoded");
-    const shown = lines(decoded, t, { ledger, ledgerAt: at });
+    const shown = lines(decoded, t, { ledger, ledgerAt: at, pace: 5 });
     expect(shown).toContain(t.until(fullDate(at + 28 * 86_400_000)));
     expect(shown).toContain(t.until("Jan 18, 2027"));
     expect(shown).toContain(t.paysAtMost("1.1168"));
@@ -262,7 +263,9 @@ describe("amounts and dates on a signing sheet", () => {
 });
 
 const pass = (over: Partial<KeeperPass> = {}): KeeperPass => ({
-  weeklyLimit: 10n * UNIT,
+  amount: 10n * UNIT,
+  buys: 1,
+  period: PERIOD_WEEK,
   maxPrice: 11_000_000n,
   validUntil: 7_000_000,
   agentKeyHash: "00",
@@ -273,8 +276,8 @@ const pass = (over: Partial<KeeperPass> = {}): KeeperPass => ({
 const home = (over: Partial<CampView> = {}) => ({
   keeper: pass(),
   fuel: 25n * UNIT,
-  remaining: 10n * UNIT,
-  reopensAt: null,
+  planBuys: [],
+  pace: 5,
   ledger: 6_400_000,
   ledgerAt: Date.UTC(2026, 11, 21, 6),
   ...over,
@@ -290,10 +293,43 @@ describe("the line under the bonds", () => {
     expect(line).toBe(`${t.nextBuy} · ${t.passStartsShort(dayDate(Date.UTC(2026, 11, 28, 6)))}`);
   });
 
-  it("dates the weekly limit's reopening with day and month", () => {
-    const at = Date.UTC(2026, 11, 28, 5, 46);
-    expect(nextBuy(home({ remaining: 0n, reopensAt: at }), t, null)).toBe(
-      `${t.nextBuy} · ${t.limitReopens(dayDate(at))}`,
+  const on = (ledgers: number, pace = 5) =>
+    dayDate(Date.UTC(2026, 11, 21, 6) + ledgers * pace * 1000);
+
+  it("dates the next buy one period after this period's, at the measured pace", () => {
+    // A buy a day ago: the next one is six days away.
+    const windowBuy = 6_400_000 - LEDGERS_PER_DAY;
+    const left = 6 * LEDGERS_PER_DAY;
+    const planBuys = [{ amount: 10n * UNIT, ledger: windowBuy }];
+    const line = (pace: number) => nextBuy(home({ planBuys, pace }), t, null);
+    expect(line(5)).toBe(`${t.nextBuy} · ${on(left)}`);
+    expect(line(6)).toBe(`${t.nextBuy} · ${on(left, 6)}`);
+    expect(line(6)).not.toBe(line(5));
+    // A smaller buy leaves the rest of the amount due: the keeper's next run can make it.
+    const small = [{ amount: 4n * UNIT, ledger: windowBuy }];
+    expect(nextBuy(home({ planBuys: small }), t, null)).toBe(`${t.nextBuy} · ${t.onNextRun}`);
+  });
+
+  it("says a dip can bring the second buy sooner only while it is left", () => {
+    const windowBuy = 6_400_000 - LEDGERS_PER_DAY;
+    const keeper = pass({ buys: 2 });
+    const left = 6 * LEDGERS_PER_DAY;
+    const regular = { amount: 10n * UNIT, ledger: windowBuy };
+    expect(nextBuy(home({ keeper, planBuys: [regular] }), t, null)).toBe(
+      `${t.nextBuy} · ${t.orOnDip(on(left))}`,
+    );
+    const dip = { amount: 10n * UNIT - 1n, ledger: windowBuy + 100 };
+    expect(nextBuy(home({ keeper, planBuys: [regular, dip] }), t, null)).toBe(
+      `${t.nextBuy} · ${on(left)}`,
+    );
+  });
+
+  it("says the pass must be renewed first when it ends before the next buy", () => {
+    const windowBuy = 6_400_000 - LEDGERS_PER_DAY;
+    const keeper = pass({ validUntil: 6_400_000 + 5 * LEDGERS_PER_DAY });
+    const planBuys = [{ amount: 10n * UNIT, ledger: windowBuy }];
+    expect(nextBuy(home({ keeper, planBuys }), t, null)).toBe(
+      `${t.nextBuy} · ${t.afterRenewal(on(6 * LEDGERS_PER_DAY))}`,
     );
   });
 
@@ -389,7 +425,9 @@ describe("the key file", () => {
   it("is checked before its words are opened", () => {
     expect(recoveryFileProblem(good)).toBeNull();
     expect(recoveryFileProblem({ ...good, app: "other" })).toBe("notAKey");
-    expect(recoveryFileProblem({ ...good, network: "mainnet" })).toBe("notAKey");
+    // A key of the other site is a good key: it is not called broken.
+    expect(recoveryFileProblem({ ...good, network: "mainnet" })).toBe("otherNetwork");
+    expect(recoveryFileProblem({ ...good, network: "elsewhere" })).toBe("notAKey");
     expect(recoveryFileProblem({ ...good, factory: "CXYZ" })).toBe("otherDeployment");
     expect(recoveryFileProblem({ ...good, v: 2 })).toBe("damaged");
     expect(recoveryFileProblem({ ...good, words: good.words.slice(1) })).toBe("damaged");
