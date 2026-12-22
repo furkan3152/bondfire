@@ -29,14 +29,11 @@ export interface OwnerRent {
  *   That is testnet before its rent price rose steeply on 22 Dec
  *   (docs/COSTS.md). A pass there can now cost far more; friendbot gives
  *   10,000 XLM.
- * - mainnet: an ESTIMATE, not a measurement: the mainnet dry run of
- *   22 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`, read-only)
- *   priced what the two rehearsal transactions wrote with the final
- *   contracts at mainnet's rent price: 0.3968 XLM for the deploy and
- *   0.5737 XLM for the grant.
- *   Here with 16% added, the share by which the maximum fee was above the
- *   charge in the rehearsal. With these the app asks for 7 XLM. To be
- *   replaced by the fees of the first mainnet camp.
+ * - mainnet: the first mainnet camp, 22 Dec 2026, was charged 0.3978397 XLM
+ *   for the deploy (a4c3a2f3...3bc7, at most 0.4580566) and 0.5752543 XLM for
+ *   the grant (0c6367e6...a56d, at most 0.6619797). The figures here are the
+ *   dry run's estimates of the same day, just above those maximums. With
+ *   these the app asks for 7 XLM.
  *
  * Not in N: a later change of the pass writes the pass's entries again
  * (about the grant's fee), and the first keeper buy, which its fee payer
@@ -47,7 +44,7 @@ export const OWNER_RENT: Record<EntryNetwork, OwnerRent> = {
   mainnet: {
     deploy: 4_603_000n,
     grant: 6_655_000n,
-    source: "estimate from the mainnet dry run of 22 Dec 2026; not measured",
+    source: "dry run of 22 Dec 2026, just above the maximum fees of the first mainnet camp",
   },
 };
 

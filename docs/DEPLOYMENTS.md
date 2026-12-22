@@ -14,6 +14,20 @@ Deployed 2026-12-22T12:19:37.194Z by account [`GBERR6GNWLUSWGNVVEX4TEKEQDO3UV3TN
 | Swap guard                                               | [`CCHRXUJKYK52IDXIA6IKRVANPMEA2UQVVEB4TTFAVYQCDBQAZVXQHINF`](https://stellar.expert/explorer/public/contract/CCHRXUJKYK52IDXIA6IKRVANPMEA2UQVVEB4TTFAVYQCDBQAZVXQHINF) |
 | Spending-limit policy (OpenZeppelin example, unmodified) | [`CDNVENOGDKPKJC6IZFHLZBMKHE2HV736GMEPFH772EDPO3ONIFMSKTO4`](https://stellar.expert/explorer/public/contract/CDNVENOGDKPKJC6IZFHLZBMKHE2HV736GMEPFH772EDPO3ONIFMSKTO4) |
 
+Mainnet transactions on record, all by the project's own camp [`CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD):
+
+| What                                                                                   | Transaction                                                                                                               | Fee charged |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Camp made                                                                              | [`a4c3a2f3…`](https://stellar.expert/explorer/public/tx/a4c3a2f39642bd00b47766d0a60c3f51cba28dd684e3010260a59894ef8f3bc7) | 0.3978 XLM  |
+| Keeper's pass, signed by the owner's ML-DSA-65 and LMS keys                            | [`0c6367e6…`](https://stellar.expert/explorer/public/tx/0c6367e645a3f015d737b104307cf9807d985c5430b73a7d9f4ff3c41d09a56d) | 0.5753 XLM  |
+| XLM converted to 1.431471 USDC and carried into the camp                               | [`91795b5d…`](https://stellar.expert/explorer/public/tx/91795b5dd51588dedd55d1a88523f73a83a3e71d76f89d6c5a6816de76e15901) | 0.0383 XLM  |
+| Keeper buy of 1.431471 USDC of USTRY, signed by the keeper's ML-DSA-65 key alone       | [`53457c25…`](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3) | 0.0925 XLM  |
+| Take-out, signed by the owner's two keys                                               | [`4047395d…`](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) | 0.0035 XLM  |
+| Bonds sold on the Stellar DEX, 1.3177943 USTRY for 1.4286616 USDC                      | [`d860e9c0…`](https://stellar.expert/explorer/public/tx/d860e9c0208f5fad480600180bd5e844ffecc66effcfb2aac47054ad58c96be5) | 0.00001 XLM |
+| Converted and sent on in one transaction, 12.7116585 XLM, to the project's own account | [`f3c6bb37…`](https://stellar.expert/explorer/public/tx/f3c6bb3771887a16da497f3d4c669e3aee650e206060265db7f0808be141e980) | 0.00002 XLM |
+
+This was a test of the whole path in the live app, with about 1.43 USD on 22 Dec 2026. The keeper paid 1.0863 USDC a bond and the money left the camp minutes later, so it shows that the path works, not that anyone saves with it. Buying and selling lost 0.0028 USDC (0.2%), besides the network fees above.
+
 The Stellar Registry entries below are testnet only. The testnet contracts of the [rehearsal](MAINNET.md#rehearsal) are throwaway ones and are listed there, not here.
 
 ## Testnet

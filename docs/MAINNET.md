@@ -92,7 +92,7 @@ From the dry run of 22 Dec 2026 (`npx tsx scripts/deploy.ts --network mainnet`),
 | Take out one asset, revoke the pass (entry wallet pays), each |  0.003 to 0.005 |         72 bytes |
 | Trustlines, conversion, sale on the DEX, send to an exchange  |  0.0001 or less |                - |
 
-These are estimates, not bounds; a mainnet camp has never been made. They come from the rehearsal with the final contracts. The bytes are those of new entries and of the entries that grow: a pass adds 480 bytes to the camp's own entry, a first buy 80 to the spending limit's. (An earlier version of this table left the growth out and read 0.4937 for the pass and 0.0787 for the buy.) A pass can be charged up to about 0.67 XLM, which the 7 XLM the app asks for covers. They replace the figures of 20 Dec (0.53, 2.49, 0.22 and 3.70 XLM), which scaled the whole testnet rent by a bound and were up to 47 times too high.
+These are the estimates of 22 Dec, not bounds; what the first camp was charged is in [DEPLOYMENTS.md](DEPLOYMENTS.md#mainnet). They come from the rehearsal with the final contracts. The bytes are those of new entries and of the entries that grow: a pass adds 480 bytes to the camp's own entry, a first buy 80 to the spending limit's. (An earlier version of this table left the growth out and read 0.4937 for the pass and 0.0787 for the buy.) A pass can be charged up to about 0.67 XLM, which the 7 XLM the app asks for covers. They replace the figures of 20 Dec (0.53, 2.49, 0.22 and 3.70 XLM), which scaled the whole testnet rent by a bound and were up to 47 times too high.
 
 **Method.** Nothing was signed or submitted on mainnet.
 
