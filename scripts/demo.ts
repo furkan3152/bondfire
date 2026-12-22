@@ -61,6 +61,7 @@ import {
   toDecimal,
   toUnits,
 } from "../packages/core/src/entry/index.ts";
+import { pathAssets } from "../packages/core/src/entry/wallet.ts";
 import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts";
 import { submitBuy } from "../packages/keeper/src/keeper.ts";
 import { rogueKeeper, rogueTarget } from "../packages/practice/src/rogue.ts";
@@ -213,7 +214,8 @@ async function main(): Promise<void> {
       destAsset: usdcAsset,
       // The quote less 1%, in integers (no float on a money path).
       destMin: toDecimal(destMinFromQuote(toUnits(quote.destination_amount))),
-      path: [],
+      // The quote is for its own route, so the payment takes that route.
+      path: pathAssets(quote.path),
     }),
   ]);
   landed(

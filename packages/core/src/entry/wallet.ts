@@ -250,7 +250,7 @@ export interface SweepResult {
 }
 
 const toAsset = (a: TrustAsset) => new Asset(a.code, a.issuer);
-const pathAssets = (
+export const pathAssets = (
   path: readonly { asset_type: string; asset_code?: string; asset_issuer?: string }[],
 ) =>
   path.map((p) =>
