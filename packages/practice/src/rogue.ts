@@ -19,6 +19,7 @@ import {
   type EntrySigner,
   type MlDsaKeyPair,
 } from "@bondfire/core";
+import { SWAP_IN_LEDGER } from "@bondfire/keeper";
 
 const UNIT = 10_000_000n;
 
@@ -174,6 +175,18 @@ export async function rogueKeeper(
       needsUstry,
     ],
   ];
+  // In the ledger of a keeper buy the guard refuses any second swap before the
+  // spending limit is asked. That proves nothing about the limit, so the
+  // attack is tried once more in the next ledger.
+  const inNextLedger = async (attempt: () => Promise<unknown>) => {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof SimulationError) || err.contractCode !== SWAP_IN_LEDGER) throw err;
+      await chain.nextLedger();
+      return attempt();
+    }
+  };
   const results: RogueResult[] = [];
   for (const [name, expected, attempt, runs] of attacks) {
     if (!runs) {
@@ -181,7 +194,7 @@ export async function rogueKeeper(
       continue;
     }
     try {
-      await attempt();
+      await inNextLedger(attempt);
       results.push({ name, expected, code: null, control: null, outcome: "not_refused" });
     } catch (err) {
       if (!(err instanceof SimulationError)) throw err;

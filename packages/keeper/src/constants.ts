@@ -15,8 +15,12 @@ export const GRACE = 24 * 3600;
 export const DEADLINE = 72 * 3600;
 /** Model calls per camp per spending window. */
 export const MAX_MODEL_CALLS = 8;
-/** NAV older than this is flagged to the model (shared with the entry wallet). */
+/** On mainnet nothing is bought against a NAV older than this (shared with the entry wallet). */
 export { NAV_MAX_AGE } from "@bondfire/core/entry";
+/** On mainnet a buy pays at most the NAV plus this (1%), in basis points; a normal quote is about 0.2% over it. */
+export const NAV_PREMIUM_BPS = 100n;
+/** Swap guard error `SwapInLedger`: the camp already bought in this ledger. */
+export const SWAP_IN_LEDGER = 5214;
 /** `out_min` is at least the quote less this (0.5%), in basis points. */
 export const QUOTE_SLIPPAGE_BPS = 50n;
 /**

@@ -79,6 +79,18 @@ describe("keeperLoop", () => {
     expect(loop.last().finished).toMatchObject({ rebalances: 0, bought: 2 });
   });
 
+  it("reports why each camp was skipped", async () => {
+    const reasons = ["price_above_nav", "nav_stale", "price_above_nav", "already_bought"];
+    const { loop } = setup({
+      runKeeper: () => Promise.resolve(reasons.map((reason) => ({ result: "skipped", reason }))),
+    });
+    await loop.tick();
+    expect(loop.last().finished).toMatchObject({
+      bought: 0,
+      skipped: { price_above_nav: 2, nav_stale: 1, already_bought: 1 },
+    });
+  });
+
   it("still runs the turn when the rebalance fails, and says so", async () => {
     const { loop, order, errors } = setup({
       rebalance: () => Promise.reject(new Error("transaction ended FAILED")),

@@ -46,7 +46,7 @@ export interface PricePoint {
   nav: number | null;
 }
 
-export type AnomalyFlag = "premium_above_threshold" | "nav_stale" | "reserves_moved" | "off_target";
+export type AnomalyFlag = "premium_above_threshold" | "reserves_moved" | "off_target";
 
 /** The data behind the tools, for one camp. */
 export interface DeciderData {

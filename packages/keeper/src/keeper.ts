@@ -13,13 +13,20 @@ import {
   TransactionFailedError,
   agentSigner,
   calls,
+  minOutFloor,
   toHex,
   type CampConfig,
   type MlDsaKeyPair,
   type SorobanResult,
 } from "@bondfire/core";
 
-import { NAV_MAX_AGE, PERIOD, QUOTE_SLIPPAGE_BPS } from "./constants.ts";
+import {
+  NAV_MAX_AGE,
+  NAV_PREMIUM_BPS,
+  PERIOD,
+  QUOTE_SLIPPAGE_BPS,
+  SWAP_IN_LEDGER,
+} from "./constants.ts";
 import {
   decide,
   type AnomalyFlag,
@@ -250,6 +257,23 @@ async function serveCamp(
     return { camp, result: "skipped", reason: "price_above_cap" };
   }
 
+  // The owner's ceiling follows the pool price of the day the pass was signed, and anyone
+  // can push that pool: on mainnet the fund's own price bounds every buy as well.
+  let limit: bigint | undefined;
+  if (cfg.network === "mainnet") {
+    budget.reference ??= await o.reference().catch((error: unknown) => {
+      alert("nav_unreadable", { camp, error: errorKind(error) });
+      return null;
+    });
+    const fresh = navLimit(budget.reference);
+    if (fresh === null) return { camp, result: "skipped", reason: "nav_stale" };
+    if (capQuote.out < minOutFloor(state.cap, fresh)) {
+      alert("price_above_nav", { camp, price: Number(capQuote.price) });
+      return { camp, result: "skipped", reason: "price_above_nav" };
+    }
+    limit = fresh;
+  }
+
   let history: SignedRecord[] | null;
   try {
     history = o.log.read(camp);
@@ -279,8 +303,8 @@ async function serveCamp(
         });
   if (r.path === "skip") return { camp, result: "skipped", reason: r.reason };
 
-  // Only the model weighs the reference price; a rule buy just records it, so a
-  // feed that cannot be read does not stop the rule.
+  // Testnet's stand-in bond has no feed: there only the model weighs the reference
+  // price, and a reference that cannot be read does not stop the rule.
   const reference = (budget.reference ??= await o.reference().catch((error: unknown) => {
     if (r.path === "model") throw error;
     alert("nav_unreadable", { camp, error: errorKind(error) });
@@ -326,7 +350,7 @@ async function serveCamp(
   let hash: string | null = null;
   if (decision.action === "buy") {
     try {
-      hash = (await buy(o, state, decision.amount)).hash;
+      hash = (await buy(o, state, decision.amount, limit)).hash;
       budget.buysLeft--;
       if (state.buys === 0) budget.buysLeftNew--;
     } catch (error) {
@@ -337,6 +361,11 @@ async function serveCamp(
         alert("buy_outcome_unknown", { camp, hash: error.hash ?? "" });
         return { camp, result: "skipped", reason: "buy_outcome_unknown" };
       }
+      if (error instanceof PriceAboveNavError) {
+        alert("price_above_nav", { camp, price: Number(error.price) });
+        return { camp, result: "skipped", reason: "price_above_nav" };
+      }
+      if (alreadyBought(error)) return { camp, result: "skipped", reason: "already_bought" };
       alert("buy_failed", {
         camp,
         code: error instanceof SimulationError ? (error.contractCode ?? 0) : 0,
@@ -451,12 +480,18 @@ async function decideFor(
 }
 
 /** Step 7 for one camp of this run. */
-async function buy(o: KeeperOptions, state: CampState, amount: bigint): Promise<SorobanResult> {
+async function buy(
+  o: KeeperOptions,
+  state: CampState,
+  amount: bigint,
+  limit: bigint | undefined,
+): Promise<SorobanResult> {
   const buyer = {
     chain: o.chain,
     feePayer: o.feePayer,
     config: campConfigOf(o.cfg),
     agent: o.agent,
+    navLimit: limit,
   };
   return submitBuy(buyer, state.camp, state.keeper, amount);
 }
@@ -467,15 +502,54 @@ export interface Buyer {
   feePayer: FeePayer;
   config: CampConfig;
   agent: MlDsaKeyPair;
+  /** Mainnet: the most a bond may cost ({@link navLimit}), in USDC with 7 decimals. */
+  navLimit?: bigint | undefined;
+}
+
+/**
+ * The most a buy may pay for a bond on mainnet: the fund's NAV plus
+ * `NAV_PREMIUM_BPS`. Null when there is no NAV or it is stale or ahead of
+ * the clock; nothing is bought then, and the USDC waits in the camp.
+ */
+export function navLimit(reference: NavView | null): bigint | null {
+  if (reference === null || reference.nav === null || reference.age_seconds === null) return null;
+  if (reference.nav <= 0) return null;
+  if (reference.age_seconds < 0 || reference.age_seconds > NAV_MAX_AGE) return null;
+  return (BigInt(reference.nav) * (10_000n + NAV_PREMIUM_BPS)) / 10_000n;
+}
+
+/** The pool price rose over the NAV limit between the decision and the signature; nothing was signed. */
+export class PriceAboveNavError extends Error {
+  constructor(readonly price: bigint) {
+    super("the pool price is above the NAV limit");
+    this.name = "PriceAboveNavError";
+  }
+}
+
+/**
+ * The swap guard refused a second swap of the camp in one ledger: another
+ * instance of this keeper bought first (two run for a moment during a
+ * redeploy). Seen in simulation or on a transaction that landed and failed.
+ * An RPC that omits the diagnostic events of a failed transaction hides the
+ * code: that buy is signed once more and then reported as `buy_failed`. It
+ * cannot buy twice: the first buy used up the camp's USDC or weekly limit.
+ */
+function alreadyBought(error: unknown): boolean {
+  if (error instanceof SimulationError) return error.contractCode === SWAP_IN_LEDGER;
+  return error instanceof TransactionFailedError && error.contractCodes.includes(SWAP_IN_LEDGER);
 }
 
 /**
  * A keeper buy of `amount` USDC base units for `camp`, signed by the agent
  * key under the pass's buy and pay rules, with
- * `out_min = max(guard floor, quote x 0.995)`. A second attempt, on a fresh
- * quote and a fresh signature, follows only a failure that proves nothing
- * landed; `onRetry` hears that first failure. An {@link OutcomeUnknownError}
- * is thrown at once: a buy that may have landed is never signed again.
+ * `out_min = max(guard floor, NAV floor, quote x 0.995)`; the NAV floor
+ * applies with a `navLimit`, and a quote below it throws
+ * {@link PriceAboveNavError} before anything is signed. A second attempt, on
+ * a fresh quote and a fresh signature, follows only a failure that proves
+ * nothing landed; `onRetry` hears that first failure. An
+ * {@link OutcomeUnknownError} is thrown at once: a buy that may have landed
+ * is never signed again. So is the guard's `SwapInLedger`: the camp has
+ * bought, and a try in the next ledger could buy twice.
  * Returns the landed transaction with the `out_min` it was signed with.
  */
 export async function submitBuy(
@@ -489,7 +563,10 @@ export async function submitBuy(
   for (let attempt = 1; ; attempt++) {
     const q = await quote(b.chain, b.config, amount, keeper.max_price);
     const fromQuote = (q.out * (10_000n - QUOTE_SLIPPAGE_BPS)) / 10_000n;
-    const outMin = fromQuote > q.guardFloor ? fromQuote : q.guardFloor;
+    const navFloor = b.navLimit === undefined ? 0n : minOutFloor(amount, b.navLimit);
+    if (q.out < navFloor) throw new PriceAboveNavError(q.price);
+    const floor = navFloor > q.guardFloor ? navFloor : q.guardFloor;
+    const outMin = fromQuote > floor ? fromQuote : floor;
     try {
       const result = await b.feePayer.submit(
         b.chain,
@@ -499,7 +576,7 @@ export async function submitBuy(
       );
       return { ...result, outMin };
     } catch (error) {
-      if (error instanceof OutcomeUnknownError || attempt >= 2) throw error;
+      if (error instanceof OutcomeUnknownError || alreadyBought(error) || attempt >= 2) throw error;
       onRetry(error);
       // A footprint miss means the pool changed in the simulated ledger: the
       // next simulation waits for a later ledger (Chain.simulateSettled).
@@ -536,8 +613,6 @@ function deciderData(
   const premiumBps = ref > 0n ? ((capQuote.price - ref) * 10_000n) / ref : 0n;
   if (o.cfg.network === "mainnet") {
     if (premiumBps > 50n) flags.push("premium_above_threshold");
-    if (reference.age_seconds !== null && reference.age_seconds > NAV_MAX_AGE)
-      flags.push("nav_stale");
   } else if (premiumBps > 100n || premiumBps < -100n) {
     flags.push("off_target");
   }
@@ -592,9 +667,11 @@ export type Preview =
 /**
  * What the keeper would decide for one camp now, without buying or
  * recording anything (the practice route `GET /api/practice/decision`).
+ * Testnet only: it does not apply the NAV limit of a mainnet buy.
  */
 export async function previewDecision(o: KeeperOptions, camp: string): Promise<Preview> {
   const { chain, cfg } = o;
+  if (cfg.network !== "testnet") throw new Error("a decision preview runs on testnet only");
   const ledger = await latestLedger(chain);
   const state = await readCamp(chain, cfg, camp, ledger);
   if ("skip" in state) return { camp, result: "skipped", reason: state.skip };

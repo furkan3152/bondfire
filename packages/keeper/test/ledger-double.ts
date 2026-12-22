@@ -52,6 +52,8 @@ export const poolOut = (amount: bigint) => (amount * 10n) / 11n;
 export interface CampFixture {
   fuel: bigint;
   weeklyLimit: bigint;
+  /** Buys already counted against the weekly limit. */
+  spent?: { amount: bigint; ledger_sequence: number }[];
 }
 
 export interface ChainDouble {
@@ -85,14 +87,34 @@ export function chainDouble(camps: Record<string, CampFixture>): ChainDouble {
           },
         );
       case "rule":
-        return Promise.resolve({ not_before: 0 });
+        return Promise.resolve({
+          pool: cfg.pool,
+          usdc: cfg.usdc,
+          usdc_idx: cfg.usdcIdx,
+          ustry_idx: cfg.ustryIdx,
+          per_buy_max: camp?.weeklyLimit,
+          max_price: MAX_PRICE,
+          not_before: 0,
+        });
+      case "is_vault":
+        return Promise.resolve(camp !== undefined);
+      case "config":
+        return Promise.resolve({
+          spending_limit: cfg.spendingLimit,
+          swap_guard: cfg.swapGuard,
+          pool: cfg.pool,
+          usdc: cfg.usdc,
+          ustry: cfg.ustry,
+          usdc_idx: cfg.usdcIdx,
+          ustry_idx: cfg.ustryIdx,
+        });
       case "balance":
         return Promise.resolve(camp?.fuel ?? 0n);
       case "get_spending_limit_data":
         return Promise.resolve({
           spending_limit: camps[String(native(args)[1])]?.weeklyLimit ?? 0n,
           period_ledgers: 120_960,
-          spending_history: [],
+          spending_history: camps[String(native(args)[1])]?.spent ?? [],
         });
       case "stats":
         return Promise.resolve({ buys: 1, last_buy_ledger: LEDGER - 100 });

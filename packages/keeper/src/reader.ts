@@ -51,7 +51,29 @@ export interface KeeperInfo {
 }
 
 export type Ineligible =
-  "no_keeper" | "other_agent" | "expired" | "not_yet_valid" | "below_min_buy";
+  "no_keeper" | "other_agent" | "expired" | "not_yet_valid" | "camp_mismatch" | "below_min_buy";
+
+/** The fields of the vault's `config()` that a keeper buy depends on. */
+interface VaultContracts {
+  spending_limit: string;
+  swap_guard: string;
+  pool: string;
+  usdc: string;
+  ustry: string;
+  usdc_idx: number;
+  ustry_idx: number;
+}
+
+/** The swap guard's `rule()` for a pass's buy rule. */
+interface GuardRule {
+  pool: string;
+  usdc: string;
+  usdc_idx: number;
+  ustry_idx: number;
+  per_buy_max: bigint;
+  max_price: bigint;
+  not_before: number;
+}
 
 export interface CampState {
   camp: string;
@@ -112,10 +134,14 @@ export async function readCamp(
   if (!keeper) return { camp, skip: "no_keeper" };
   if (toHex(keeper.agent_key_hash) !== cfg.agentKeyHash) return { camp, skip: "other_agent" };
   if (keeper.valid_until <= ledger) return { camp, skip: "expired" };
-  const rule = (await chain.read(cfg.swapGuard, "rule", [addr(camp), u32(keeper.buy_rule)])) as {
-    not_before: number;
-  } | null;
+  const rule = (await chain.read(cfg.swapGuard, "rule", [
+    addr(camp),
+    u32(keeper.buy_rule),
+  ])) as GuardRule | null;
   if (!rule || rule.not_before > ledger) return { camp, skip: "not_yet_valid" };
+  if (!(await matchesDeployment(chain, cfg, camp, keeper, rule))) {
+    return { camp, skip: "camp_mismatch" };
+  }
 
   const fuel = (await chain.read(cfg.usdc, "balance", [addr(camp)])) as bigint;
   const spending = await readSpending(chain, cfg, camp, keeper.pay_rule);
@@ -139,6 +165,38 @@ export async function readCamp(
     windowLedgersLeft:
       oldest === undefined ? 0 : Math.max(0, oldest + spending.periodLedgers - ledger),
   };
+}
+
+/**
+ * Whether the camp is one this deployment made and it, its pass and the swap
+ * guard name the contracts and terms of the deployment record. Any contract
+ * can answer `keeper()` and `config()` as it likes, so the factory's own
+ * list (`is_vault`) is asked first.
+ */
+async function matchesDeployment(
+  chain: Chain,
+  cfg: NetworkConfig,
+  camp: string,
+  keeper: KeeperInfo,
+  rule: GuardRule,
+): Promise<boolean> {
+  if ((await chain.read(cfg.factory, "is_vault", [addr(camp)])) !== true) return false;
+  const config = (await chain.read(camp, "config")) as VaultContracts;
+  return (
+    config.spending_limit === cfg.spendingLimit &&
+    config.swap_guard === cfg.swapGuard &&
+    config.pool === cfg.pool &&
+    config.usdc === cfg.usdc &&
+    config.ustry === cfg.ustry &&
+    config.usdc_idx === cfg.usdcIdx &&
+    config.ustry_idx === cfg.ustryIdx &&
+    rule.pool === cfg.pool &&
+    rule.usdc === cfg.usdc &&
+    rule.usdc_idx === cfg.usdcIdx &&
+    rule.ustry_idx === cfg.ustryIdx &&
+    rule.per_buy_max === keeper.weekly_limit &&
+    rule.max_price === keeper.max_price
+  );
 }
 
 export async function readSpending(

@@ -25,20 +25,23 @@ import {
 
 const CAMP = contractId("camp-eligibility");
 
-/** The ledger double with `keeper`, `rule` and `estimate_swap` replaced where given. */
+/** The ledger double with the given reads replaced; `keeper`, `rule` and `config` field by field. */
 function doubleWith(over: {
   keeper?: Partial<Record<string, unknown>> | null;
-  rule?: { not_before: number } | null;
+  rule?: Partial<Record<string, unknown>> | null;
+  config?: Partial<Record<string, unknown>>;
+  isVault?: boolean;
   estimate?: (amount: bigint) => bigint;
 }) {
   const double = chainDouble({ [CAMP]: { fuel: 50n * UNIT, weeklyLimit: 100n * UNIT } });
   const base = double.chain.read.bind(double.chain);
   const read = async (contract: string, method: string, args: xdr.ScVal[] = []) => {
-    if (method === "keeper" && over.keeper !== undefined) {
-      const k = (await base(contract, method, args)) as Record<string, unknown>;
-      return over.keeper === null ? null : { ...k, ...over.keeper };
+    if (method === "keeper" || method === "rule" || method === "config") {
+      const change = over[method];
+      if (change === null) return null;
+      return { ...((await base(contract, method, args)) as object), ...change };
     }
-    if (method === "rule" && over.rule !== undefined) return over.rule;
+    if (method === "is_vault" && over.isVault !== undefined) return over.isVault;
     if (method === "estimate_swap" && over.estimate !== undefined) {
       return over.estimate(scValToNative(args[2] as xdr.ScVal) as bigint);
     }
@@ -86,6 +89,32 @@ describe("keeper eligibility", () => {
     });
   });
 
+  it("refuses a camp that differs from the deployment record, and signs nothing", async () => {
+    const other = contractId("someone else's");
+    const fakes: Parameters<typeof doubleWith>[0][] = [
+      { isVault: false },
+      { config: { spending_limit: other } },
+      { config: { swap_guard: other } },
+      { config: { pool: other } },
+      { config: { usdc: other } },
+      { config: { ustry: other } },
+      { config: { usdc_idx: 1 } },
+      { config: { ustry_idx: 0 } },
+      { rule: { pool: other } },
+      { rule: { usdc: other } },
+      { rule: { usdc_idx: 1 } },
+      { rule: { ustry_idx: 0 } },
+      { rule: { per_buy_max: 101n * UNIT } },
+      { rule: { max_price: 12_000_001n } },
+    ];
+    for (const fake of fakes) {
+      const payer = recordingFeePayer();
+      const outcomes = await runKeeper(keeperOptions(doubleWith(fake), payer, null, [CAMP]));
+      expect(outcomes).toEqual([{ camp: CAMP, result: "skipped", reason: "camp_mismatch" }]);
+      expect(payer.calls).toHaveLength(0);
+    }
+  });
+
   it("skips a camp whose quote is above the owner's ceiling, and signs nothing", async () => {
     // At 1.25 USDC per USTRY the quote is above the pass's 1.2 ceiling: out < guard floor.
     const d = doubleWith({ estimate: (amount) => (amount * 4n) / 5n });
@@ -99,6 +128,13 @@ describe("keeper eligibility", () => {
       result: "skipped",
       reason: "price_above_cap",
     });
+  });
+
+  it("previews a decision on testnet only", async () => {
+    const o = keeperOptions(doubleWith({}), recordingFeePayer(), null, [CAMP]);
+    await expect(
+      previewDecision({ ...o, cfg: { ...cfg, network: "mainnet" } }, CAMP),
+    ).rejects.toThrow("testnet only");
   });
 
   it("buys at a price just under the ceiling", async () => {

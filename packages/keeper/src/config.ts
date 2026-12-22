@@ -127,7 +127,8 @@ export function referenceFor(network: KeeperNetwork, chain: Chain): () => Promis
     return network === "mainnet"
       ? {
           nav: Number(nav.nav7),
-          age_seconds: Math.max(0, now - nav.timestamp),
+          // Negative when the feed is ahead of this clock, which counts as unavailable (`navLimit`).
+          age_seconds: now - nav.timestamp,
           reference_price: Number(nav.nav7),
           reference_source: "redstone_nav",
         }
