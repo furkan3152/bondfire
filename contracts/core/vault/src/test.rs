@@ -660,8 +660,9 @@ use stellar_accounts::policies::{spending_limit, Policy};
 use stellar_accounts::smart_account::ContextRule;
 
 use crate::{
-    KeeperGranted, KeeperInfo, KeeperRevoked, INSTANCE_EXTEND_AMOUNT, INSTANCE_TTL_THRESHOLD,
-    MAX_GRANT, MIN_WEEKLY_LIMIT, PERIOD, PRICE_SCALE,
+    KeeperGranted, KeeperInfo, KeeperRevoked, KeeperUpdated, INSTANCE_EXTEND_AMOUNT,
+    INSTANCE_TTL_THRESHOLD, MAX_GRANT, MIN_AMOUNT, PERIOD_DAY, PERIOD_MONTH, PERIOD_WEEK,
+    PRICE_SCALE,
 };
 
 /// The OpenZeppelin spending-limit policy for these tests. It delegates to
@@ -743,6 +744,49 @@ impl TestPool {
     }
 }
 
+/// The terms of a pass that say how much and how often.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Plan {
+    amount: i128,
+    buys: u32,
+    period: u32,
+}
+
+impl Plan {
+    fn new(amount: i128, buys: u32, period: u32) -> Self {
+        Self {
+            amount,
+            buys,
+            period,
+        }
+    }
+
+    fn weekly(amount: i128) -> Self {
+        Self::new(amount, 1, PERIOD_WEEK)
+    }
+
+    /// The largest plan of `buys` buys per `period`.
+    fn largest(buys: u32, period: u32) -> Self {
+        Self::new(max_total(period) / i128::from(buys), buys, period)
+    }
+
+    fn total(&self) -> i128 {
+        self.amount * i128::from(self.buys)
+    }
+}
+
+/// The most a plan may spend per `period`: 100 USDC a week or a month, a
+/// seventh of it (rounded down) a day.
+fn max_total(period: u32) -> i128 {
+    if period == PERIOD_DAY {
+        142_857_142
+    } else {
+        MAX_WEEKLY_LIMIT
+    }
+}
+
+const PERIODS: [u32; 3] = [PERIOD_DAY, PERIOD_WEEK, PERIOD_MONTH];
+
 const USDC: i128 = 10_000_000;
 const AGENT_HASH: [u8; 32] = [0xa9; 32];
 const WEEKLY: i128 = 20 * USDC;
@@ -821,10 +865,16 @@ impl KeeperCamp {
     /// Grants with owner auth mocked; owner authorization itself is tested
     /// through `__check_auth` above.
     fn grant(&self, weekly: i128) -> KeeperInfo {
+        self.grant_plan(Plan::weekly(weekly))
+    }
+
+    fn grant_plan(&self, plan: Plan) -> KeeperInfo {
         self.e().mock_all_auths();
         self.camp.vault.grant_keeper(
             &self.agent_hash(),
-            &weekly,
+            &plan.amount,
+            &plan.buys,
+            &plan.period,
             &self.ceiling(),
             &self.valid_until(),
         );
@@ -937,10 +987,19 @@ impl KeeperCamp {
 
     /// Renews the pass with `weekly` as the limit (owner auth mocked).
     fn update(&self, weekly: i128) -> KeeperInfo {
+        self.update_plan(Plan::weekly(weekly))
+    }
+
+    /// Renews the pass with `plan` as its terms (owner auth mocked).
+    fn update_plan(&self, plan: Plan) -> KeeperInfo {
         self.e().mock_all_auths();
-        self.camp
-            .vault
-            .update_keeper(&weekly, &self.ceiling(), &self.valid_until());
+        self.camp.vault.update_keeper(
+            &plan.amount,
+            &plan.buys,
+            &plan.period,
+            &self.ceiling(),
+            &self.valid_until(),
+        );
         self.e().set_auths(&[]);
         self.camp.vault.keeper().expect("granted")
     }
@@ -963,14 +1022,21 @@ fn grant_installs_two_guarded_rules() {
     let k = keeper_camp();
     k.e().mock_all_auths();
     let valid_until = k.valid_until();
-    k.camp
-        .vault
-        .grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &valid_until);
+    k.camp.vault.grant_keeper(
+        &k.agent_hash(),
+        &WEEKLY,
+        &1,
+        &PERIOD_WEEK,
+        &k.ceiling(),
+        &valid_until,
+    );
     let events = k.e().events().all();
     assert!(events.events().contains(
         &KeeperGranted {
             agent_key_hash: k.agent_hash(),
-            weekly_limit: WEEKLY,
+            amount: WEEKLY,
+            buys: 1,
+            period: PERIOD_WEEK,
             max_price: k.ceiling(),
             valid_until,
             spot: k.spot
@@ -980,8 +1046,8 @@ fn grant_installs_two_guarded_rules() {
     let keeper = k.camp.vault.keeper().expect("granted");
     assert_eq!((keeper.buy_rule, keeper.pay_rule), (1, 2));
     assert_eq!(
-        (keeper.weekly_limit, keeper.max_price),
-        (WEEKLY, k.ceiling())
+        (keeper.amount, keeper.buys, keeper.period, keeper.max_price),
+        (WEEKLY, 1, PERIOD_WEEK, k.ceiling())
     );
 
     let buy = k.camp.vault.get_context_rule(&1);
@@ -1021,9 +1087,14 @@ fn grant_installs_two_guarded_rules() {
 #[should_panic(expected = "Error(Auth, InvalidAction)")]
 fn grant_requires_owner() {
     let k = keeper_camp();
-    k.camp
-        .vault
-        .grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+    k.camp.vault.grant_keeper(
+        &k.agent_hash(),
+        &WEEKLY,
+        &1,
+        &PERIOD_WEEK,
+        &k.ceiling(),
+        &k.valid_until(),
+    );
 }
 
 #[test]
@@ -1031,10 +1102,14 @@ fn grant_twice_fails_keeper_exists() {
     let k = keeper_camp();
     k.grant(WEEKLY);
     k.e().mock_all_auths();
-    let r = k
-        .camp
-        .vault
-        .try_grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+    let r = k.camp.vault.try_grant_keeper(
+        &k.agent_hash(),
+        &WEEKLY,
+        &1,
+        &PERIOD_WEEK,
+        &k.ceiling(),
+        &k.valid_until(),
+    );
     assert_eq!(r.err(), Some(Ok(VaultError::KeeperExists.into())));
 }
 
@@ -1049,7 +1124,7 @@ fn grant_error(
     match k
         .camp
         .vault
-        .try_grant_keeper(agent, &weekly, &price, &valid_until)
+        .try_grant_keeper(agent, &weekly, &1, &PERIOD_WEEK, &price, &valid_until)
     {
         Err(Ok(err)) => VaultError::try_from(err).ok(),
         _ => None,
@@ -1127,10 +1202,13 @@ fn update_applies_same_spot_bound() {
     let k = keeper_camp();
     k.grant(WEEKLY);
     k.e().mock_all_auths();
-    let r = k
-        .camp
-        .vault
-        .try_update_keeper(&WEEKLY, &(k.spot * 105 / 100 + 1), &k.valid_until());
+    let r = k.camp.vault.try_update_keeper(
+        &WEEKLY,
+        &1,
+        &PERIOD_WEEK,
+        &(k.spot * 105 / 100 + 1),
+        &k.valid_until(),
+    );
     assert_eq!(r.err(), Some(Ok(VaultError::InvalidPrice.into())));
 }
 
@@ -1141,7 +1219,7 @@ fn update_and_revoke_need_a_keeper() {
     assert_eq!(
         k.camp
             .vault
-            .try_update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until())
+            .try_update_keeper(&WEEKLY, &1, &PERIOD_WEEK, &k.ceiling(), &k.valid_until())
             .err(),
         Some(Ok(VaultError::NoKeeper.into()))
     );
@@ -1187,7 +1265,7 @@ fn agent_limit_rolls_after_period() {
     let k = keeper_camp();
     let keeper = k.grant(WEEKLY);
     assert!(k.try_buy(&keeper, WEEKLY).is_ok());
-    k.advance(PERIOD - 1);
+    k.advance(PERIOD_WEEK - 1);
     assert!(k.try_buy(&keeper, USDC).is_err());
     k.advance(1);
     assert!(k.try_buy(&keeper, WEEKLY).is_ok());
@@ -1202,7 +1280,7 @@ fn renew_does_not_reset_weekly_window() {
     k.e().mock_all_auths();
     k.camp
         .vault
-        .update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until());
+        .update_keeper(&WEEKLY, &1, &PERIOD_WEEK, &k.ceiling(), &k.valid_until());
     k.e().set_auths(&[]);
     let renewed = k.camp.vault.keeper().expect("still granted");
     assert_eq!(
@@ -1222,9 +1300,13 @@ fn update_raises_limit_at_once() {
     let keeper = k.grant(WEEKLY);
     assert!(k.try_buy(&keeper, WEEKLY).is_ok());
     k.e().mock_all_auths();
-    k.camp
-        .vault
-        .update_keeper(&(2 * WEEKLY), &k.ceiling(), &k.valid_until());
+    k.camp.vault.update_keeper(
+        &(2 * WEEKLY),
+        &1,
+        &PERIOD_WEEK,
+        &k.ceiling(),
+        &k.valid_until(),
+    );
     k.e().set_auths(&[]);
     k.advance(1);
     let keeper = k.camp.vault.keeper().expect("granted");
@@ -1244,7 +1326,7 @@ fn update_on_expired_rules_revives() {
     k.e().mock_all_auths();
     k.camp
         .vault
-        .update_keeper(&WEEKLY, &k.ceiling(), &k.valid_until());
+        .update_keeper(&WEEKLY, &1, &PERIOD_WEEK, &k.ceiling(), &k.valid_until());
     k.e().set_auths(&[]);
     assert!(k
         .try_buy(&k.camp.vault.keeper().expect("granted"), USDC)
@@ -1289,7 +1371,7 @@ fn revoke_then_grant_again_ok() {
     k.advance(1);
     let early = k.try_buy(&second, USDC);
     assert_eq!(vault_error(early), Some(GuardError::TooEarly as u32));
-    k.advance(PERIOD);
+    k.advance(PERIOD_WEEK);
     assert!(k.try_buy(&second, USDC).is_ok());
 }
 
@@ -1492,7 +1574,7 @@ fn agent_buy_before_not_before_fails() {
     let bought_at = k.e().ledger().sequence();
     k.revoke();
     let second = k.grant(WEEKLY);
-    let not_before = bought_at + PERIOD;
+    let not_before = bought_at + PERIOD_WEEK;
     assert_eq!(
         k.guard
             .rule(&k.camp.address(), &second.buy_rule)
@@ -1522,8 +1604,8 @@ fn regrant_does_not_reset_weekly_window() {
     let second = k.grant(2 * WEEKLY);
     for at in [
         bought_at + 11,
-        bought_at + PERIOD / 2,
-        bought_at + PERIOD - 1,
+        bought_at + PERIOD_WEEK / 2,
+        bought_at + PERIOD_WEEK - 1,
     ] {
         k.e().ledger().set_sequence_number(at);
         assert!(
@@ -1589,7 +1671,7 @@ fn update_keeps_rule_ids_and_history() {
         (keeper.buy_rule, keeper.pay_rule)
     );
     assert_eq!(updated.agent_key_hash, keeper.agent_key_hash);
-    assert_eq!(updated.weekly_limit, WEEKLY / 2);
+    assert_eq!(updated.amount, WEEKLY / 2);
     assert_eq!(k.camp.vault.get_context_rules_count(), 3);
     let data = k
         .limits
@@ -1692,6 +1774,8 @@ impl KeeperCamp {
             e,
             self.agent_hash().into_val(e),
             weekly.into_val(e),
+            1u32.into_val(e),
+            PERIOD_WEEK.into_val(e),
             self.ceiling().into_val(e),
             self.valid_until().into_val(e),
         ]
@@ -1711,6 +1795,8 @@ fn mark_reverts_when_tx_fails() {
     let r = vault.try_grant_keeper(
         &k.agent_hash(),
         &(MAX_WEEKLY_LIMIT + 1),
+        &1,
+        &PERIOD_WEEK,
         &k.ceiling(),
         &k.valid_until(),
     );
@@ -1722,7 +1808,14 @@ fn mark_reverts_when_tx_fails() {
     // leaf 1 is now public: signing another message with leaf 1 would be
     // the reuse LMS forbids. The client moves to the next leaf itself.
     e.set_auths(&[k.camp.owner_entry("grant_keeper", k.grant_args(WEEKLY), 2)]);
-    vault.grant_keeper(&k.agent_hash(), &WEEKLY, &k.ceiling(), &k.valid_until());
+    vault.grant_keeper(
+        &k.agent_hash(),
+        &WEEKLY,
+        &1,
+        &PERIOD_WEEK,
+        &k.ceiling(),
+        &k.valid_until(),
+    );
     assert_eq!(vault.lms_next_leaf(), 3);
     assert!(vault.keeper().is_some());
 }
@@ -1909,19 +2002,27 @@ fn buy(amount: i128) -> Signed {
     swap(amount, std::vec![pay(amount)])
 }
 
-/// A camp with 100 USDC and a pass for all of it, real token contracts and a
-/// pool that trades.
+/// A camp with USDC and a pass, real token contracts and a pool that trades.
 struct LeakedKey {
     k: KeeperCamp,
     keeper: KeeperInfo,
     thief: ThiefClient<'static>,
     helper: Address,
+    holding: i128,
+    /// A fresh nonce for every authorization entry, so that no refusal below
+    /// is the host's refusal of a used one.
+    nonce: std::cell::Cell<i64>,
 }
 
 const HOLDING: i128 = 100 * USDC;
 
+/// 100 USDC and a weekly pass for all of it.
 fn leaked_key() -> LeakedKey {
-    let e = Env::default();
+    leaked_key_with(Plan::weekly(HOLDING), HOLDING)
+}
+
+fn leaked_key_with(plan: Plan, holding: i128) -> LeakedKey {
+    let e = quiet_env();
     e.mock_all_auths();
     let issuer = Address::generate(&e);
     let mut cfg = config(&e);
@@ -1941,15 +2042,17 @@ fn leaked_key() -> LeakedKey {
     mint(&cfg.ustry, &cfg.pool, RESERVE_USTRY as i128);
     mint(&cfg.usdc, &cfg.pool, RESERVE_USDC as i128);
     let k = keeper_camp_with(e.clone(), cfg);
-    mint(&k.camp.config.usdc, &k.camp.address(), HOLDING);
+    mint(&k.camp.config.usdc, &k.camp.address(), holding);
     let thief = ThiefClient::new(&e, &e.register(Thief, ()));
-    let keeper = k.grant(HOLDING);
+    let keeper = k.grant_plan(plan);
     let helper = e.register(Thief, ());
     LeakedKey {
         k,
         keeper,
         thief,
         helper,
+        holding,
+        nonce: std::cell::Cell::new(0),
     }
 }
 
@@ -1984,11 +2087,11 @@ impl LeakedKey {
         let e = self.k.e();
         let entries: std::vec::Vec<_> = signed
             .iter()
-            .enumerate()
-            .map(|(i, call)| {
+            .map(|call| {
                 let mut rules = Vec::new(e);
                 let root = self.tree(call, &mut rules);
-                let nonce = i64::from(e.ledger().sequence()) * 100 + i as i64;
+                let nonce = self.nonce.get();
+                self.nonce.set(nonce + 1);
                 signed_entry(e, &self.k.camp.address(), nonce, root, |payload| {
                     self.k.agent_auth(payload, rules)
                 })
@@ -2017,7 +2120,7 @@ impl LeakedKey {
     /// Every USDC the camp spent bought USTRY at or below the ceiling.
     fn assert_spent_at_most_the_ceiling(&self, spent: i128) {
         let (usdc, ustry) = self.balances();
-        assert_eq!(usdc, HOLDING - spent);
+        assert_eq!(usdc, self.holding - spent);
         if spent > 0 {
             assert!(ustry >= min_out_floor(self.k.e(), spent, self.keeper.max_price));
         } else {
@@ -2036,7 +2139,7 @@ fn agent_real_buys_ok() {
     l.k.advance(1);
     assert!(l.run(&[buy(20 * USDC)], &[Move::Swap(20 * USDC)]));
     l.assert_spent_at_most_the_ceiling(80 * USDC);
-    l.k.advance(PERIOD);
+    l.k.advance(PERIOD_WEEK);
     assert!(l.run(&[buy(20 * USDC)], &[Move::Swap(20 * USDC)]));
     l.assert_spent_at_most_the_ceiling(100 * USDC);
 }
@@ -2149,6 +2252,679 @@ fn agent_rolled_back_swap_leaves_nothing() {
     assert_eq!(l.k.guard.stats(&l.k.camp.address()).buys, 1);
 }
 
+// ------------------ plans: amount, buys and period, with real calls ------------------
+
+/// A camp with 1,000 USDC and a pass for `plan`, with real token contracts
+/// and a pool that trades.
+fn planned(plan: Plan) -> LeakedKey {
+    leaked_key_with(plan, 1_000 * USDC)
+}
+
+impl LeakedKey {
+    /// A real buy: the agent signs `pool.swap` and its payment, and the pool
+    /// makes the swap.
+    fn buy(&self, amount: i128) -> bool {
+        let before = self.balances();
+        let landed = self.run(&[buy(amount)], &[Move::Swap(amount)]);
+        let after = self.balances();
+        assert_eq!(before.0 - after.0, if landed { amount } else { 0 });
+        assert_eq!(landed, after.1 > before.1);
+        landed
+    }
+
+    /// The error a buy of `amount` ends with. Changes nothing.
+    fn refusal(&self, amount: i128) -> Option<u32> {
+        vault_error(self.k.try_buy(&self.keeper, amount))
+    }
+
+    fn assert_refused(&self, amount: i128, code: u32) {
+        assert!(!self.buy(amount), "bought {amount}");
+        assert_eq!(self.refusal(amount), Some(code));
+    }
+
+    fn now(&self) -> u32 {
+        self.k.e().ledger().sequence()
+    }
+
+    fn go_to(&self, ledger: u32) {
+        assert!(ledger >= self.now());
+        self.k.e().ledger().set_sequence_number(ledger);
+    }
+
+    fn change(&mut self, plan: Plan) {
+        self.keeper = self.k.update_plan(plan);
+    }
+
+    fn regrant(&mut self, plan: Plan) {
+        self.k.revoke();
+        self.keeper = self.k.grant_plan(plan);
+    }
+
+    fn not_before(&self) -> u32 {
+        let rule = |id| {
+            self.k
+                .guard
+                .rule(&self.k.camp.address(), &id)
+                .expect("installed")
+        };
+        let ledger = rule(self.keeper.buy_rule).not_before;
+        assert_eq!(rule(self.keeper.pay_rule).not_before, ledger);
+        ledger
+    }
+
+    /// That the pass, both policies and both rules carry `plan`.
+    fn assert_plan(&self, plan: Plan) {
+        let (k, keeper, camp) = (&self.k, &self.keeper, self.k.camp.address());
+        assert_eq!(k.camp.vault.keeper().as_ref(), Some(keeper));
+        assert_eq!(
+            Plan::new(keeper.amount, keeper.buys, keeper.period),
+            plan,
+            "the pass"
+        );
+        let limit = k.limits.get_spending_limit_data(&keeper.pay_rule, &camp);
+        assert_eq!(
+            (limit.spending_limit, limit.period_ledgers),
+            (plan.total(), plan.period)
+        );
+        for id in [keeper.buy_rule, keeper.pay_rule] {
+            let rule = k.guard.rule(&camp, &id).expect("installed");
+            assert_eq!(
+                (rule.per_buy_max, rule.max_price),
+                (plan.amount, keeper.max_price)
+            );
+            assert_eq!(
+                k.camp.vault.get_context_rule(&id).valid_until,
+                Some(keeper.valid_until)
+            );
+        }
+    }
+
+    fn revoked(&self) -> bool {
+        self.k.camp.vault.keeper().is_none()
+    }
+}
+
+const LIMIT_EXCEEDED: u32 = spending_limit::SpendingLimitError::SpendingLimitExceeded as u32;
+const TOO_EARLY: u32 = GuardError::TooEarly as u32;
+
+/// The error of granting `plan` on a fresh camp and of changing an existing
+/// pass to it: they must be the same.
+fn plan_error(plan: Plan) -> Option<VaultError> {
+    let error = |r: Option<Result<soroban_sdk::Error, soroban_sdk::InvokeError>>| {
+        r.map(|err| {
+            let Ok(err) = err else {
+                panic!("not a contract error: {err:?}")
+            };
+            VaultError::try_from(err).expect("a vault error")
+        })
+    };
+    let k = keeper_camp_in(quiet_env());
+    k.e().mock_all_auths();
+    let granted = error(
+        k.camp
+            .vault
+            .try_grant_keeper(
+                &k.agent_hash(),
+                &plan.amount,
+                &plan.buys,
+                &plan.period,
+                &k.ceiling(),
+                &k.valid_until(),
+            )
+            .err(),
+    );
+    assert_eq!(k.camp.vault.keeper().is_some(), granted.is_none());
+    if granted.is_none() {
+        k.revoke();
+    }
+    for period in PERIODS {
+        let old = k.grant_plan(Plan::new(USDC, 1, period));
+        k.e().mock_all_auths();
+        let changed = error(
+            k.camp
+                .vault
+                .try_update_keeper(
+                    &plan.amount,
+                    &plan.buys,
+                    &plan.period,
+                    &k.ceiling(),
+                    &k.valid_until(),
+                )
+                .err(),
+        );
+        assert_eq!(changed, granted, "{plan:?} from {period}");
+        if changed.is_some() {
+            assert_eq!(k.camp.vault.keeper(), Some(old.clone()), "untouched");
+            assert!(k.try_buy(&old, USDC).is_ok(), "the old pass still works");
+            // Far enough for the next pass to open at once.
+            k.advance(PERIOD_MONTH);
+        }
+        k.revoke();
+    }
+    granted
+}
+
+#[test]
+fn plan_amount_bounds_for_every_period_and_buys() {
+    for period in PERIODS {
+        for buys in [1, 2] {
+            let most = max_total(period) / i128::from(buys);
+            for amount in [USDC, most] {
+                let plan = Plan::new(amount, buys, period);
+                assert_eq!(plan_error(plan), None, "{plan:?}");
+            }
+            for amount in [i128::MIN, -1, 0, USDC - 1, most + 1, i128::MAX] {
+                let plan = Plan::new(amount, buys, period);
+                assert_eq!(plan_error(plan), Some(VaultError::InvalidLimit), "{plan:?}");
+            }
+        }
+        for buys in [0, 3, u32::MAX] {
+            let plan = Plan::new(USDC, buys, period);
+            assert_eq!(plan_error(plan), Some(VaultError::InvalidLimit), "{plan:?}");
+        }
+    }
+    // Seven days of the largest daily plan stay within the weekly maximum.
+    assert!(7 * max_total(PERIOD_DAY) <= MAX_WEEKLY_LIMIT);
+}
+
+#[test]
+fn plan_period_must_be_a_day_a_week_or_30_days() {
+    assert_eq!(PERIODS, [17_280, 120_960, 518_400]);
+    for period in [
+        0,
+        1,
+        PERIOD_DAY - 1,
+        PERIOD_DAY + 1,
+        2 * PERIOD_DAY,
+        PERIOD_WEEK - 1,
+        PERIOD_WEEK + 1,
+        PERIOD_MONTH - 1,
+        PERIOD_MONTH + 1,
+        MAX_GRANT,
+        u32::MAX,
+    ] {
+        assert_eq!(
+            plan_error(Plan::new(USDC, 1, period)),
+            Some(VaultError::InvalidPeriod),
+            "{period}"
+        );
+    }
+}
+
+/// Below 7 USDC a week, a day's share is under the smallest buy.
+#[test]
+fn small_vault_maximum_allows_no_daily_plan() {
+    for (max, allowed) in [(7 * USDC - 1, false), (7 * USDC, true)] {
+        let e = quiet_env();
+        let mut cfg = config(&e);
+        cfg.max_weekly_limit = max;
+        cfg.pool = e.register(TestPool, ());
+        TestPoolClient::new(&e, &cfg.pool).set_reserves(&vec![&e, RESERVE_USTRY, RESERVE_USDC]);
+        let k = keeper_camp_with(e, cfg);
+        k.e().mock_all_auths();
+        let r = k.camp.vault.try_grant_keeper(
+            &k.agent_hash(),
+            &USDC,
+            &1,
+            &PERIOD_DAY,
+            &k.ceiling(),
+            &k.valid_until(),
+        );
+        assert_eq!(r.is_ok(), allowed);
+    }
+}
+
+/// One buy per period: up to the amount, and nothing more until a whole
+/// period has passed.
+#[test]
+fn plan_with_one_buy_for_every_period() {
+    for period in PERIODS {
+        let plan = Plan::new(5 * USDC, 1, period);
+        let l = planned(plan);
+        l.assert_plan(plan);
+        l.assert_refused(5 * USDC + 1, GuardError::AmountOutOfRange as u32);
+        assert!(l.buy(5 * USDC));
+        let first = l.now();
+        l.assert_refused(USDC, GuardError::SwapInLedger as u32);
+        for at in [first + 1, first + period - 1] {
+            l.go_to(at);
+            l.assert_refused(USDC, LIMIT_EXCEEDED);
+        }
+        l.go_to(first + period);
+        assert!(l.buy(5 * USDC), "a new period of {period}");
+        l.assert_spent_at_most_the_ceiling(10 * USDC);
+    }
+}
+
+/// Two buys per period: each up to the amount, in different ledgers, both
+/// inside one rolling window; each makes room again a period after itself.
+#[test]
+fn plan_with_two_buys_for_every_period() {
+    for period in PERIODS {
+        let plan = Plan::new(5 * USDC, 2, period);
+        let mut l = planned(plan);
+        l.assert_plan(plan);
+        // The total is not one buy's allowance.
+        l.assert_refused(10 * USDC, GuardError::AmountOutOfRange as u32);
+        assert!(l.buy(5 * USDC));
+        let first = l.now();
+        l.assert_refused(5 * USDC, GuardError::SwapInLedger as u32);
+        let second = first + period / 3;
+        l.go_to(second);
+        assert!(l.buy(5 * USDC), "the second buy of {period}");
+        for at in [second + 1, first + period - 1] {
+            l.go_to(at);
+            l.assert_refused(USDC, LIMIT_EXCEEDED);
+        }
+        l.go_to(first + period);
+        assert!(l.buy(5 * USDC), "room of the first buy");
+        // Renewed, so that a pass of 30 days lives to the next step.
+        l.change(plan);
+        for at in [first + period + 1, second + period - 1] {
+            l.go_to(at);
+            l.assert_refused(USDC, LIMIT_EXCEEDED);
+        }
+        l.go_to(second + period);
+        assert!(l.buy(5 * USDC), "room of the second buy");
+        l.assert_spent_at_most_the_ceiling(20 * USDC);
+    }
+}
+
+/// The chain bounds the total, not the number of buys.
+#[test]
+fn plan_total_may_be_split_into_more_buys() {
+    let l = planned(Plan::new(2 * USDC, 2, PERIOD_DAY));
+    for _ in 0..4 {
+        assert!(l.buy(USDC));
+        l.k.advance(1);
+    }
+    l.assert_refused(USDC, LIMIT_EXCEEDED);
+}
+
+/// Same period: the terms change in place, whatever they are, and what was
+/// spent still counts.
+#[test]
+fn change_within_a_period_keeps_ids_and_history() {
+    for period in PERIODS {
+        let mut l = planned(Plan::new(4 * USDC, 1, period));
+        let ids = (l.keeper.buy_rule, l.keeper.pay_rule);
+        assert!(l.buy(4 * USDC));
+        let first = l.now();
+        l.k.advance(1);
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+
+        // Renewed as it was: no new room.
+        l.change(Plan::new(4 * USDC, 1, period));
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+
+        // Dip buying on: the second buy opens at once.
+        let two = Plan::new(4 * USDC, 2, period);
+        l.change(two);
+        l.assert_plan(two);
+        assert_eq!((l.keeper.buy_rule, l.keeper.pay_rule), ids);
+        assert_eq!(l.not_before(), 0);
+        assert!(l.buy(4 * USDC));
+        l.k.advance(1);
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+
+        // Dip buying off again: 8 spent is over the total of 4, also once
+        // the first buy has left the window.
+        l.change(Plan::new(4 * USDC, 1, period));
+        l.go_to(first + period);
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+        l.k.advance(1);
+        assert!(l.buy(4 * USDC));
+
+        // A larger amount: only the difference is free.
+        l.k.advance(1);
+        l.change(Plan::new(6 * USDC, 1, period));
+        l.assert_refused(2 * USDC + 1, LIMIT_EXCEEDED);
+        assert!(l.buy(2 * USDC));
+        l.assert_spent_at_most_the_ceiling(14 * USDC);
+        assert_eq!(l.k.camp.vault.get_context_rules_count(), 3);
+    }
+}
+
+/// Every pair of different periods.
+fn period_changes() -> impl Iterator<Item = (u32, u32)> {
+    PERIODS
+        .into_iter()
+        .flat_map(|old| PERIODS.into_iter().map(move |new| (old, new)))
+        .filter(|(old, new)| old != new)
+}
+
+#[test]
+fn change_of_period_without_a_buy_opens_at_once() {
+    for (old, new) in period_changes() {
+        let mut l = planned(Plan::largest(1, old));
+        let before = l.keeper.clone();
+        l.k.advance(10);
+        let plan = Plan::largest(2, new);
+        l.change(plan);
+        l.assert_plan(plan);
+        // Both rules are new, the old ones gone from every contract.
+        assert_eq!((l.keeper.buy_rule, l.keeper.pay_rule), (3, 4));
+        assert_eq!(l.k.camp.vault.get_context_rules_count(), 3);
+        for id in [before.buy_rule, before.pay_rule] {
+            assert!(l.k.camp.vault.try_get_context_rule(&id).is_err());
+            assert!(l.k.guard.rule(&l.k.camp.address(), &id).is_none());
+        }
+        assert!(l
+            .k
+            .limits
+            .try_get_spending_limit_data(&before.pay_rule, &l.k.camp.address())
+            .is_err());
+        assert!(l.k.try_buy(&before, USDC).is_err(), "the old rule ids");
+        assert_eq!(l.keeper.agent_key_hash, before.agent_key_hash);
+
+        assert_eq!(l.not_before(), 0);
+        assert!(l.buy(plan.amount), "{old} to {new}");
+        l.k.advance(1);
+        assert!(l.buy(plan.amount));
+        l.k.advance(1);
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+    }
+}
+
+/// After a buy, a change of period, or a revoke and a new grant with any two
+/// periods, opens a whole longer period after that buy: not a ledger sooner
+/// or later.
+#[test]
+fn new_rules_after_a_recent_buy_wait_the_longer_period() {
+    let changes = period_changes().map(|(old, new)| (old, new, false));
+    let regrants = PERIODS
+        .into_iter()
+        .flat_map(|old| PERIODS.into_iter().map(move |new| (old, new, true)));
+    for (old, new, revoke) in changes.chain(regrants) {
+        let mut l = planned(Plan::largest(1, old));
+        assert!(l.buy(l.keeper.amount));
+        let bought_at = l.now();
+        l.k.advance(3);
+        let plan = Plan::largest(2, new);
+        if revoke {
+            l.k.revoke();
+            assert!(l.revoked());
+            assert!(!l.buy(USDC), "revoked");
+            l.k.advance(3);
+            l.keeper = l.k.grant_plan(plan);
+        } else {
+            l.change(plan);
+        }
+        l.assert_plan(plan);
+        let opens_at = bought_at + old.max(new);
+        assert_eq!(l.not_before(), opens_at, "{old} to {new}");
+        for at in [l.now(), bought_at + old.min(new), opens_at - 1] {
+            if at < opens_at {
+                l.go_to(at.max(l.now()));
+                l.assert_refused(USDC, TOO_EARLY);
+            }
+        }
+        l.go_to(opens_at);
+        assert!(l.buy(plan.amount), "{old} to {new}");
+        l.k.advance(1);
+        assert!(l.buy(plan.amount));
+        l.k.advance(1);
+        l.assert_refused(USDC, LIMIT_EXCEEDED);
+    }
+}
+
+#[test]
+fn new_rules_long_after_the_last_buy_open_at_once() {
+    for (old, new) in period_changes() {
+        for regrant in [false, true] {
+            let mut l = planned(Plan::largest(1, old));
+            assert!(l.buy(l.keeper.amount));
+            l.k.advance(old.max(new));
+            let plan = Plan::largest(1, new);
+            if regrant {
+                l.regrant(plan);
+            } else {
+                l.change(plan);
+            }
+            assert!(l.buy(plan.amount), "{old} to {new}");
+        }
+    }
+}
+
+/// A plan the owner only tried, and that never bought, adds nothing to the
+/// wait of the next one, however many there were.
+#[test]
+fn plans_that_never_bought_do_not_lengthen_the_wait() {
+    for revoke in [false, true] {
+        for kept in [PERIOD_DAY, PERIOD_WEEK] {
+            let plan = Plan::largest(1, kept);
+            let mut l = planned(plan);
+            assert!(l.buy(plan.amount));
+            let bought_at = l.now();
+            let install = |l: &mut LeakedKey, period: u32| {
+                l.k.advance(1);
+                if revoke {
+                    l.regrant(Plan::largest(1, period));
+                } else {
+                    l.change(Plan::largest(1, period));
+                }
+            };
+            for tried in [PERIOD_MONTH, PERIOD_WEEK, PERIOD_DAY, PERIOD_MONTH] {
+                if revoke || tried != l.keeper.period {
+                    install(&mut l, tried);
+                    assert_eq!(l.not_before(), bought_at + tried.max(kept));
+                }
+            }
+            install(&mut l, kept);
+            assert_eq!(l.not_before(), bought_at + kept);
+            l.go_to(bought_at + kept - 1);
+            l.assert_refused(USDC, TOO_EARLY);
+            l.k.advance(1);
+            assert!(l.buy(plan.amount));
+        }
+    }
+}
+
+/// The owner cannot sign a pass that ends before its first possible buy:
+/// not as a new grant, a change of period or new terms for the same period.
+#[test]
+fn pass_that_could_never_buy_is_refused() {
+    let set = |l: &LeakedKey, grant: bool, plan: Plan, valid_until: u32| {
+        l.k.e().mock_all_auths();
+        let (vault, ceiling) = (&l.k.camp.vault, l.k.ceiling());
+        let Plan {
+            amount,
+            buys,
+            period,
+        } = plan;
+        let result = if grant {
+            let agent = l.k.agent_hash();
+            vault.try_grant_keeper(&agent, &amount, &buys, &period, &ceiling, &valid_until)
+        } else {
+            vault.try_update_keeper(&amount, &buys, &period, &ceiling, &valid_until)
+        };
+        l.k.e().set_auths(&[]);
+        result.err()
+    };
+    let refused = Some(Ok(VaultError::InvalidExpiry.into()));
+    for (old, new) in period_changes() {
+        for grant in [false, true] {
+            let mut l = planned(Plan::largest(1, old));
+            assert!(l.buy(l.keeper.amount));
+            let opens_at = l.now() + old.max(new);
+            l.k.advance(1);
+            if grant {
+                l.k.revoke();
+            }
+            let before = l.k.camp.vault.keeper();
+            let plan = Plan::largest(1, new);
+            assert_eq!(set(&l, grant, plan, l.now() + 1), refused);
+            assert_eq!(set(&l, grant, plan, opens_at - 1), refused);
+            assert_eq!(l.k.camp.vault.keeper(), before, "nothing changed");
+
+            // Ending in the first possible ledger is enough for one buy.
+            assert_eq!(set(&l, grant, plan, opens_at), None, "{old} to {new}");
+            l.keeper = l.k.camp.vault.keeper().expect("granted");
+            assert_eq!(l.not_before(), opens_at);
+            assert_eq!(set(&l, false, plan, opens_at - 1), refused, "in place");
+            assert_eq!(set(&l, false, plan, opens_at), None);
+            l.go_to(opens_at);
+            assert!(l.buy(plan.amount), "{old} to {new}");
+
+            // Once open, any later end is allowed again.
+            assert_eq!(set(&l, false, plan, opens_at + 1), None);
+        }
+    }
+}
+
+/// Plans that never bought do not shorten the wait of the one that did.
+#[test]
+fn changes_in_a_row_keep_the_longest_wait() {
+    for revoke in [false, true] {
+        let mut l = planned(Plan::largest(1, PERIOD_MONTH));
+        assert!(l.buy(l.keeper.amount));
+        let bought_at = l.now();
+        for period in [PERIOD_WEEK, PERIOD_DAY, PERIOD_WEEK, PERIOD_DAY] {
+            l.k.advance(1);
+            if revoke {
+                l.regrant(Plan::largest(1, period));
+            } else {
+                l.change(Plan::largest(1, period));
+            }
+            assert_eq!(l.not_before(), bought_at + PERIOD_MONTH);
+        }
+        l.go_to(bought_at + PERIOD_MONTH - 1);
+        l.assert_refused(USDC, TOO_EARLY);
+        l.k.advance(1);
+        assert!(l.buy(l.keeper.amount));
+
+        // Once the daily plan has bought, the 30 days are forgotten.
+        let bought_at = l.now();
+        l.change(Plan::largest(1, PERIOD_WEEK));
+        assert_eq!(l.not_before(), bought_at + PERIOD_WEEK);
+    }
+}
+
+/// A leaked key that buys all it can, before and after every change of plan,
+/// never spends more than the vault's maximum in 7 days.
+#[test]
+fn leaked_key_never_spends_over_the_maximum_in_seven_days() {
+    for (old, new) in PERIODS
+        .into_iter()
+        .flat_map(|old| PERIODS.into_iter().map(move |new| (old, new)))
+    {
+        let mut l = planned(Plan::largest(2, old));
+        let start = l.now();
+        let mut landed = std::vec::Vec::new();
+        // Two tries a day, an hour apart: ten days of the old plan, then the
+        // new one to the day a month after the first buys.
+        for day in 0..=30 {
+            if day == 10 {
+                // Between equal periods, a revoke and a new grant.
+                if old == new {
+                    l.regrant(Plan::largest(2, new));
+                } else {
+                    l.change(Plan::largest(2, new));
+                }
+            }
+            for hour in [0, 1] {
+                l.go_to(start + day * PERIOD_DAY + hour * PERIOD_DAY / 24);
+                let amount = l.keeper.amount;
+                if l.buy(amount) {
+                    landed.push((l.now(), amount));
+                }
+            }
+        }
+        assert!(landed.len() > 2, "{old} to {new}: {landed:?}");
+        for (at, _) in &landed {
+            let week = OutflowModel::window_sum(&landed, *at, PERIOD_WEEK);
+            assert!(week <= MAX_WEEKLY_LIMIT, "{old} to {new}: {week}");
+        }
+        l.assert_spent_at_most_the_ceiling(landed.iter().map(|(_, a)| a).sum());
+    }
+}
+
+/// A pass ends after `valid_until` for every period; it still exists, so it
+/// is changed, not granted again, and the wait after a buy holds.
+#[test]
+fn plan_expiry_for_every_period() {
+    for (old, new) in PERIODS
+        .into_iter()
+        .flat_map(|old| PERIODS.into_iter().map(move |new| (old, new)))
+    {
+        let mut l = planned(Plan::largest(1, old));
+        l.go_to(l.keeper.valid_until);
+        assert!(l.buy(USDC), "the last ledger of the pass");
+        let bought_at = l.now();
+        l.k.advance(1);
+        l.assert_refused(USDC, SmartAccountError::UnvalidatedContext as u32);
+        l.k.e().mock_all_auths();
+        assert_eq!(
+            l.k.camp
+                .vault
+                .try_grant_keeper(
+                    &l.k.agent_hash(),
+                    &USDC,
+                    &1,
+                    &new,
+                    &l.k.ceiling(),
+                    &l.k.valid_until()
+                )
+                .err(),
+            Some(Ok(VaultError::KeeperExists.into()))
+        );
+        let plan = Plan::largest(1, new);
+        l.change(plan);
+        l.assert_plan(plan);
+        if old == new {
+            // Revived in place: only the 1 USDC spent counts.
+            l.assert_refused(plan.amount, LIMIT_EXCEEDED);
+            assert!(l.buy(plan.amount - USDC));
+        } else {
+            l.assert_refused(USDC, TOO_EARLY);
+            l.go_to(bought_at + old.max(new));
+            assert!(l.buy(plan.amount));
+        }
+    }
+}
+
+/// The owner signs once for a change of period: one LMS leaf, and the event
+/// carries the new plan.
+#[test]
+fn change_of_period_takes_one_owner_signature() {
+    let k = keeper_camp();
+    k.grant(WEEKLY);
+    let (e, vault) = (k.e(), &k.camp.vault);
+    let plan = Plan::new(2 * USDC, 2, PERIOD_DAY);
+    let (ceiling, valid_until) = (k.ceiling(), k.valid_until());
+    let args = vec![
+        e,
+        plan.amount.into_val(e),
+        plan.buys.into_val(e),
+        plan.period.into_val(e),
+        ceiling.into_val(e),
+        valid_until.into_val(e),
+    ];
+    e.set_auths(&[k.camp.owner_entry("update_keeper", args, 1)]);
+    vault.update_keeper(
+        &plan.amount,
+        &plan.buys,
+        &plan.period,
+        &ceiling,
+        &valid_until,
+    );
+    assert!(e.events().all().events().contains(
+        &KeeperUpdated {
+            amount: plan.amount,
+            buys: plan.buys,
+            period: plan.period,
+            max_price: ceiling,
+            valid_until,
+            spot: k.spot
+        }
+        .to_xdr(e, &k.camp.address())
+    ));
+    assert_eq!(vault.lms_next_leaf(), 2);
+    let keeper = vault.keeper().expect("granted");
+    assert_eq!((keeper.buy_rule, keeper.pay_rule), (3, 4));
+    assert!(k.try_buy(&keeper, 2 * USDC).is_ok());
+}
+
 // ------------------ property tests: the keeper's outflow ------------------
 
 /// An amount the agent tries to spend, resolved against the limit `l` in
@@ -2183,12 +2959,12 @@ impl Amount {
 enum Step {
     Buy(Amount),
     Wait(u32),
-    /// The owner renews the pass with the same limit.
+    /// The owner renews the pass with the same plan.
     Renew,
-    /// The owner changes the limit (and renews).
-    SetLimit(i128),
+    /// The owner changes the plan (and renews).
+    Change(Plan),
     /// The owner revokes the pass and grants a new one.
-    Regrant(i128),
+    Regrant(Plan),
 }
 
 fn amount_strategy() -> impl Strategy<Value = Amount> {
@@ -2203,51 +2979,54 @@ fn amount_strategy() -> impl Strategy<Value = Amount> {
     ]
 }
 
-fn limit_strategy() -> impl Strategy<Value = i128> {
-    prop_oneof![
-        Just(MIN_WEEKLY_LIMIT),
-        Just(MAX_WEEKLY_LIMIT),
-        MIN_WEEKLY_LIMIT..=MAX_WEEKLY_LIMIT,
-    ]
+fn plan_strategy() -> impl Strategy<Value = Plan> {
+    (prop::sample::select(PERIODS.to_vec()), 1u32..=2).prop_flat_map(|(period, buys)| {
+        let most = Plan::largest(buys, period).amount;
+        prop_oneof![Just(MIN_AMOUNT), Just(most), MIN_AMOUNT..=most]
+            .prop_map(move |amount| Plan::new(amount, buys, period))
+    })
 }
 
 fn step_strategy() -> impl Strategy<Value = Step> {
+    let period = || prop::sample::select(PERIODS.to_vec());
     prop_oneof![
-        5 => amount_strategy().prop_map(Step::Buy),
+        6 => amount_strategy().prop_map(Step::Buy),
         3 => prop_oneof![
             Just(1u32),
-            Just(PERIOD - 1),
-            Just(PERIOD),
-            1u32..PERIOD,
-            PERIOD..2 * PERIOD,
+            period().prop_map(|p| p - 1),
+            period(),
+            1u32..PERIOD_DAY,
+            1u32..PERIOD_WEEK,
         ]
         .prop_map(Step::Wait),
         1 => Just(Step::Renew),
-        1 => limit_strategy().prop_map(Step::SetLimit),
-        1 => limit_strategy().prop_map(Step::Regrant),
+        2 => plan_strategy().prop_map(Step::Change),
+        1 => plan_strategy().prop_map(Step::Regrant),
     ]
 }
 
 /// What the chain should do, from the rules as written: OpenZeppelin's
-/// rolling window (entries at or before `now - PERIOD` drop out), the
+/// rolling window (entries at or before `now - period` drop out), the
 /// guard's per-buy bounds, `not_before` and one buy per ledger, and rule
 /// expiry.
 struct OutflowModel {
-    limit: i128,
+    plan: Plan,
     valid_until: u32,
     not_before: u32,
     /// Spending history of the pay rule in force.
     history: std::vec::Vec<(u32, i128)>,
-    /// Every buy that landed, across all grants.
+    /// Every buy that landed, across all plans.
     landed: std::vec::Vec<(u32, i128)>,
+    /// The period of the plan that made the last buy; 0 before any.
+    bought_period: u32,
 }
 
 impl OutflowModel {
-    fn window_sum(entries: &[(u32, i128)], now: u32) -> i128 {
-        let cutoff = now.saturating_sub(PERIOD);
+    fn window_sum(entries: &[(u32, i128)], now: u32, period: u32) -> i128 {
+        let cutoff = now.saturating_sub(period);
         entries
             .iter()
-            .filter(|(ledger, _)| *ledger > cutoff)
+            .filter(|(ledger, _)| *ledger > cutoff && *ledger <= now)
             .map(|(_, a)| a)
             .sum()
     }
@@ -2259,38 +3038,50 @@ impl OutflowModel {
         now <= self.valid_until
             && now >= self.not_before
             && self.landed.last().is_none_or(|(ledger, _)| *ledger < now)
-            && (MIN_WEEKLY_LIMIT..=self.limit).contains(&a)
-            && Self::window_sum(&self.history, now) + a <= self.limit
+            && (MIN_AMOUNT..=self.plan.amount).contains(&a)
+            && Self::window_sum(&self.history, now, self.plan.period) + a <= self.plan.total()
+    }
+
+    /// New rules for `plan`: an empty history, closed until its own period
+    /// and that of the plan that made the last buy have both passed since.
+    fn install(&mut self, plan: Plan) {
+        self.plan = plan;
+        self.history.clear();
+        self.not_before = self.landed.last().map_or(0, |(ledger, _)| {
+            ledger + self.bought_period.max(plan.period)
+        });
     }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// I4: in every `PERIOD`-ledger window the agent's USDC outflow is at
-    /// most the limit in force, across renewals, limit changes and revoke
-    /// followed by a new grant, for any amount the agent signs (including
-    /// 0, 1, L, L + 1 and `u128::MAX`). The chain also accepts exactly the
-    /// buys the written rules allow.
+    /// I4: in every window of a plan's period the agent's USDC outflow is at
+    /// most that plan's total, and in every 7 days at most the vault's
+    /// maximum, across renewals, changes of amount, buys and period, and
+    /// revoke followed by a new grant, for any amount the agent signs
+    /// (including 0, 1, the amount, the amount + 1 and `u128::MAX`). The
+    /// chain also accepts exactly the buys the written rules allow.
     #[test]
     fn prop_agent_outflow_never_exceeds_limit(
-        first_limit in limit_strategy(),
-        steps in prop::collection::vec(step_strategy(), 1..16),
+        first in plan_strategy(),
+        steps in prop::collection::vec(step_strategy(), 1..32),
     ) {
         let k = keeper_camp_in(quiet_env());
-        let mut keeper = k.grant(first_limit);
+        let mut keeper = k.grant_plan(first);
         let mut m = OutflowModel {
-            limit: first_limit,
+            plan: first,
             valid_until: keeper.valid_until,
             not_before: 0,
             history: std::vec::Vec::new(),
             landed: std::vec::Vec::new(),
+            bought_period: 0,
         };
         for step in steps {
             let now = k.e().ledger().sequence();
             match step {
                 Step::Buy(pick) => {
-                    let amount = pick.resolve(m.limit);
+                    let amount = pick.resolve(m.plan.amount);
                     let expected = m.should_pass(now, amount);
                     let landed = k.try_buy_raw(&keeper, amount);
                     prop_assert_eq!(landed, expected, "buy {} at {}", amount, now);
@@ -2298,30 +3089,36 @@ proptest! {
                         let a = amount as i128;
                         m.history.push((now, a));
                         m.landed.push((now, a));
-                        let spent = OutflowModel::window_sum(&m.landed, now);
+                        m.bought_period = m.plan.period;
+                        let spent = OutflowModel::window_sum(&m.landed, now, m.plan.period);
                         prop_assert!(
-                            spent <= m.limit,
-                            "{} spent in the window, limit {}", spent, m.limit
+                            spent <= m.plan.total(),
+                            "{} spent in the window of {:?}", spent, m.plan
                         );
+                        let week = OutflowModel::window_sum(&m.landed, now, PERIOD_WEEK);
+                        prop_assert!(week <= MAX_WEEKLY_LIMIT, "{} spent in 7 days", week);
                     }
+                    k.advance(1);
                 }
                 Step::Wait(ledgers) => k.advance(ledgers),
                 Step::Renew => {
-                    keeper = k.update(m.limit);
+                    keeper = k.update_plan(m.plan);
                     m.valid_until = keeper.valid_until;
                 }
-                Step::SetLimit(limit) => {
-                    keeper = k.update(limit);
-                    m.limit = limit;
+                Step::Change(plan) => {
+                    keeper = k.update_plan(plan);
                     m.valid_until = keeper.valid_until;
+                    if plan.period == m.plan.period {
+                        m.plan = plan;
+                    } else {
+                        m.install(plan);
+                    }
                 }
-                Step::Regrant(limit) => {
+                Step::Regrant(plan) => {
                     k.revoke();
-                    keeper = k.grant(limit);
-                    m.limit = limit;
+                    keeper = k.grant_plan(plan);
                     m.valid_until = keeper.valid_until;
-                    m.history.clear();
-                    m.not_before = m.landed.last().map_or(0, |(ledger, _)| ledger + PERIOD);
+                    m.install(plan);
                 }
             }
         }

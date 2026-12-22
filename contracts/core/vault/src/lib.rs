@@ -13,6 +13,43 @@
 //! - **A keeper's pass:** two agent rules bounded by the
 //!   OpenZeppelin spending-limit policy and the Bondfire swap guard.
 //!
+//! ## The pass is a plan
+//!
+//! A pass carries `amount` (the most one buy may spend), `buys` (1, or 2
+//! with dip buying) and `period` (a day, a week or 30 days). The chain
+//! enforces two limits from it: each buy is at most `amount`, and all buys
+//! in any `period` ledgers together are at most `amount * buys`.
+//!
+//! What the chain does not enforce: it does not count buys (several smaller
+//! ones may share the total), and it cannot tell a dip buy from a regular
+//! one. Whoever holds the agent key can spend the second `amount` without a
+//! dip.
+//!
+//! Whatever plans follow each other, the agent key never spends more than
+//! `max_weekly_limit` in any 7 days ([`PERIOD_WEEK`] ledgers):
+//!
+//! - A weekly or 30-day plan totals at most `max_weekly_limit` per period,
+//!   and a daily one at most a seventh of it.
+//! - New terms for the same period apply in place: the spending history
+//!   stays, so what was already spent counts against the new total.
+//! - A new grant, or a change of period, installs new rules with an empty
+//!   history. After a buy, their first swap waits until the longer of two
+//!   periods has passed: the new plan's, and that of the plan that made the
+//!   buy (`opening_delay`). A plan that never bought adds nothing to later
+//!   waits. So of the plans that bought, two in a row are at least the longer
+//!   of their periods apart, and a stretch of ledgers no longer than either
+//!   period never holds buys of both; the same follows for plans further
+//!   apart. In particular, 7 days that hold a buy of a weekly or 30-day plan
+//!   hold no other plan's buys, and 7 days that hold only daily plans are
+//!   seven days of at most a seventh each.
+//!
+//! Days are counted in ledgers, because the policies count ledgers: a day is
+//! 17,280 of them, which is 24 hours when a ledger closes every 5 seconds.
+//! The limits hold exactly in ledgers. If the network closes ledgers faster,
+//! every period and every pass gets shorter by the clock, and the agent key
+//! can spend proportionally more per calendar week (at 4 seconds, a quarter
+//! more). The constants cannot change after the deploy.
+//!
 //! The vault exports no upgrade function and no generic rule management:
 //! rule 0 cannot be removed or edited.
 #![no_std]
@@ -32,7 +69,7 @@ use stellar_accounts::{
 
 mod storage;
 
-pub use storage::{GuardParams, Guardians, KeeperInfo, VaultConfig};
+pub use storage::{GuardParams, GuardStats, Guardians, KeeperInfo, LastPlan, VaultConfig};
 
 contractmeta!(key = "name", val = "bondfire-vault");
 contractmeta!(key = "binver", val = "0.1.0");
@@ -54,11 +91,13 @@ pub enum VaultError {
     LeafJumpTooLarge = 5302,
     /// Keeper management with a leaf from the reserved band.
     LeafReserved = 5303,
-    /// The weekly limit is not positive or above the vault's maximum.
+    /// The amount is below 1 USDC, `buys` is not 1 or 2, or the total of a
+    /// period is above the vault's maximum for it.
     InvalidLimit = 5304,
     /// The price ceiling is not positive or above pool spot x 1.05.
     InvalidPrice = 5305,
-    /// The pass expiry is not in the future or beyond `MAX_GRANT`.
+    /// The pass expiry is not in the future, is beyond `MAX_GRANT`, or is
+    /// before the first ledger the pass could buy in.
     InvalidExpiry = 5306,
     /// The agent key is the owner's ML-DSA key.
     AgentKeyIsOwnerKey = 5307,
@@ -70,13 +109,23 @@ pub enum VaultError {
     MathOverflow = 5310,
     /// The vault configuration is not valid.
     InvalidConfig = 5311,
+    /// The period is not a day, a week or 30 days.
+    InvalidPeriod = 5312,
 }
 
 // ################## CONSTANTS ##################
 
-/// Length of the spending window: 120,960 ledgers, about 7 days.
-pub const PERIOD: u32 = 120_960;
-/// Longest keeper's pass: 535,680 ledgers, about 31 days.
+/// A daily plan: 17,280 ledgers, a day at 5 seconds per ledger.
+pub const PERIOD_DAY: u32 = 17_280;
+/// A weekly plan: 120,960 ledgers, 7 days at 5 seconds per ledger.
+pub const PERIOD_WEEK: u32 = 7 * PERIOD_DAY;
+/// A monthly plan: 518,400 ledgers, 30 days at 5 seconds per ledger.
+pub const PERIOD_MONTH: u32 = 30 * PERIOD_DAY;
+/// Most buys of the full amount per period: the regular one and a dip buy.
+pub const MAX_BUYS: u32 = 2;
+/// Longest keeper's pass: 535,680 ledgers, 31 days at 5 seconds per ledger.
+/// It is a day longer than the longest wait of new rules ([`PERIOD_MONTH`]),
+/// so an expiry after the first possible buy always exists.
 pub const MAX_GRANT: u32 = 535_680;
 /// First leaf of the reserved band: the last 32 leaves of the LMS key.
 pub const LMS_BAND_START: u32 = 992;
@@ -84,8 +133,8 @@ pub const LMS_BAND_START: u32 = 992;
 pub const LMS_MAX_JUMP: u32 = 16;
 /// The proof of possession must use one of the first 16 leaves.
 pub const LMS_POP_MAX_LEAF: u32 = 15;
-/// Smallest weekly limit: one minimum keeper buy, 1 USDC (7 decimals).
-pub const MIN_WEEKLY_LIMIT: i128 = 10_000_000;
+/// Smallest amount of a plan: one minimum keeper buy, 1 USDC (7 decimals).
+pub const MIN_AMOUNT: i128 = 10_000_000;
 /// Scale of prices: USDC base units per whole USTRY.
 pub const PRICE_SCALE: i128 = 10_000_000;
 /// The price ceiling may be at most 5% above pool spot: `spot * 105 / 100`.
@@ -121,7 +170,9 @@ pub fn emit_guardians_set(e: &Env, guardians: &Guardians) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeeperGranted {
     pub agent_key_hash: BytesN<32>,
-    pub weekly_limit: i128,
+    pub amount: i128,
+    pub buys: u32,
+    pub period: u32,
     pub max_price: i128,
     pub valid_until: u32,
     /// Pool spot price used for the price bound.
@@ -131,7 +182,9 @@ pub struct KeeperGranted {
 pub fn emit_keeper_granted(e: &Env, keeper: &KeeperInfo, spot: i128) {
     KeeperGranted {
         agent_key_hash: keeper.agent_key_hash.clone(),
-        weekly_limit: keeper.weekly_limit,
+        amount: keeper.amount,
+        buys: keeper.buys,
+        period: keeper.period,
         max_price: keeper.max_price,
         valid_until: keeper.valid_until,
         spot,
@@ -143,7 +196,9 @@ pub fn emit_keeper_granted(e: &Env, keeper: &KeeperInfo, spot: i128) {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeeperUpdated {
-    pub weekly_limit: i128,
+    pub amount: i128,
+    pub buys: u32,
+    pub period: u32,
     pub max_price: i128,
     pub valid_until: u32,
     pub spot: i128,
@@ -151,7 +206,9 @@ pub struct KeeperUpdated {
 
 pub fn emit_keeper_updated(e: &Env, keeper: &KeeperInfo, spot: i128) {
     KeeperUpdated {
-        weekly_limit: keeper.weekly_limit,
+        amount: keeper.amount,
+        buys: keeper.buys,
+        period: keeper.period,
         max_price: keeper.max_price,
         valid_until: keeper.valid_until,
         spot,
@@ -241,26 +298,32 @@ impl Vault {
         emit_guardians_set(&e, &guardians);
     }
 
-    /// Grants a keeper's pass: two rules for the agent's ML-DSA key.
+    /// Grants a keeper's pass: two rules for the agent's ML-DSA key, for a
+    /// plan of `buys` buys of up to `amount` USDC base units per `period`.
     ///
-    /// - "keeper buy": `CallContract(pool)`, guarded by the swap guard.
+    /// - "keeper buy": `CallContract(pool)`, guarded by the swap guard
+    ///   (`amount` per buy).
     /// - "keeper pay": `CallContract(usdc)`, guarded by the OpenZeppelin
-    ///   spending-limit policy (`weekly_limit` per [`PERIOD`]) and the swap
+    ///   spending-limit policy (`amount * buys` per `period`) and the swap
     ///   guard.
     ///
-    /// Both expire at `valid_until`. Owner only: only rule 0 can authorize
-    /// the vault's own address.
+    /// Both expire at `valid_until`. If the vault ever bought, the first swap
+    /// waits as the module docs describe; the guard's `rule` view shows the
+    /// ledger (`not_before`). Owner only: only rule 0 can authorize the
+    /// vault's own address.
     ///
     /// # Errors
     ///
     /// * [`VaultError::KeeperExists`] - A pass already exists.
     /// * [`VaultError::AgentKeyIsOwnerKey`] - The agent key is the owner's.
-    /// * The errors of [`Vault::update_keeper`]'s bounds: `InvalidLimit`,
-    ///   `InvalidExpiry`, `InvalidPrice`, `MathOverflow`.
+    /// * The errors of [`Vault::update_keeper`]'s bounds: `InvalidPeriod`,
+    ///   `InvalidLimit`, `InvalidExpiry`, `InvalidPrice`, `MathOverflow`.
     pub fn grant_keeper(
         e: Env,
         agent_key_hash: BytesN<32>,
-        weekly_limit: i128,
+        amount: i128,
+        buys: u32,
+        period: u32,
         max_price: i128,
         valid_until: u32,
     ) {
@@ -275,93 +338,76 @@ impl Vault {
             panic_with_error!(&e, VaultError::AgentKeyIsOwnerKey);
         }
         let config = storage::get_config(&e);
-        let spot = check_terms(&e, &config, weekly_limit, max_price, valid_until);
-
-        let agent = Vec::from_array(
-            &e,
-            [Signer::External(
-                config.mldsa_verifier.clone(),
-                agent_key_hash.clone().into(),
-            )],
-        );
-        let guard: Val = guard_params(&config, weekly_limit, max_price).into_val(&e);
-        let limit: Val = SpendingLimitAccountParams {
-            spending_limit: weekly_limit,
-            period_ledgers: PERIOD,
-        }
-        .into_val(&e);
-
-        let mut buy_policies: Map<Address, Val> = Map::new(&e);
-        buy_policies.set(config.swap_guard.clone(), guard);
-        let buy = smart_account::add_context_rule(
-            &e,
-            &ContextRuleType::CallContract(config.pool.clone()),
-            &String::from_str(&e, "keeper buy"),
-            Some(valid_until),
-            &agent,
-            &buy_policies,
-        );
-        let mut pay_policies: Map<Address, Val> = Map::new(&e);
-        pay_policies.set(config.spending_limit.clone(), limit);
-        pay_policies.set(config.swap_guard.clone(), guard);
-        let pay = smart_account::add_context_rule(
-            &e,
-            &ContextRuleType::CallContract(config.usdc.clone()),
-            &String::from_str(&e, "keeper pay"),
-            Some(valid_until),
-            &agent,
-            &pay_policies,
-        );
-
-        let keeper = KeeperInfo {
-            buy_rule: buy.id,
-            pay_rule: pay.id,
+        let mut keeper = KeeperInfo {
+            // Set by `install_pass`.
+            buy_rule: 0,
+            pay_rule: 0,
             agent_key_hash,
-            weekly_limit,
+            amount,
+            buys,
+            period,
             max_price,
             valid_until,
         };
+        let spot = check_terms(&e, &config, &keeper);
+        install_pass(&e, &config, &mut keeper);
         storage::set_keeper(&e, &keeper);
         emit_keeper_granted(&e, &keeper, spot);
     }
 
-    /// Renews the pass or changes its terms in place. The rule ids and the
-    /// spending history stay, so the rolling window is never reset.
+    /// Renews the pass or changes its terms, in one owner signature.
+    ///
+    /// - Same `period`: in place. The rule ids and the spending history
+    ///   stay, so the rolling window is never reset.
+    /// - Another `period`: both rules are replaced by new ones, with new
+    ///   ids. If the vault ever bought, the first swap under them waits as
+    ///   the module docs describe.
     ///
     /// # Errors
     ///
     /// * [`VaultError::NoKeeper`] - There is no pass.
-    /// * [`VaultError::InvalidLimit`] - `weekly_limit` is below 1 USDC or
-    ///   above the vault's maximum.
+    /// * [`VaultError::InvalidPeriod`] - `period` is not [`PERIOD_DAY`],
+    ///   [`PERIOD_WEEK`] or [`PERIOD_MONTH`].
+    /// * [`VaultError::InvalidLimit`] - `buys` is not 1 or 2, `amount` is
+    ///   below 1 USDC, or `amount * buys` is above the vault's
+    ///   `max_weekly_limit` (for a daily plan, a seventh of it).
     /// * [`VaultError::InvalidExpiry`] - `valid_until` is not after the
-    ///   current ledger or is more than [`MAX_GRANT`] ahead.
+    ///   current ledger, is more than [`MAX_GRANT`] ahead, or is before the
+    ///   first ledger the rules may swap in, so that the pass could never buy.
     /// * [`VaultError::InvalidPrice`] - `max_price` is not positive or is
     ///   above pool spot x 1.05.
-    pub fn update_keeper(e: Env, weekly_limit: i128, max_price: i128, valid_until: u32) {
+    pub fn update_keeper(
+        e: Env,
+        amount: i128,
+        buys: u32,
+        period: u32,
+        max_price: i128,
+        valid_until: u32,
+    ) {
         e.current_contract_address().require_auth();
         e.storage()
             .instance()
             .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_EXTEND_AMOUNT);
-        let mut keeper = storage::keeper_or_panic(&e);
+        let old = storage::keeper_or_panic(&e);
         let config = storage::get_config(&e);
-        let spot = check_terms(&e, &config, weekly_limit, max_price, valid_until);
-        let me = e.current_contract_address();
-
-        smart_account::update_context_rule_valid_until(&e, keeper.buy_rule, Some(valid_until));
-        let pay_rule =
-            smart_account::update_context_rule_valid_until(&e, keeper.pay_rule, Some(valid_until));
-        SpendingLimitClient::new(&e, &config.spending_limit).set_spending_limit(
-            &weekly_limit,
-            &pay_rule,
-            &me,
-        );
-        let guard = GuardClient::new(&e, &config.swap_guard);
-        guard.set_terms(&me, &keeper.buy_rule, &weekly_limit, &max_price);
-        guard.set_terms(&me, &keeper.pay_rule, &weekly_limit, &max_price);
-
-        keeper.weekly_limit = weekly_limit;
-        keeper.max_price = max_price;
-        keeper.valid_until = valid_until;
+        let mut keeper = KeeperInfo {
+            amount,
+            buys,
+            period,
+            max_price,
+            valid_until,
+            ..old.clone()
+        };
+        let spot = check_terms(&e, &config, &keeper);
+        if period == old.period {
+            change_in_place(&e, &config, &keeper);
+        } else {
+            // The new rules go in first: the agent's key and the policies
+            // stay registered, so no entry is deleted and written again.
+            install_pass(&e, &config, &mut keeper);
+            smart_account::remove_context_rule(&e, old.buy_rule);
+            smart_account::remove_context_rule(&e, old.pay_rule);
+        }
         storage::set_keeper(&e, &keeper);
         emit_keeper_updated(&e, &keeper, spot);
     }
@@ -497,21 +543,24 @@ pub fn check_lms_leaf(mark: u32, q: u32) -> Result<(), VaultError> {
 
 /// Checks a pass's terms and returns the pool spot price used for the price
 /// bound (USDC base units per whole USTRY, rounded down).
-fn check_terms(
-    e: &Env,
-    config: &VaultConfig,
-    weekly_limit: i128,
-    max_price: i128,
-    valid_until: u32,
-) -> i128 {
-    if weekly_limit < MIN_WEEKLY_LIMIT || weekly_limit > config.max_weekly_limit {
+fn check_terms(e: &Env, config: &VaultConfig, keeper: &KeeperInfo) -> i128 {
+    let max_total = match keeper.period {
+        PERIOD_DAY => config.max_weekly_limit / 7,
+        PERIOD_WEEK | PERIOD_MONTH => config.max_weekly_limit,
+        _ => panic_with_error!(e, VaultError::InvalidPeriod),
+    };
+    if keeper.buys == 0 || keeper.buys > MAX_BUYS {
+        panic_with_error!(e, VaultError::InvalidLimit);
+    }
+    // Divided, not multiplied: `amount * buys <= max_total` without overflow.
+    if keeper.amount < MIN_AMOUNT || keeper.amount > max_total / i128::from(keeper.buys) {
         panic_with_error!(e, VaultError::InvalidLimit);
     }
     let now = e.ledger().sequence();
     let latest = now
         .checked_add(MAX_GRANT)
         .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow));
-    if valid_until <= now || valid_until > latest {
+    if keeper.valid_until <= now || keeper.valid_until > latest {
         panic_with_error!(e, VaultError::InvalidExpiry);
     }
     let spot = pool_spot(e, config);
@@ -519,7 +568,7 @@ fn check_terms(
         .checked_mul(PRICE_BOUND_NUM)
         .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow))
         / PRICE_BOUND_DEN;
-    if max_price <= 0 || max_price > bound {
+    if keeper.max_price <= 0 || keeper.max_price > bound {
         panic_with_error!(e, VaultError::InvalidPrice);
     }
     spot
@@ -547,15 +596,124 @@ fn pool_spot(e: &Env, config: &VaultConfig) -> i128 {
         / ustry
 }
 
-fn guard_params(config: &VaultConfig, weekly_limit: i128, max_price: i128) -> GuardParams {
-    GuardParams {
+/// The most a plan may spend per period. [`check_terms`] has bounded it.
+fn period_total(keeper: &KeeperInfo) -> i128 {
+    keeper.amount * i128::from(keeper.buys)
+}
+
+/// Installs both keeper rules for the plan in `keeper`, with an empty
+/// spending history, and sets their ids in it.
+fn install_pass(e: &Env, config: &VaultConfig, keeper: &mut KeeperInfo) {
+    let agent = Vec::from_array(
+        e,
+        [Signer::External(
+            config.mldsa_verifier.clone(),
+            keeper.agent_key_hash.clone().into(),
+        )],
+    );
+    let guard: Val = GuardParams {
         pool: config.pool.clone(),
         usdc: config.usdc.clone(),
         usdc_idx: config.usdc_idx,
         ustry_idx: config.ustry_idx,
-        per_buy_max: weekly_limit,
-        max_price,
-        period: PERIOD,
+        per_buy_max: keeper.amount,
+        max_price: keeper.max_price,
+        // The guard opens at the last buy plus this many ledgers.
+        period: opening_delay(e, config, keeper),
+    }
+    .into_val(e);
+    let limit: Val = SpendingLimitAccountParams {
+        spending_limit: period_total(keeper),
+        period_ledgers: keeper.period,
+    }
+    .into_val(e);
+
+    let mut buy_policies: Map<Address, Val> = Map::new(e);
+    buy_policies.set(config.swap_guard.clone(), guard);
+    keeper.buy_rule = smart_account::add_context_rule(
+        e,
+        &ContextRuleType::CallContract(config.pool.clone()),
+        &String::from_str(e, "keeper buy"),
+        Some(keeper.valid_until),
+        &agent,
+        &buy_policies,
+    )
+    .id;
+    let mut pay_policies: Map<Address, Val> = Map::new(e);
+    pay_policies.set(config.spending_limit.clone(), limit);
+    pay_policies.set(config.swap_guard.clone(), guard);
+    keeper.pay_rule = smart_account::add_context_rule(
+        e,
+        &ContextRuleType::CallContract(config.usdc.clone()),
+        &String::from_str(e, "keeper pay"),
+        Some(keeper.valid_until),
+        &agent,
+        &pay_policies,
+    )
+    .id;
+}
+
+/// Gives both keeper rules the terms in `keeper`, whose period is the one
+/// they were installed with. The guard's `not_before` and the spending
+/// history stay.
+fn change_in_place(e: &Env, config: &VaultConfig, keeper: &KeeperInfo) {
+    let opens_at = storage::get_last_plan(e).map_or(0, |plan| plan.opens_at);
+    check_can_buy(e, keeper, opens_at);
+    let me = e.current_contract_address();
+    let valid_until = Some(keeper.valid_until);
+    smart_account::update_context_rule_valid_until(e, keeper.buy_rule, valid_until);
+    let pay_rule = smart_account::update_context_rule_valid_until(e, keeper.pay_rule, valid_until);
+    SpendingLimitClient::new(e, &config.spending_limit).set_spending_limit(
+        &period_total(keeper),
+        &pay_rule,
+        &me,
+    );
+    let guard = GuardClient::new(e, &config.swap_guard);
+    guard.set_terms(&me, &keeper.buy_rule, &keeper.amount, &keeper.max_price);
+    guard.set_terms(&me, &keeper.pay_rule, &keeper.amount, &keeper.max_price);
+}
+
+/// How many ledgers after the vault's last buy new rules for the plan in
+/// `keeper` may first swap, and records the plan for the one after it.
+///
+/// It is the longer of the plan's own period and the period of the last plan
+/// that bought. Plans in between that never bought do not count: they spent
+/// nothing. The record outlives a revoke, so a revoke and a new grant wait
+/// like a change of period.
+fn opening_delay(e: &Env, config: &VaultConfig, keeper: &KeeperInfo) -> u32 {
+    let stats = GuardClient::new(e, &config.swap_guard).stats(&e.current_contract_address());
+    let bought_period = match storage::get_last_plan(e) {
+        Some(last) if stats.buys > last.buys => last.period,
+        Some(last) => last.bought_period,
+        None => 0,
+    };
+    let wait = keeper.period.max(bought_period);
+    let opens_at = if stats.buys > 0 {
+        stats
+            .last_buy_ledger
+            .checked_add(wait)
+            .unwrap_or_else(|| panic_with_error!(e, VaultError::MathOverflow))
+    } else {
+        0
+    };
+    check_can_buy(e, keeper, opens_at);
+    storage::set_last_plan(
+        e,
+        &LastPlan {
+            period: keeper.period,
+            buys: stats.buys,
+            bought_period,
+            opens_at,
+        },
+    );
+    wait
+}
+
+/// Refuses a pass that ends before `opens_at`, the first ledger its rules may
+/// swap in. A rule is still valid in the ledger `valid_until`.
+fn check_can_buy(e: &Env, keeper: &KeeperInfo, opens_at: u32) {
+    if keeper.valid_until < opens_at {
+        panic_with_error!(e, VaultError::InvalidExpiry);
     }
 }
 
@@ -622,6 +780,7 @@ pub trait SpendingLimitInterface {
 
 #[soroban_sdk::contractclient(name = "GuardClient")]
 pub trait GuardInterface {
+    fn stats(e: Env, account: Address) -> GuardStats;
     fn set_terms(e: Env, account: Address, rule_id: u32, per_buy_max: i128, max_price: i128);
 }
 

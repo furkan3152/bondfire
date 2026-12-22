@@ -20,7 +20,8 @@ pub struct VaultConfig {
     pub usdc_idx: u32,
     /// Index of USTRY in the pool's token list.
     pub ustry_idx: u32,
-    /// Largest weekly limit a keeper's pass may carry, in USDC base units.
+    /// Most a keeper's pass may spend per week or 30 days, in USDC base
+    /// units. A daily plan may spend a seventh of it per day.
     pub max_weekly_limit: i128,
 }
 
@@ -40,7 +41,13 @@ pub struct KeeperInfo {
     pub buy_rule: u32,
     pub pay_rule: u32,
     pub agent_key_hash: BytesN<32>,
-    pub weekly_limit: i128,
+    /// Most one buy may spend, in USDC base units.
+    pub amount: i128,
+    /// 1, or 2 with dip buying: a period's buys total at most
+    /// `amount * buys`.
+    pub buys: u32,
+    /// Length of the plan's rolling window, in ledgers.
+    pub period: u32,
     pub max_price: i128,
     pub valid_until: u32,
 }
@@ -59,6 +66,32 @@ pub struct GuardParams {
     pub period: u32,
 }
 
+/// Lifetime buy statistics the swap guard keeps for an account. Field names
+/// and types match `bondfire-swap-guard`'s `GuardStats`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardStats {
+    pub buys: u32,
+    pub usdc_in: i128,
+    pub last_buy_ledger: u32,
+}
+
+/// The plan whose rules were installed last, and what the next one needs to
+/// know about the plans before it. Kept after a revoke, so that a new grant
+/// cannot open inside an earlier plan's window.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LastPlan {
+    pub period: u32,
+    /// The guard's count of the vault's buys when the rules were installed.
+    /// The plan has bought if the count is higher now.
+    pub buys: u32,
+    /// Period of the last plan before this one that bought; 0 if none did.
+    pub bought_period: u32,
+    /// First ledger its rules could buy in; 0 if the vault had never bought.
+    pub opens_at: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum VaultStorageKey {
@@ -66,6 +99,7 @@ pub enum VaultStorageKey {
     Guardians,
     Keeper,
     LmsNextLeaf,
+    LastPlan,
 }
 
 // ################## QUERY STATE ##################
@@ -90,6 +124,10 @@ pub fn get_keeper(e: &Env) -> Option<KeeperInfo> {
 
 pub fn keeper_or_panic(e: &Env) -> KeeperInfo {
     get_keeper(e).unwrap_or_else(|| panic_with_error!(e, VaultError::NoKeeper))
+}
+
+pub fn get_last_plan(e: &Env) -> Option<LastPlan> {
+    e.storage().instance().get(&VaultStorageKey::LastPlan)
 }
 
 pub fn get_lms_next_leaf(e: &Env) -> u32 {
@@ -117,6 +155,10 @@ pub fn set_keeper(e: &Env, keeper: &KeeperInfo) {
 
 pub fn remove_keeper(e: &Env) {
     e.storage().instance().remove(&VaultStorageKey::Keeper);
+}
+
+pub fn set_last_plan(e: &Env, plan: &LastPlan) {
+    e.storage().instance().set(&VaultStorageKey::LastPlan, plan);
 }
 
 pub fn set_lms_next_leaf(e: &Env, next: u32) {

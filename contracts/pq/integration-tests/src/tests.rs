@@ -315,6 +315,8 @@ fn keeper_buy_with_real_mldsa_agent_key() {
     w.vault().grant_keeper(
         &agent.key_hash(e),
         &weekly,
+        &1,
+        &PERIOD_WEEK,
         &ceiling,
         &(e.ledger().sequence() + 100_000),
     );
@@ -379,6 +381,9 @@ fn keeper_buy_with_real_mldsa_agent_key() {
 /// USDC base units (7 decimals).
 const USDC: i128 = 10_000_000;
 const WEEKLY: i128 = 20 * USDC;
+/// Ledgers of a daily and a weekly plan.
+const PERIOD_DAY: u32 = 17_280;
+const PERIOD_WEEK: u32 = 120_960;
 
 impl World {
     /// The price ceiling the tests grant: pool spot x 1.03.
@@ -449,11 +454,14 @@ impl World {
             e,
             hash.into_val(e),
             weekly.into_val(e),
+            1u32.into_val(e),
+            PERIOD_WEEK.into_val(e),
             ceiling.into_val(e),
             until.into_val(e),
         ];
         e.set_auths(&[self.owner_entry("grant_keeper", args, q)]);
-        self.vault().grant_keeper(&hash, &weekly, &ceiling, &until);
+        self.vault()
+            .grant_keeper(&hash, &weekly, &1, &PERIOD_WEEK, &ceiling, &until);
         self.vault().keeper().expect("granted")
     }
 
@@ -518,7 +526,8 @@ fn grant_with_real_two_family_owner_auth() {
     let agent = MlDsaKey::new(7);
     let keeper = w.grant_signed(&agent, WEEKLY, 1);
     assert_eq!((keeper.buy_rule, keeper.pay_rule), (1, 2));
-    assert_eq!(keeper.weekly_limit, WEEKLY);
+    assert_eq!((keeper.amount, keeper.buys), (WEEKLY, 1));
+    assert_eq!(keeper.period, PERIOD_WEEK);
     assert_eq!(keeper.agent_key_hash, agent.key_hash(&w.e));
     assert_eq!(w.vault().lms_next_leaf(), 2, "the grant used LMS leaf 1");
     assert!(w.agent_buy(&agent, &keeper, 10 * USDC).is_ok());
@@ -535,18 +544,20 @@ fn grant_rejected_without_the_owner_signatures() {
         e,
         hash.into_val(e),
         (weekly / 2).into_val(e),
+        1u32.into_val(e),
+        PERIOD_WEEK.into_val(e),
         ceiling.into_val(e),
         until.into_val(e),
     ];
     e.set_auths(&[w.owner_entry("grant_keeper", args, 1)]);
     assert!(w
         .vault()
-        .try_grant_keeper(&hash, &weekly, &ceiling, &until)
+        .try_grant_keeper(&hash, &weekly, &1, &PERIOD_WEEK, &ceiling, &until)
         .is_err());
     e.set_auths(&[]);
     assert!(w
         .vault()
-        .try_grant_keeper(&hash, &weekly, &ceiling, &until)
+        .try_grant_keeper(&hash, &weekly, &1, &PERIOD_WEEK, &ceiling, &until)
         .is_err());
     assert!(w.vault().keeper().is_none());
     assert_eq!(w.vault().lms_next_leaf(), 1);
@@ -581,4 +592,50 @@ fn revoke_with_real_owner_auth_stops_the_keeper() {
     assert_eq!(w.vault().lms_next_leaf(), 3);
     w.advance(1);
     assert!(w.agent_buy(&agent, &keeper, USDC).is_err());
+}
+
+/// One owner signature turns a weekly plan into a daily one with dip buying:
+/// both rules are replaced, and the first buy waits a week after the last.
+#[test]
+fn change_of_period_with_real_owner_auth() {
+    let w = world();
+    let e = &w.e;
+    let agent = MlDsaKey::new(7);
+    let weekly = w.grant_signed(&agent, WEEKLY, 1);
+    assert!(w.agent_buy(&agent, &weekly, WEEKLY).is_ok());
+    let bought_at = e.ledger().sequence();
+    w.advance(1);
+
+    let (amount, buys) = (2 * USDC, 2u32);
+    let until = e.ledger().sequence() + 500_000;
+    let args = vec![
+        e,
+        amount.into_val(e),
+        buys.into_val(e),
+        PERIOD_DAY.into_val(e),
+        w.ceiling().into_val(e),
+        until.into_val(e),
+    ];
+    e.set_auths(&[w.owner_entry("update_keeper", args, 2)]);
+    w.vault()
+        .update_keeper(&amount, &buys, &PERIOD_DAY, &w.ceiling(), &until);
+    let usage = e.cost_estimate().resources();
+    std::println!("change of period (wasm, metered): {usage:?}");
+    assert_eq!(w.vault().lms_next_leaf(), 3, "one owner signature");
+
+    let daily = w.vault().keeper().expect("granted");
+    assert_eq!((daily.buy_rule, daily.pay_rule), (3, 4));
+    assert_eq!(
+        (daily.amount, daily.buys, daily.period),
+        (amount, buys, PERIOD_DAY)
+    );
+    assert!(w.agent_buy(&agent, &weekly, USDC).is_err(), "old rules");
+    w.advance(bought_at + PERIOD_WEEK - 1 - e.ledger().sequence());
+    assert!(w.agent_buy(&agent, &daily, amount).is_err());
+    w.advance(1);
+    assert!(w.agent_buy(&agent, &daily, amount).is_ok());
+    w.advance(1);
+    assert!(w.agent_buy(&agent, &daily, amount).is_ok(), "the second");
+    w.advance(1);
+    assert!(w.agent_buy(&agent, &daily, USDC).is_err());
 }
