@@ -8,7 +8,18 @@
 //!   [`MIN_BUY`] and the rule's per-buy maximum and `out_min` at or above the
 //!   floor implied by the owner's price ceiling;
 //! - paired, in the same ledger, with the `usdc.transfer(vault, pool,
-//!   in_amount)` that the pool pulls under the vault's authorization.
+//!   in_amount)` that the pool pulls under the vault's authorization;
+//! - at most once per account in a ledger.
+//!
+//! The contexts the guard sees are the calls the agent signed, not the calls
+//! that ran: the host checks an authorization entry once, when its root call
+//! runs, and passes every call of the entry in pre-order, including nested
+//! ones that never run. The last limit is what ties a payment to a swap that
+//! ran. No transfer is accepted before a swap, so the first call accepted in
+//! a ledger is the root of its entry: a `pool.swap` that is running and pulls
+//! its payment or reverts everything, the guard's state included. The guard
+//! then accepts that one payment and nothing else until the next ledger, so
+//! a signed swap that never runs cannot open the way for a bare transfer.
 //!
 //! The vault installs the guard on two rules: the "buy" rule
 //! (`CallContract(pool)`, role [`Role::Swap`]) and the "pay" rule
@@ -72,6 +83,8 @@ pub enum GuardError {
     /// Per-buy maximum, price ceiling or period is not positive, or the
     /// per-buy maximum is below `MIN_BUY`.
     InvalidTerms = 5213,
+    /// A swap of this account was already accepted in this ledger.
+    SwapInLedger = 5214,
 }
 
 // ################## CONSTANTS ##################
@@ -209,7 +222,8 @@ impl SwapGuard {
 }
 
 /// The buy rule: one `pool.swap(account, usdc_idx, ustry_idx, in_amount,
-/// out_min)` inside the terms. Records it as the account's pending swap.
+/// out_min)` inside the terms, the account's first in this ledger. Records it
+/// as the account's pending swap.
 fn enforce_swap(e: &Env, account: &Address, rule: &RuleConfig, call: &ContractContext) {
     if call.contract != rule.pool || call.fn_name != symbol_short!("swap") {
         panic_with_error!(e, GuardError::NotAllowed);
@@ -236,6 +250,14 @@ fn enforce_swap(e: &Env, account: &Address, rule: &RuleConfig, call: &ContractCo
     let ledger = e.ledger().sequence();
     if ledger < rule.not_before {
         panic_with_error!(e, GuardError::TooEarly);
+    }
+    // One swap per ledger: a second one may be a signed call that never runs
+    // (see the module docs).
+    let stats = storage::get_stats(e, account);
+    if storage::get_pending(e, account).is_some_and(|p| p.ledger == ledger)
+        || (stats.buys > 0 && stats.last_buy_ledger == ledger)
+    {
+        panic_with_error!(e, GuardError::SwapInLedger);
     }
     storage::set_pending(
         e,

@@ -266,7 +266,7 @@ use soroban_sdk::{
     BytesN, Event as _, IntoVal, Symbol, Val,
 };
 
-use crate::{min_out_floor, Buy};
+use crate::{min_out_floor, Buy, GuardError};
 
 /// 10 USDC.
 const TEN: i128 = 10 * MIN_BUY;
@@ -446,6 +446,7 @@ fn agent_buy_at_bounds_ok() {
     let s = setup();
     s.install_both();
     s.buy(MIN_BUY);
+    s.advance(1);
     s.buy(PER_BUY_MAX);
     assert_eq!(s.guard.stats(&s.account).usdc_in, MIN_BUY + PER_BUY_MAX);
 }
@@ -580,23 +581,73 @@ fn agent_transfer_amount_mismatch_fails() {
 }
 
 #[test]
-fn agent_second_swap_overwrites_pending() {
+fn agent_second_swap_before_the_payment_fails() {
     let s = setup();
     s.install_both();
     s.enforce_buy(&s.good_swap(5 * MIN_BUY));
-    s.enforce_buy(&s.good_swap(7 * MIN_BUY));
-    // The first amount no longer pairs.
-    assert!(s
+    let second = s.guard.try_enforce(
+        &s.good_swap(7 * MIN_BUY),
+        &s.signers(),
+        &s.buy_rule(),
+        &s.account,
+    );
+    assert_eq!(second.err(), Some(Ok(GuardError::SwapInLedger.into())));
+    // The first swap stays pending: only its amount pays.
+    let wrong = s.guard.try_enforce(
+        &s.good_pay(7 * MIN_BUY),
+        &s.signers(),
+        &s.pay_rule(),
+        &s.account,
+    );
+    assert_eq!(wrong.err(), Some(Ok(GuardError::UnpairedTransfer.into())));
+    s.enforce_pay(&s.good_pay(5 * MIN_BUY));
+    assert_eq!(s.guard.stats(&s.account).usdc_in, 5 * MIN_BUY);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #5214)")]
+fn agent_second_swap_after_the_payment_fails() {
+    let s = setup();
+    s.install_both();
+    s.buy(5 * MIN_BUY);
+    s.enforce_buy(&s.good_swap(5 * MIN_BUY));
+}
+
+#[test]
+fn agent_swap_in_a_later_ledger_ok() {
+    let s = setup();
+    s.install_both();
+    s.buy(5 * MIN_BUY);
+    s.advance(1);
+    s.buy(5 * MIN_BUY);
+    // A swap left unpaid in an earlier ledger does not stand in the way.
+    s.advance(1);
+    s.enforce_buy(&s.good_swap(5 * MIN_BUY));
+    s.advance(1);
+    s.buy(5 * MIN_BUY);
+    assert_eq!(s.guard.stats(&s.account).buys, 3);
+}
+
+/// The limit is per account, not per rule: a second buy rule does not add a
+/// swap, and one account's buy does not hold back another's.
+#[test]
+fn one_swap_per_ledger_is_per_account() {
+    let s = setup();
+    s.install_both();
+    let second_rule = s.rule(3, ContextRuleType::CallContract(s.pool.clone()));
+    s.guard.install(&s.params(), &second_rule, &s.account);
+    let other = Address::generate(&s.e);
+    s.guard.install(&s.params(), &s.buy_rule(), &other);
+
+    s.buy(TEN);
+    let again = s
         .guard
-        .try_enforce(
-            &s.good_pay(5 * MIN_BUY),
-            &s.signers(),
-            &s.pay_rule(),
-            &s.account
-        )
-        .is_err());
-    s.enforce_pay(&s.good_pay(7 * MIN_BUY));
-    assert_eq!(s.guard.stats(&s.account).usdc_in, 7 * MIN_BUY);
+        .try_enforce(&s.good_swap(TEN), &s.signers(), &second_rule, &s.account);
+    assert_eq!(again.err(), Some(Ok(GuardError::SwapInLedger.into())));
+    let floor = min_out_floor(&s.e, TEN, MAX_PRICE) as u128;
+    let theirs = s.swap_ctx(&other, USDC_IDX, USTRY_IDX, TEN as u128, floor);
+    s.guard
+        .enforce(&theirs, &s.signers(), &s.buy_rule(), &other);
 }
 
 #[test]

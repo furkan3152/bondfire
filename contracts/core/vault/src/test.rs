@@ -770,12 +770,18 @@ fn quiet_env() -> Env {
 }
 
 fn keeper_camp_in(e: Env) -> KeeperCamp {
-    e.ledger().set_sequence_number(10_000);
     let mut cfg = config(&e);
-    cfg.swap_guard = e.register(SwapGuard, ());
-    cfg.spending_limit = e.register(SpendingLimitPolicy, ());
     cfg.pool = e.register(TestPool, ());
     TestPoolClient::new(&e, &cfg.pool).set_reserves(&vec![&e, RESERVE_USTRY, RESERVE_USDC]);
+    keeper_camp_with(e, cfg)
+}
+
+/// A camp on the pool and tokens of `cfg`, with the real guard and
+/// spending-limit code.
+fn keeper_camp_with(e: Env, mut cfg: VaultConfig) -> KeeperCamp {
+    e.ledger().set_sequence_number(10_000);
+    cfg.swap_guard = e.register(SwapGuard, ());
+    cfg.spending_limit = e.register(SpendingLimitPolicy, ());
     let guard = SwapGuardClient::new(&e, &cfg.swap_guard);
     let limits = SpendingLimitPolicyClient::new(&e, &cfg.spending_limit);
     let spot = (RESERVE_USDC as i128) * 10_000_000 / (RESERVE_USTRY as i128);
@@ -1608,7 +1614,7 @@ fn update_keeps_rule_ids_and_history() {
 use soroban_sdk::xdr::{
     self, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limits,
     ScAddress, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
-    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
+    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, WriteXdr,
 };
 use soroban_sdk::TryFromVal;
 
@@ -1617,43 +1623,65 @@ impl Camp {
     /// the vault as the owner: the host computes the signature payload from
     /// it and runs `__check_auth` with both owner signatures (LMS leaf `q`).
     fn owner_entry(&self, fn_name: &str, args: Vec<Val>, q: u32) -> SorobanAuthorizationEntry {
-        let e = &self.e;
-        let address = ScAddress::from(&self.address());
-        let args: std::vec::Vec<ScVal> = args
-            .iter()
-            .map(|v| ScVal::try_from_val(e, &v).expect("argument converts"))
-            .collect();
-        let invocation = SorobanAuthorizedInvocation {
-            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
-                contract_address: address.clone(),
-                function_name: fn_name.try_into().expect("symbol"),
-                args: args.try_into().expect("few arguments"),
-            }),
-            sub_invocations: VecM::default(),
-        };
-        let nonce = i64::from(q);
-        let expiry = e.ledger().sequence() + 100;
-        let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
-            network_id: xdr::Hash(e.ledger().network_id().to_array()),
+        let root = invocation(&self.e, &self.address(), fn_name, args, std::vec![]);
+        signed_entry(&self.e, &self.address(), i64::from(q), root, |payload| {
+            self.owner_payload(payload, 1, q, true, true)
+        })
+    }
+}
+
+/// One call of an authorization entry, with the calls signed under it.
+fn invocation(
+    e: &Env,
+    contract: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+    sub_invocations: std::vec::Vec<SorobanAuthorizedInvocation>,
+) -> SorobanAuthorizedInvocation {
+    let args: std::vec::Vec<ScVal> = args
+        .iter()
+        .map(|v| ScVal::try_from_val(e, &v).expect("argument converts"))
+        .collect();
+    SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: ScAddress::from(contract),
+            function_name: fn_name.try_into().expect("symbol"),
+            args: args.try_into().expect("few arguments"),
+        }),
+        sub_invocations: sub_invocations.try_into().expect("few calls"),
+    }
+}
+
+/// The authorization entry of `address` for `root_invocation`, signed by
+/// `sign` over the payload the host computes from it.
+fn signed_entry(
+    e: &Env,
+    address: &Address,
+    nonce: i64,
+    root_invocation: SorobanAuthorizedInvocation,
+    sign: impl FnOnce(&BytesN<32>) -> AuthPayload,
+) -> SorobanAuthorizationEntry {
+    let expiry = e.ledger().sequence() + 100;
+    let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+        network_id: xdr::Hash(e.ledger().network_id().to_array()),
+        nonce,
+        signature_expiration_ledger: expiry,
+        invocation: root_invocation.clone(),
+    });
+    let preimage = preimage.to_xdr(Limits::none()).expect("encodes");
+    let payload = e
+        .crypto()
+        .sha256(&Bytes::from_slice(e, &preimage))
+        .to_bytes();
+    let auth: Val = sign(&payload).into_val(e);
+    SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: ScAddress::from(address),
             nonce,
             signature_expiration_ledger: expiry,
-            invocation: invocation.clone(),
-        });
-        let preimage = preimage.to_xdr(Limits::none()).expect("encodes");
-        let payload = e
-            .crypto()
-            .sha256(&Bytes::from_slice(e, &preimage))
-            .to_bytes();
-        let auth: Val = self.owner_payload(&payload, 1, q, true, true).into_val(e);
-        SorobanAuthorizationEntry {
-            credentials: SorobanCredentials::Address(SorobanAddressCredentials {
-                address,
-                nonce,
-                signature_expiration_ledger: expiry,
-                signature: ScVal::try_from_val(e, &auth).expect("payload converts"),
-            }),
-            root_invocation: invocation,
-        }
+            signature: ScVal::try_from_val(e, &auth).expect("payload converts"),
+        }),
+        root_invocation,
     }
 }
 
@@ -1731,6 +1759,394 @@ fn instance_ttl_extended_on_use() {
         k.update(WEEKLY);
     });
     check("revoke_keeper", &|| k.revoke());
+}
+
+// ------------------ a leaked agent key, with real calls ------------------
+
+use soroban_sdk::{
+    contracttype,
+    token::{StellarAssetClient, TokenClient},
+};
+
+/// A test double of the pool that trades: it takes the user's authorization
+/// of `swap`, pulls `in_amount`, pays out at the constant-product price less
+/// the 0.3% fee and refuses below `out_min`, as the real pool does.
+#[contract]
+pub struct TradingPool;
+
+#[contractimpl]
+impl TradingPool {
+    pub fn set_tokens(e: Env, tokens: Vec<Address>) {
+        e.storage().instance().set(&symbol_short!("t"), &tokens);
+    }
+
+    pub fn get_reserves(e: Env) -> Vec<u128> {
+        let tokens: Vec<Address> = e
+            .storage()
+            .instance()
+            .get(&symbol_short!("t"))
+            .expect("tokens set by the test");
+        let me = e.current_contract_address();
+        Vec::from_iter(
+            &e,
+            tokens
+                .iter()
+                .map(|t| TokenClient::new(&e, &t).balance(&me) as u128),
+        )
+    }
+
+    pub fn swap(
+        e: Env,
+        user: Address,
+        in_idx: u32,
+        out_idx: u32,
+        in_amount: u128,
+        out_min: u128,
+    ) -> u128 {
+        user.require_auth();
+        let tokens: Vec<Address> = e
+            .storage()
+            .instance()
+            .get(&symbol_short!("t"))
+            .expect("tokens set by the test");
+        let reserves = Self::get_reserves(e.clone());
+        let token = |i| TokenClient::new(&e, &tokens.get(i).expect("a token"));
+        let reserve = |i| reserves.get(i).expect("a reserve");
+        let out = reserve(out_idx) * in_amount / (reserve(in_idx) + in_amount) * 997 / 1000;
+        assert!(out >= out_min, "below out_min");
+        let me = e.current_contract_address();
+        token(in_idx).transfer(&user, &me, &(in_amount as i128));
+        token(out_idx).transfer(&me, &user, &(out as i128));
+        out
+    }
+}
+
+/// One call a thief makes with the agent's signatures.
+#[contracttype]
+#[derive(Clone)]
+pub enum Move {
+    /// `pool.swap` of this much USDC.
+    Swap(i128),
+    /// A swap whose transaction frame fails after it, with the failure
+    /// caught: the host rolls the swap and its authorization back.
+    SwapRolledBack(i128),
+    /// A bare `usdc.transfer(camp, pool, amount)`.
+    Pay(i128),
+}
+
+/// The failure `swap_and_fail` ends with once its swap went through.
+const AFTER_THE_SWAP: soroban_sdk::Error = soroban_sdk::Error::from_contract_error(1);
+
+/// What the thief calls.
+#[contracttype]
+#[derive(Clone)]
+pub struct Target {
+    pub camp: Address,
+    pub pool: Address,
+    pub usdc: Address,
+    pub max_price: i128,
+    /// A second `Thief`, whose failure the first one catches.
+    pub helper: Address,
+}
+
+/// A contract anyone can deploy, making several calls in one transaction.
+#[contract]
+pub struct Thief;
+
+#[contractimpl]
+impl Thief {
+    pub fn run(e: Env, target: Target, moves: Vec<Move>) {
+        for m in moves.iter() {
+            match m {
+                Move::Swap(amount) => {
+                    let out_min = min_out_floor(&e, amount, target.max_price) as u128;
+                    TradingPoolClient::new(&e, &target.pool).swap(
+                        &target.camp,
+                        &1,
+                        &0,
+                        &(amount as u128),
+                        &out_min,
+                    );
+                }
+                Move::SwapRolledBack(amount) => {
+                    let failed =
+                        ThiefClient::new(&e, &target.helper).try_swap_and_fail(&target, &amount);
+                    assert_eq!(failed, Err(Ok(AFTER_THE_SWAP)));
+                }
+                Move::Pay(amount) => {
+                    TokenClient::new(&e, &target.usdc).transfer(
+                        &target.camp,
+                        &target.pool,
+                        &amount,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn swap_and_fail(e: Env, target: Target, amount: i128) {
+        Self::run(e.clone(), target, vec![&e, Move::Swap(amount)]);
+        soroban_sdk::panic_with_error!(&e, AFTER_THE_SWAP);
+    }
+}
+
+/// A call the agent signs: a swap or a payment, with the calls under it.
+enum Signed {
+    Swap(i128, std::vec::Vec<Signed>),
+    Pay(i128, std::vec::Vec<Signed>),
+}
+
+fn swap(amount: i128, subs: std::vec::Vec<Signed>) -> Signed {
+    Signed::Swap(amount, subs)
+}
+
+fn pay(amount: i128) -> Signed {
+    Signed::Pay(amount, std::vec![])
+}
+
+/// The swap a keeper signs: `pool.swap` and the payment the pool pulls.
+fn buy(amount: i128) -> Signed {
+    swap(amount, std::vec![pay(amount)])
+}
+
+/// A camp with 100 USDC and a pass for all of it, real token contracts and a
+/// pool that trades.
+struct LeakedKey {
+    k: KeeperCamp,
+    keeper: KeeperInfo,
+    thief: ThiefClient<'static>,
+    helper: Address,
+}
+
+const HOLDING: i128 = 100 * USDC;
+
+fn leaked_key() -> LeakedKey {
+    let e = Env::default();
+    e.mock_all_auths();
+    let issuer = Address::generate(&e);
+    let mut cfg = config(&e);
+    cfg.usdc = e
+        .register_stellar_asset_contract_v2(issuer.clone())
+        .address();
+    cfg.ustry = e.register_stellar_asset_contract_v2(issuer).address();
+    cfg.pool = e.register(TradingPool, ());
+    let mint = |token: &Address, to: &Address, amount: i128| {
+        StellarAssetClient::new(&e, token).mint(to, &amount);
+    };
+    TradingPoolClient::new(&e, &cfg.pool).set_tokens(&vec![
+        &e,
+        cfg.ustry.clone(),
+        cfg.usdc.clone(),
+    ]);
+    mint(&cfg.ustry, &cfg.pool, RESERVE_USTRY as i128);
+    mint(&cfg.usdc, &cfg.pool, RESERVE_USDC as i128);
+    let k = keeper_camp_with(e.clone(), cfg);
+    mint(&k.camp.config.usdc, &k.camp.address(), HOLDING);
+    let thief = ThiefClient::new(&e, &e.register(Thief, ()));
+    let keeper = k.grant(HOLDING);
+    let helper = e.register(Thief, ());
+    LeakedKey {
+        k,
+        keeper,
+        thief,
+        helper,
+    }
+}
+
+impl LeakedKey {
+    /// The signed call tree, and in `rules` the rule of each of its calls in
+    /// the order the host passes them.
+    fn tree(&self, call: &Signed, rules: &mut Vec<u32>) -> SorobanAuthorizedInvocation {
+        let e = self.k.e();
+        let (context, rule, subs) = match call {
+            Signed::Swap(amount, subs) => {
+                let out_min = min_out_floor(e, *amount, self.keeper.max_price);
+                let context = self.k.swap_ctx(*amount, out_min);
+                (context, self.keeper.buy_rule, subs)
+            }
+            Signed::Pay(amount, subs) => {
+                let context = self.k.pay_ctx(&self.k.camp.config.usdc, *amount);
+                (context, self.keeper.pay_rule, subs)
+            }
+        };
+        let Context::Contract(c) = context else {
+            unreachable!("both are contract calls")
+        };
+        rules.push_back(rule);
+        let subs = subs.iter().map(|s| self.tree(s, rules)).collect();
+        let fn_name = std::string::ToString::to_string(&c.fn_name);
+        invocation(e, &c.contract, &fn_name, c.args, subs)
+    }
+
+    /// Makes `moves` in one transaction, with one authorization entry of the
+    /// camp for each of `signed`. Whether it lands.
+    fn run(&self, signed: &[Signed], moves: &[Move]) -> bool {
+        let e = self.k.e();
+        let entries: std::vec::Vec<_> = signed
+            .iter()
+            .enumerate()
+            .map(|(i, call)| {
+                let mut rules = Vec::new(e);
+                let root = self.tree(call, &mut rules);
+                let nonce = i64::from(e.ledger().sequence()) * 100 + i as i64;
+                signed_entry(e, &self.k.camp.address(), nonce, root, |payload| {
+                    self.k.agent_auth(payload, rules)
+                })
+            })
+            .collect();
+        e.set_auths(&entries);
+        let target = Target {
+            camp: self.k.camp.address(),
+            pool: self.k.camp.config.pool.clone(),
+            usdc: self.k.camp.config.usdc.clone(),
+            max_price: self.keeper.max_price,
+            helper: self.helper.clone(),
+        };
+        self.thief
+            .try_run(&target, &Vec::from_slice(e, moves))
+            .is_ok()
+    }
+
+    /// The camp's USDC and USTRY.
+    fn balances(&self) -> (i128, i128) {
+        let camp = self.k.camp.address();
+        let of = |token| TokenClient::new(self.k.e(), token).balance(&camp);
+        (of(&self.k.camp.config.usdc), of(&self.k.camp.config.ustry))
+    }
+
+    /// Every USDC the camp spent bought USTRY at or below the ceiling.
+    fn assert_spent_at_most_the_ceiling(&self, spent: i128) {
+        let (usdc, ustry) = self.balances();
+        assert_eq!(usdc, HOLDING - spent);
+        if spent > 0 {
+            assert!(ustry >= min_out_floor(self.k.e(), spent, self.keeper.max_price));
+        } else {
+            assert_eq!(ustry, 0);
+        }
+    }
+}
+
+/// A buy the pool really makes passes, and so does one in a later ledger and
+/// one in a later week.
+#[test]
+fn agent_real_buys_ok() {
+    let l = leaked_key();
+    assert!(l.run(&[buy(60 * USDC)], &[Move::Swap(60 * USDC)]));
+    l.assert_spent_at_most_the_ceiling(60 * USDC);
+    l.k.advance(1);
+    assert!(l.run(&[buy(20 * USDC)], &[Move::Swap(20 * USDC)]));
+    l.assert_spent_at_most_the_ceiling(80 * USDC);
+    l.k.advance(PERIOD);
+    assert!(l.run(&[buy(20 * USDC)], &[Move::Swap(20 * USDC)]));
+    l.assert_spent_at_most_the_ceiling(100 * USDC);
+}
+
+/// The host checks what the agent signed, not what ran: a swap signed under
+/// a real one and never made must not let a bare transfer give the camp's
+/// USDC to the pool for nothing.
+#[test]
+fn agent_phantom_swap_does_not_pay_for_a_bare_transfer() {
+    let (real, gift) = (USDC, 99 * USDC);
+    let phantom = |amount| swap(amount, std::vec![]);
+    let signed: [(&str, std::vec::Vec<Signed>); 6] = [
+        (
+            "after the payment",
+            std::vec![swap(real, std::vec![pay(real), phantom(gift)]), pay(gift)],
+        ),
+        (
+            "before the payment",
+            std::vec![swap(real, std::vec![phantom(gift), pay(real)]), pay(gift)],
+        ),
+        (
+            "under the payment",
+            std::vec![
+                swap(real, std::vec![Signed::Pay(real, std::vec![phantom(gift)])]),
+                pay(gift),
+            ],
+        ),
+        (
+            "with a payment of its own",
+            std::vec![swap(real, std::vec![pay(real), buy(gift)]), pay(gift)],
+        ),
+        (
+            "in an entry of its own",
+            std::vec![buy(real), phantom(gift), pay(gift)],
+        ),
+        ("none", std::vec![buy(real), pay(gift)]),
+    ];
+    for (name, entries) in signed {
+        let l = leaked_key();
+        let moves = [Move::Swap(real), Move::Pay(gift)];
+        assert!(!l.run(&entries, &moves), "phantom swap {name}");
+        l.assert_spent_at_most_the_ceiling(0);
+    }
+
+    // The bare transfer in a later transaction of the same ledger.
+    let l = leaked_key();
+    assert!(l.run(&[buy(real)], &[Move::Swap(real)]));
+    assert!(!l.run(&[phantom(gift), pay(gift)], &[Move::Pay(gift)]));
+    assert!(!l.run(&[pay(real)], &[Move::Pay(real)]));
+    l.assert_spent_at_most_the_ceiling(real);
+
+    // The bare transfer first.
+    let l = leaked_key();
+    let moves = [Move::Pay(gift), Move::Swap(real)];
+    assert!(!l.run(&[pay(gift), buy(real)], &moves));
+    l.assert_spent_at_most_the_ceiling(0);
+}
+
+/// The refusal comes from the guard, on the swap that never ran.
+#[test]
+fn agent_phantom_swap_refused_by_the_guard() {
+    let l = leaked_key();
+    let (k, e) = (&l.k, l.k.e());
+    let usdc = &k.camp.config.usdc;
+    let floor = |amount| min_out_floor(e, amount, l.keeper.max_price);
+    let contexts = vec![
+        e,
+        k.swap_ctx(USDC, floor(USDC)),
+        k.pay_ctx(usdc, USDC),
+        k.swap_ctx(99 * USDC, floor(99 * USDC)),
+    ];
+    let (buy, pay) = (l.keeper.buy_rule, l.keeper.pay_rule);
+    let payload = BytesN::from_array(e, &[0x5b; 32]);
+    let auth = k.agent_auth(&payload, vec![e, buy, pay, buy]);
+    assert_eq!(
+        vault_error(k.camp.check_auth(&payload, auth, &contexts)),
+        Some(GuardError::SwapInLedger as u32)
+    );
+}
+
+#[test]
+fn agent_two_real_swaps_in_one_ledger_fail() {
+    // In one transaction.
+    let l = leaked_key();
+    let moves = [Move::Swap(USDC), Move::Swap(2 * USDC)];
+    assert!(!l.run(&[buy(USDC), buy(2 * USDC)], &moves));
+    l.assert_spent_at_most_the_ceiling(0);
+    // In two transactions.
+    assert!(l.run(&[buy(USDC)], &[Move::Swap(USDC)]));
+    assert!(!l.run(&[buy(2 * USDC)], &[Move::Swap(2 * USDC)]));
+    l.assert_spent_at_most_the_ceiling(USDC);
+}
+
+/// A swap that is rolled back leaves no pending swap behind, and does not
+/// use up the ledger's one swap.
+#[test]
+fn agent_rolled_back_swap_leaves_nothing() {
+    let l = leaked_key();
+    for entries in [
+        std::vec![buy(USDC), pay(USDC)],
+        std::vec![swap(USDC, std::vec![]), pay(USDC)],
+    ] {
+        let moves = [Move::SwapRolledBack(USDC), Move::Pay(USDC)];
+        assert!(!l.run(&entries, &moves));
+        l.assert_spent_at_most_the_ceiling(0);
+    }
+    let moves = [Move::SwapRolledBack(USDC), Move::Swap(USDC)];
+    assert!(l.run(&[buy(USDC)], &moves));
+    l.assert_spent_at_most_the_ceiling(USDC);
+    assert_eq!(l.k.guard.stats(&l.k.camp.address()).buys, 1);
 }
 
 // ------------------ property tests: the keeper's outflow ------------------
@@ -1814,7 +2230,8 @@ fn step_strategy() -> impl Strategy<Value = Step> {
 
 /// What the chain should do, from the rules as written: OpenZeppelin's
 /// rolling window (entries at or before `now - PERIOD` drop out), the
-/// guard's per-buy bounds and `not_before`, and rule expiry.
+/// guard's per-buy bounds, `not_before` and one buy per ledger, and rule
+/// expiry.
 struct OutflowModel {
     limit: i128,
     valid_until: u32,
@@ -1841,6 +2258,7 @@ impl OutflowModel {
         };
         now <= self.valid_until
             && now >= self.not_before
+            && self.landed.last().is_none_or(|(ledger, _)| *ledger < now)
             && (MIN_WEEKLY_LIMIT..=self.limit).contains(&a)
             && Self::window_sum(&self.history, now) + a <= self.limit
     }
