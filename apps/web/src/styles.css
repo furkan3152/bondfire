@@ -175,6 +175,13 @@ button:disabled {
   height: calc(var(--u) * 2);
   background: var(--ice);
 }
+/* Real money never looks like the test site at a glance. */
+.badge.real {
+  border-color: var(--gold);
+}
+.badge.real i {
+  background: var(--gold);
+}
 .badge.top {
   left: calc(var(--u) * 4);
   top: calc(var(--u) * 3);

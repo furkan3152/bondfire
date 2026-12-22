@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { sprite } from "../scene/art.ts";
-import { NETWORK_LABEL } from "../env.ts";
+import { IS_TESTNET, NETWORK_LABEL } from "../env.ts";
 import { isNetworkFailure } from "./errors.ts";
 
 export interface Toast {
@@ -58,7 +58,7 @@ export function ToastLine(props: { toast: Toast | null; className?: string }) {
 
 export function NetworkBadge(props: { className?: string }) {
   return (
-    <span className={`badge ${props.className ?? ""}`}>
+    <span className={`badge ${IS_TESTNET ? "" : "real"} ${props.className ?? ""}`}>
       <i aria-hidden="true" />
       {NETWORK_LABEL}
     </span>
