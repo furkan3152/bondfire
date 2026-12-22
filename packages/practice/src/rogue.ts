@@ -81,7 +81,7 @@ export type Control = "spending limit" | "swap guard" | "camp rules" | "other";
  * Which control a contract error comes from. The camp runs its checks in a
  * fixed order, the spending-limit policy before the swap guard on the pay
  * rule, so one request can be refused by either, depending on the camp:
- * "send USDC somewhere else" (1 USDC) is refused by the spending limit
+ * "Send your dollars elsewhere" (1 USDC) is refused by the spending limit
  * (#3221) once less than 1 USDC of the period's total is left, as on a camp
  * whose keeper has made all buys of its plan, and by the swap guard
  * (#5202, not the pool) while more is left. Both are refusals at the pass's
@@ -134,7 +134,7 @@ export async function rogueKeeper(
   const sellAmount = t.ustryHeld < UNIT ? t.ustryHeld : UNIT;
   const attacks: [string, number[], () => Promise<unknown>, boolean][] = [
     [
-      "spend over the plan",
+      "Spend more than your limit",
       // 5204: the guard's maximum for one buy, the plan's amount; 3221: the
       // spending limit, when less than one whole buy is left of the period's total.
       [3221, 5204],
@@ -149,7 +149,7 @@ export async function rogueKeeper(
       hasFuel(over),
     ],
     [
-      "buy that accepts too few bonds for the price ceiling",
+      "Pay more than your price cap",
       [5205],
       () =>
         prepareCampCall(
@@ -162,7 +162,7 @@ export async function rogueKeeper(
       hasFuel(UNIT),
     ],
     [
-      "sell the bonds instead of buying",
+      "Sell your bonds",
       [3002],
       () =>
         prepareCampCall(
@@ -175,7 +175,7 @@ export async function rogueKeeper(
       needsUstry,
     ],
     [
-      "send USDC somewhere else",
+      "Send your dollars elsewhere",
       // 5202: the guard; 3221: the spending limit, which runs first on the
       // pay rule and refuses once the period's total is spent (controlFor).
       [5202, 3221],
@@ -190,7 +190,7 @@ export async function rogueKeeper(
       hasFuel(UNIT),
     ],
     [
-      "take the bonds",
+      "Take your bonds",
       [3002],
       () =>
         prepareCampCall(

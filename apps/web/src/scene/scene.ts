@@ -208,8 +208,8 @@ export function computeLayout(
     L.treeH = 50;
     L.lanDx = 22;
     L.numY = 28;
-    // Narrow phones get a taller plank: a label may need two lines under its icon.
-    const ph = W < 130 ? 22 : 18;
+    // Phones get a taller plank: a label may need two lines under its icon.
+    const ph = W < 150 ? 22 : 18;
     L.plank = { x: 2, y: H - ph - 4, w: W - 4, h: ph };
     const top = Math.max(50, Math.round(H * 0.3));
     L.panel = { x: 0, y: top, w: W, h: H - top };

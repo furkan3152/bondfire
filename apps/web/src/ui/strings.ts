@@ -17,13 +17,20 @@ const PRACTICE_STRINGS = {
   laterXlmTest:
     "On this test site wood is carried into camp once; XLM you add now waits in your entry wallet.",
   testFuel: "Get test wood",
-  friendbot: "Friendbot plays the exchange",
+  friendbot: "Free play money from Stellar's test faucet, instead of an exchange.",
+  /** The funding details, folded away on the practice site, where the button above is enough. */
+  woodDetails: "How the XLM is used",
   practiceLabel: "Practice",
   runKeeper: "Run the keeper now",
   buyByRule: "Buy by rule now",
   rogue: "Rogue keeper",
+  /** The button says what it does; the toast keeps the short name. */
+  rogueTry: "Rogue keeper: pretend it is hacked",
   rejected: "Rejected",
-  rejectedSim: "Rejected in simulation",
+  refused: "refused",
+  /** Said once under the five lines, when all five were refused. */
+  rogueHow:
+    "5 of 5 refused. Each request was signed with the keeper's real key and checked against the live contracts, without being submitted.",
   notRun: "Not run: the camp's balance cannot cover it",
   notRunWhy:
     "Not run means the camp's balance cannot cover the request, so the pass is never reached. With bonds and USDC in camp (a $5 or $10 pass, after the keeper's first buy) all five run.",
@@ -36,9 +43,9 @@ const PRACTICE_STRINGS = {
     "camp rules": "by the camp's rules (no rule allows it)",
     other: "by another check",
   },
-  askingFriendbot: "Friendbot is sending test XLM…",
+  askingFriendbot: "The test faucet is sending XLM…",
   keeperRunning: "The keeper is deciding and buying, up to 40 seconds…",
-  simulating: "Simulating five requests…",
+  simulating: "Trying five ways to misuse the key…",
   woodComing: "Wood is on its way into camp, about 20 seconds. The keeper can buy once it is in.",
   /** Refusals of the practice service (packages/practice), by their `error` code. */
   practiceErrors: {
@@ -106,7 +113,7 @@ export const STRINGS = {
   ...(PRACTICE_SITE ? PRACTICE_STRINGS : ({} as typeof PRACTICE_STRINGS)),
   tagline: "Save in US Treasuries.",
   /** The story in one line under the tagline (README: the owner key and the keeper's limit). */
-  story: "Post-quantum keys. A keeper that only buys.",
+  story: "A keeper buys for you. Only your two post-quantum keys can take money out.",
   light: "Light a fire",
   realMoney: "Real money.",
   /** The real-money screen before a camp is made (realmoney.tsx). */
@@ -198,6 +205,7 @@ export const STRINGS = {
     `No buys until ${from}, and this pass ends ${to}. You can renew it any day before that; renewing does not restart the wait.`,
   capChanged: (p: string) =>
     `The price went up: the pass would now pay at most $${p} a bond. Nothing was signed. Check it and hold again.`,
+  firstBuyReading: "Checking the earliest buy date…",
   firstBuyUnknown: "Can't read when this pass could buy. Nothing is signed until it can be read.",
   noEndLeft: "No end date is late enough for a buy.",
   nextBuyOrDip: (d: string) => `Next buy: not before ${d}, or sooner on a dip.`,
@@ -246,6 +254,8 @@ export const STRINGS = {
     `If you send the keeper home, a new pass can buy from ${d} at the earliest.`,
   /** Home: the plan, and what the wood in camp is enough for. */
   lasts: (usd: string, n: number) => `$${usd} lasts ${String(n)} more ${n === 1 ? "buy" : "buys"}`,
+  /** Less than one whole buy is left, and still enough for a smaller one. */
+  lastsSmaller: (usd: string) => `$${usd} is enough for one smaller buy`,
   /** Home: the pass ends within days. */
   endsSoon: (d: string) => `Your pass ends ${d}. Renew it`,
   endedRenew: "Your pass has ended. Renew it",
@@ -443,7 +453,7 @@ export const STRINGS = {
     `Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your camp, up to the camp limit of $${cap}. The entry wallet is not post-quantum: money waits there on its way in and out.`,
   step2Title: "Keeper's pass",
   step2: (bond: string) =>
-    `Savings sit for years, so your camp's owner key is two post-quantum signatures, ML-DSA-65 and LMS. With them you sign a plan: how often, how much, a price cap and an end date. Inside those limits, which the chain enforces, the keeper (an AI model or a fixed rule) buys ${bond} bonds. It can't withdraw or send.`,
+    `You sign a plan: how often, how much, a price cap and an end date. The keeper buys ${bond} bonds inside it, and the chain refuses everything else: it can't withdraw or send. Savings sit for years, so your own key is two post-quantum signatures, ML-DSA-65 and LMS.`,
   step3Title: "Take out",
   step3: (bond: string) =>
     `Sell for USDC or keep ${bond}. Between the camp and your exchange, money passes through your entry wallet (not post-quantum).`,

@@ -1,5 +1,5 @@
 /**
- * The judge path of SPEC 5.4 on testnet, in Pixel 7 emulation, with real
+ * A camp's whole life on testnet, in Pixel 7 emulation, with real
  * transactions: keys, recovery file, PIN, friendbot as the exchange, the
  * camp deploy, the keeper's pass (ML-DSA-65 + LMS), the sweep and, with the
  * practice service, the keeper's buy, the rogue keeper and the take-out to
@@ -37,7 +37,7 @@ async function hold(page: Page, scope: Page | Locator) {
   await page.mouse.up();
 }
 
-test("judge path on testnet", async ({ page }) => {
+test("a camp from key to take-out on testnet", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   // A pass is signed only once the practice service has moved the pool to its target. The
@@ -51,7 +51,9 @@ test("judge path on testnet", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("Save in US Treasuries.")).toBeVisible();
   // The story in one line, and the fine print names the stand-in and who decides.
-  await expect(page.getByText("Post-quantum keys. A keeper that only buys.")).toBeVisible();
+  await expect(
+    page.getByText("A keeper buys for you. Only your two post-quantum keys can take money out."),
+  ).toBeVisible();
   await expect(page.getByText(/the bond is pUSTRY, a practice stand-in/)).toBeAttached();
   if (practice)
     await expect(page.getByText(/Here the keeper (asks|runs its fixed rule)/)).toBeAttached();
@@ -139,7 +141,9 @@ test("judge path on testnet", async ({ page }) => {
 
   // Home shows the signed plan and how long the wood lasts.
   await expect(page.getByText("Up to $2 a day, and one more $2 on a dip")).toBeVisible();
-  await expect(page.getByText(/^\$\d+\.\d{2} lasts \d+ more buys?$/)).toBeVisible();
+  await expect(
+    page.getByText(/^\$\d+\.\d{2} (lasts \d+ more buys?|is enough for one smaller buy)$/),
+  ).toBeVisible();
 
   // The gift page for this camp: its own page, no keys, wallets labelled honestly.
   const campHref = await page.locator(".numbers .big").getAttribute("href");
@@ -184,7 +188,7 @@ test("judge path on testnet", async ({ page }) => {
     await expect(lines).toHaveCount(5, { timeout: 120_000 });
     for (const line of await lines.allTextContents())
       expect(line).toMatch(
-        /Rejected in simulation by (the spending limit|the swap guard|the camp's rules|another check)|Not run/,
+        /refused by (the spending limit|the swap guard|the camp's rules|another check)|Not run/,
       );
     // A request that was not run is never counted as one that got through.
     await expect(page.getByText(/ of 5 rejected/)).toHaveCount(0);

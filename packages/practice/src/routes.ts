@@ -11,8 +11,8 @@
  *
  * `buy-by-rule` is accepted only when the camp's latest decision record is
  * a model `wait` that a `run-keeper` request from the same client address
- * wrote ({@link ModelWaits}; 409 `no_model_wait` otherwise): it is the judge
- * path's answer to that wait (SPEC 5.4 step 4), not a way for a stranger to
+ * wrote ({@link ModelWaits}; 409 `no_model_wait` otherwise): it is the
+ * practice camp's answer to that wait, not a way for a stranger to
  * make the whole cap be bought after the model chose to hold back. A wait
  * written by the loop or by another address's request is never handed over.
  * Records live on the instance's disk, so after a restart the route refuses

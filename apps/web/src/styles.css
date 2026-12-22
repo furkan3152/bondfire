@@ -446,6 +446,11 @@ button:disabled {
   color: #c9a989;
   cursor: not-allowed;
 }
+/* Details a visitor can skip (Add wood on the practice site). */
+.more-info > summary {
+  cursor: pointer;
+  text-decoration: underline;
+}
 /* The labels show only with the plank the canvas draws (when the camera is home). */
 .stage.sheet-open .plank,
 :root:not(.cam-home) .plank {

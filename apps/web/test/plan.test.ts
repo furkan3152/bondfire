@@ -205,7 +205,9 @@ describe("the home screen", () => {
     expect(woodLasts({ keeper: keeper(plan(2n, 1, PERIOD_DAY)), fuel: 192_000_000n }, t)).toBe(
       "$19.20 lasts 9 more buys",
     );
-    expect(woodLasts({ keeper: keeper(), fuel: 3n * UNIT }, t)).toBe("$3.00 lasts 1 more buy");
+    expect(woodLasts({ keeper: keeper(), fuel: 3n * UNIT }, t)).toBe(
+      "$3.00 is enough for one smaller buy",
+    );
     expect(woodLasts({ keeper: keeper(), fuel: UNIT - 1n }, t)).toBeNull();
     expect(woodLasts({ keeper: null, fuel: 50n * UNIT }, t)).toBeNull();
     expect(buysLeft(20n * UNIT, DEFAULT_PLAN)).toBe(2n);

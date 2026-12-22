@@ -24,7 +24,7 @@ export const CAMP_CAP: Record<EntryNetwork, bigint> = {
   mainnet: 25n * UNIT,
   testnet: 100n * UNIT,
 };
-/** Judge path, step 3: at most 25 USDC is converted per run on testnet. */
+/** Practice camps: at most 25 USDC is converted per run on testnet. */
 export const TESTNET_CONVERT_MAX = 25n * UNIT;
 /** The conversion's `destMin` is the quote less 1%. */
 export const CONVERT_MIN_PERCENT = 99n;

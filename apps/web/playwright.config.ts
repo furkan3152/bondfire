@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 // With PRACTICE_URL (the testnet service, which serves this app and the
-// practice routes) the whole judge path runs; without it the static build
+// practice routes) the whole camp flow runs; without it the static build
 // is served by `vite preview` and the keeper steps are skipped.
 const practice = process.env["PRACTICE_URL"];
 

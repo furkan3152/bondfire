@@ -111,7 +111,7 @@ describe("keeper replies", () => {
       [
         refused("buy below the price floor", 5205, "swap guard"),
         refused(SEND_AWAY, 5202, "swap guard"),
-        notRun("take the bonds"),
+        notRun("Take your bonds"),
       ],
       t,
       link,
@@ -122,7 +122,7 @@ describe("keeper replies", () => {
     expect(r.allRefused).toBe(false);
     // Only the error is a link, to the line of the swap guard's source that defines it.
     expect(r.lines[0]).toEqual({
-      text: "buy below the price floor: Rejected in simulation by the swap guard (buy only) · ",
+      text: "buy below the price floor: refused by the swap guard (buy only) · ",
       error: {
         label: "#5205 MinOutTooLow",
         link: expect.stringMatching(
@@ -131,13 +131,20 @@ describe("keeper replies", () => {
       },
     });
     expect(r.lines[1]?.error?.label).toBe("#5202 WrongAccount");
-    expect(r.lines[2]).toEqual({ text: `take the bonds: ${t.notRun}` });
+    expect(r.lines[2]).toEqual({ text: `Take your bonds: ${t.notRun}` });
     expect(r.lines.at(-1)).toEqual({ text: t.notRunWhy, note: true });
     // Nothing reached the pass: nothing is counted as refused, and nothing flares.
     expect(describeRogue([notRun("a"), notRun("b")], t, link).summary).toBe(
       "Rogue keeper: 0 refused, 2 not run: the camp's balance cannot cover them yet",
     );
     expect(describeRogue([], t, link).allRefused).toBe(false);
+    // Said only when five requests ran and five were refused.
+    const five = ["a", "b", "c", "d", "e"].map((n) => refused(n, 3002, "camp rules"));
+    expect(describeRogue(five, t, link).lines.at(-1)).toEqual({ text: t.rogueHow, note: true });
+    expect(describeRogue([...five.slice(1), notRun("e")], t, link).lines).not.toContainEqual({
+      text: t.rogueHow,
+      note: true,
+    });
   });
 
   it("says why the send away was refused by the spending limit, and names unknown codes by number", () => {
@@ -151,8 +158,8 @@ describe("keeper replies", () => {
       () => undefined,
     );
     expect(r.lines.map((l) => l.text + (l.error?.label ?? ""))).toEqual([
-      `${SEND_AWAY}: Rejected in simulation by the spending limit (OpenZeppelin) · #3221 SpendingLimitExceeded`,
-      "odd: Rejected in simulation by another check · #9999",
+      `${SEND_AWAY}: refused by the spending limit (OpenZeppelin) · #3221 SpendingLimitExceeded`,
+      "odd: refused by another check · #9999",
       `leak: ${t.notRefused}`,
       t.sendAwayBySpendingLimit,
     ]);

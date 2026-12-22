@@ -212,7 +212,7 @@ function Pending(props: {
 /** Result lines; `follow` brings new lines into view (an action's receipt, not the proof board's list). */
 function Results(props: { lines: Line[]; follow?: boolean }) {
   const list = useRef<HTMLUListElement>(null);
-  // New result lines come into view: a judge sees the receipt, not only the animation.
+  // New result lines come into view: the receipt is seen, not only the animation.
   useEffect(() => {
     if (props.follow) list.current?.scrollIntoView({ block: "nearest" });
   }, [props.lines, props.follow]);
@@ -251,6 +251,13 @@ export function AddWoodSheet(p: Common) {
   const busy = fuel.busy || act.busy;
   const entry = p.chain.owner.entry;
   const xlm = view.entry.xlm;
+  const wood = woodLines(t, {
+    testnet: PRACTICE,
+    campExists: view.campExists,
+    minimum: whole(FUNDING_MIN),
+    keeps: usd(ENTRY_KEEPS),
+    carry: whole(CARRY_MAX),
+  });
   return (
     <Sheet title={t.addWood} onClose={p.onClose} closeLabel={t.close} busy={busy}>
       <div role="tablist" className="tabs" aria-label={t.addWood} onKeyDown={arrowChoose}>
@@ -304,17 +311,22 @@ export function AddWoodSheet(p: Common) {
             <Qr text={entry} label={entry} />
             <CopyButton text={entry} label={t.copy} done={t.copied} />
           </div>
-          {woodLines(t, {
-            testnet: PRACTICE,
-            campExists: view.campExists,
-            minimum: whole(FUNDING_MIN),
-            keeps: usd(ENTRY_KEEPS),
-            carry: whole(CARRY_MAX),
-          }).map((line, i) => (
-            <p key={line} className={i === 0 && !view.campExists ? undefined : "muted"}>
-              {line}
-            </p>
-          ))}
+          {PRACTICE && !view.campExists ? (
+            <details className="more-info">
+              <summary>{t.woodDetails}</summary>
+              {wood.map((line) => (
+                <p key={line} className="muted">
+                  {line}
+                </p>
+              ))}
+            </details>
+          ) : (
+            wood.map((line, i) => (
+              <p key={line} className={i === 0 && !view.campExists ? undefined : "muted"}>
+                {line}
+              </p>
+            ))
+          )}
           <p className="muted">{t.entryNotPq}</p>
           <p className="strong" role="status">
             {!view.entry.read
@@ -508,6 +520,19 @@ export function PassSheet(
   const plan = planOfForm(form);
   // When the chain lets this pass buy first; an end date before it is never offered.
   const first = plan === null ? null : firstBuyOf(view, plan, view.ledger);
+  // A camp made seconds ago is still being read: that is not a failure until it takes long.
+  const reading = plan !== null && first === null;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!reading) return;
+    const timer = setTimeout(() => {
+      setSlow(true);
+    }, 15_000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [reading]);
   const choices = first === null ? [] : endChoices(view.ledger, first.ledger);
   const end = endOf(days, choices, form.period, view.ledger, pass?.validUntil ?? 0);
   const validUntil = end === null ? null : passValidUntil(view.ledger, end);
@@ -788,7 +813,9 @@ export function PassSheet(
         {validUntil !== null && <span>{t.until(date(validUntil))}</span>}
         {plan !== null &&
           (first === null ? (
-            <span className="warn">{t.firstBuyUnknown}</span>
+            <span className={slow ? "warn" : "muted"} role="status">
+              {slow ? t.firstBuyUnknown : t.firstBuyReading}
+            </span>
           ) : (
             <>
               <span className={waits === null ? undefined : "strong"}>{firstBuyLine(first)}</span>
@@ -908,7 +935,7 @@ export function PassSheet(
               })
             }
           >
-            {t.rogue}
+            {t.rogueTry}
           </button>
           <Results lines={results} follow />
         </section>

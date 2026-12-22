@@ -195,6 +195,7 @@ export function buysLeft(fuel: bigint, plan: Plan): bigint {
 export function woodLasts(v: Pick<CampView, "keeper" | "fuel">, t: T): string | null {
   if (v.keeper === null || v.keeper.state === "ended") return null;
   const n = buysLeft(v.fuel, v.keeper);
+  if (n === 1n && v.fuel + CENT < v.keeper.amount) return t.lastsSmaller(usd(v.fuel));
   return n === 0n ? null : t.lasts(usd(v.fuel), Number(n));
 }
 

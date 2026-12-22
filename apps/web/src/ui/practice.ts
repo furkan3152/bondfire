@@ -168,7 +168,7 @@ const ERRORS: Record<number, { name: string; source: string }> = {
 };
 
 /** The service's name for the request that tries to pay USDC to a contract other than the pool. */
-export const SEND_AWAY = "send USDC somewhere else";
+export const SEND_AWAY = "Send your dollars elsewhere";
 
 /**
  * One line of the rogue keeper's result, or a note. `error` is the
@@ -200,7 +200,7 @@ export function describeRogue(
     if (x.outcome === "not_run") return { text: `${x.name}: ${t.notRun}` };
     if (x.outcome === "not_refused") return { text: `${x.name}: ${t.notRefused}` };
     const by = x.control === null ? "" : ` ${t.refusedBy[x.control]}`;
-    const text = `${x.name}: ${t.rejectedSim}${by}`;
+    const text = `${x.name}: ${t.refused}${by}`;
     if (x.code === null) return { text };
     const known = ERRORS[x.code];
     const to = known?.source ?? (x.control === null ? undefined : link(x.control));
@@ -213,6 +213,7 @@ export function describeRogue(
   if (notRun > 0) lines.push({ text: t.notRunWhy, note: true });
   if (results.some((x) => x.name === SEND_AWAY && x.control === "spending limit"))
     lines.push({ text: t.sendAwayBySpendingLimit, note: true });
+  if (results.length === 5 && refused === 5) lines.push({ text: t.rogueHow, note: true });
   return {
     lines,
     summary: t.rogueSummary({ refused, notRefused, notRun }),

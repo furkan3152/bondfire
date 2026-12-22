@@ -121,7 +121,7 @@ describe("rogueTarget", () => {
 
   it("names the attack after the plan", async () => {
     expect((await overLimit([5204])).first).toMatchObject({
-      name: "spend over the plan",
+      name: "Spend more than your limit",
       control: "swap guard",
       outcome: "refused",
     });
@@ -130,7 +130,7 @@ describe("rogueTarget", () => {
 
 describe("controlFor", () => {
   it("names the spending limit, the swap guard and the camp's rules", () => {
-    // "send USDC somewhere else": #3221 on a camp whose allowance is spent
+    // "Send your dollars elsewhere": #3221 on a camp whose allowance is spent
     // (the live app after a full buy), #5202 while allowance remains (the demo).
     expect(controlFor(3221)).toBe("spending limit");
     expect(controlFor(5202)).toBe("swap guard");
