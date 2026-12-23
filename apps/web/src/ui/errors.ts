@@ -28,6 +28,8 @@ import {
 
 /** The words this module needs (ui/strings.ts `errors`). */
 export interface ErrorWords {
+  /** The take-out sheet of a camp with nothing in it, also right after a take-out. */
+  campEmpty: string;
   cantReach: string;
   cantReachSent: string;
   /** The Stellar server named another camp address than the keys give. */
@@ -219,6 +221,8 @@ export interface QuoteFailure {
  * anything else means the camp could not be read, and the sheet offers Retry.
  */
 export function quoteFailure(e: unknown, w: ErrorWords): QuoteFailure {
+  if (e instanceof TakeOutError && e.reason === "nothing")
+    return { text: w.campEmpty, final: true };
   return e instanceof TakeOutError
     ? { text: errorText(e, w), final: true }
     : { text: w.cantReach, final: false };

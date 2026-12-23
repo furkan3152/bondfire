@@ -23,6 +23,7 @@ import {
   calls,
   ledgerDate,
   passValidUntil,
+  TakeOutError,
   planTakeOut,
 } from "@bondfire/core";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -71,6 +72,14 @@ describe("a take-out sheet without a plan", () => {
     }
     expect(quoteFailure(refusal, w)).toEqual({
       text: "The issuer has frozen this money. It cannot be moved now. Nothing was signed.",
+      final: true,
+    });
+  });
+
+  it("calls an emptied camp empty, and does not say that nothing was signed", () => {
+    // The camp is read again right after a take-out, next to its finished transactions.
+    expect(quoteFailure(new TakeOutError("nothing"), w)).toEqual({
+      text: "The camp is empty.",
       final: true,
     });
   });

@@ -360,6 +360,7 @@ export const STRINGS = {
   cantLoad: "Can't load this screen. Check your connection.",
   /** One sentence per failure (ui/errors.ts). */
   errors: {
+    campEmpty: "The camp is empty.",
     cantReach: "Can't reach Stellar.",
     cantReachSent: "Can't reach Stellar. Check the camp in a minute before trying again.",
     wrongCamp:
