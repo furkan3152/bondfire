@@ -4,9 +4,9 @@
  * assemble, sign the envelope, submit to RPC and wait for the result.
  */
 import {
+  Account,
   Address,
   BASE_FEE,
-  type Account,
   Horizon,
   Keypair,
   Networks,
@@ -256,6 +256,29 @@ export async function retryRpc<T>(
 class RetryingRpcServer extends rpc.Server {
   /** The newest ledger an answer about ledger entries or a simulation came from. */
   newestLedger = 0;
+  /** The last sequence number each account used on the ledger, and when it was seen (device ms). */
+  private readonly usedSequences = new Map<string, { sequence: bigint; at: number }>();
+
+  /** Notes that `tx` reached the ledger, applied or failed: its sequence number is used. */
+  reachedLedger(tx: Transaction): void {
+    this.usedSequences.set(tx.source, { sequence: BigInt(tx.sequence), at: Date.now() });
+  }
+
+  /**
+   * The account, never with a sequence number that a transaction of ours has
+   * just used: one address can be several servers, and one that is a ledger
+   * behind still answers with the old number, which the network refuses
+   * (`txBadSeq`). Kept for {@link USED_SEQUENCE_TTL_MS}, so a testnet reset
+   * does not leave a number from the old network behind.
+   */
+  override async getAccount(address: string): Promise<Account> {
+    const account = await super.getAccount(address);
+    const used = this.usedSequences.get(address);
+    if (used === undefined || Date.now() - used.at > USED_SEQUENCE_TTL_MS) return account;
+    return BigInt(account.sequenceNumber()) >= used.sequence
+      ? account
+      : new Account(address, used.sequence.toString());
+  }
 
   /** Notes the ledger an answer came from. */
   private seen<T>(answer: T): T {
@@ -309,6 +332,9 @@ class RetryingRpcServer extends rpc.Server {
   }
 }
 
+/** How long a used sequence number is held against an older answer, ms. */
+const USED_SEQUENCE_TTL_MS = 60_000;
+
 /** Ledgers the RPC server may be ahead of what Horizon's latest ledger allows for ({@link Chain.signingLedger}). */
 const LEDGER_AHEAD_MAX = 36;
 /** The longest Horizon lag, in ledgers (an hour), that {@link Chain.signingLedger} allows for. */
@@ -324,6 +350,7 @@ export class Chain {
   private clock: { offsetMs: number; readAt: number } | null = null;
   private fees: { inclusion: number; readAt: number } | null = null;
   private readonly newest: () => number;
+  private readonly reachedLedger: (tx: Transaction) => void;
 
   constructor(
     readonly network: NetworkSettings,
@@ -333,6 +360,9 @@ export class Chain {
     const server = new RetryingRpcServer(network.rpcUrl, { allowHttp });
     this.rpc = server;
     this.newest = () => server.newestLedger;
+    this.reachedLedger = (tx) => {
+      server.reachedLedger(tx);
+    };
     this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp });
   }
 
@@ -596,6 +626,7 @@ export class Chain {
     const final = await this.rpc.pollTransaction(sent.hash, {
       attempts: await this.pollAttempts(tx),
     });
+    if (final.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) this.reachedLedger(tx);
     if (final.status === rpc.Api.GetTransactionStatus.FAILED) {
       // An RPC that omits the diagnostic events gives `footprintMiss: false`
       // and no contract codes, so such a failure is never retried and never
@@ -654,7 +685,6 @@ export class Chain {
     try {
       return await this.rpc.getAccount(address);
     } catch {
-      const { Account } = await import("@stellar/stellar-sdk");
       return new Account(address, "0");
     }
   }

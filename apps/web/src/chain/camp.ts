@@ -28,6 +28,7 @@ import {
   readMainnetNav,
   readPass,
   sendDeploy,
+  spreadDeploys,
   u32,
   LEDGERS_PER_DAY,
   LEDGER_SECONDS,
@@ -356,6 +357,7 @@ export class CampChain {
       camp,
       this.owner,
       this.proofs.pop,
+      () => spreadDeploys(this.chain),
     );
     await setCampAddress(NETWORK, camp, this.owner.entry);
     return result;

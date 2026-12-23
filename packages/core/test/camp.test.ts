@@ -15,6 +15,7 @@ import { authDigest, entrySignaturePayload } from "../src/auth.ts";
 import {
   AGENT_AUTH_LEDGERS,
   DEPLOY_TRIES,
+  spreadDeploys,
   OWNER_AUTH_LEDGERS,
   SimulationError,
   agentSigner,
@@ -499,11 +500,31 @@ describe("deployCamp (real ML-DSA-65 and LMS, a factory double)", () => {
     const { fake, sent } = factory([miss(1), miss(2)]);
     const missed: string[] = [];
     await deployCamp(fake, Keypair.random(), FACTORY, keys, salt, (m) => missed.push(m.hash));
-    expect(sent).toHaveLength(DEPLOY_TRIES);
+    expect(sent).toHaveLength(3);
     const asHex = sent.map((args) => args.map(toHex));
     expect(asHex[1]).toEqual(asHex[0]);
     expect(asHex[2]).toEqual(asHex[0]);
     expect(missed).toEqual([miss(1).hash, miss(2).hash]);
+  });
+
+  it("waits one to three ledgers before each further try, so deploys that collided spread out", async () => {
+    const { fake } = factory([miss(1), miss(2)]);
+    let ledgers = 0;
+    const nextLedger = () => {
+      ledgers++;
+      return Promise.resolve();
+    };
+    await deployCamp({ ...fake, nextLedger }, Keypair.random(), FACTORY, keys, salt);
+    expect(ledgers).toBeGreaterThanOrEqual(2);
+    expect(ledgers).toBeLessThanOrEqual(6);
+
+    const waited: number[] = [];
+    for (const random of [0, 0.5, 0.999]) {
+      ledgers = 0;
+      await spreadDeploys({ nextLedger }, () => random);
+      waited.push(ledgers);
+    }
+    expect(waited).toEqual([1, 2, 3]);
   });
 
   it("stops after the last try, and at once on a failure that is not a footprint miss", async () => {

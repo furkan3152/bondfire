@@ -482,8 +482,21 @@ export function predictCamp(
  * factory numbers its camps from one shared counter, so a deploy by anyone
  * else that lands between this deploy's simulation and its ledger moves the
  * entry it writes out of its footprint (testnet transaction 4fd961ca...dba7).
+ * One deploy lands per number, so a crowd needs more tries than a pair.
  */
-export const DEPLOY_TRIES = 3;
+export const DEPLOY_TRIES = 8;
+
+/**
+ * The wait before a deploy is sent again: one to three ledgers, chosen at
+ * random, so deploys that collided do not all come back in the same ledger.
+ */
+export async function spreadDeploys(
+  chain: Partial<Pick<Chain, "nextLedger">>,
+  random: () => number = Math.random,
+): Promise<void> {
+  const ledgers = 1 + Math.floor(random() * 3);
+  for (let i = 0; i < ledgers; i++) await chain.nextLedger?.();
+}
 
 /**
  * Deploys the camp through the factory with both proofs of possession (LMS
@@ -493,7 +506,7 @@ export const DEPLOY_TRIES = 3;
  * footprint miss with the same signature bytes.
  */
 export async function deployCamp(
-  chain: Pick<Chain, "read" | "invoke" | "network">,
+  chain: Pick<Chain, "read" | "invoke" | "network"> & Partial<Pick<Chain, "nextLedger">>,
   feePayer: Keypair,
   factory: string,
   keys: OwnerKeys,
@@ -510,6 +523,7 @@ export async function deployCamp(
     camp,
     { mldsaKeyHash: keyHash, lmsPublicKey, salt },
     pop,
+    () => spreadDeploys(chain),
     onMiss,
   );
   return { camp, result };
@@ -526,8 +540,8 @@ export interface DeployProofs {
  * `submit` (which builds, simulates, signs and sends one transaction with
  * these arguments). A deploy that failed with a footprint miss is simulated
  * and sent again, up to {@link DEPLOY_TRIES} times, with the same signature
- * bytes, so LMS leaf 0 never signs twice. `onMiss` hears each miss that is
- * tried again. Refuses proofs
+ * bytes, so LMS leaf 0 never signs twice. `pause` runs before each further
+ * try ({@link spreadDeploys}) and `onMiss` hears each miss. Refuses proofs
  * whose LMS signature is not at leaf 0, and a camp at another address than
  * `camp`.
  */
@@ -536,6 +550,7 @@ export async function sendDeploy(
   camp: string,
   owner: CampOwner,
   pop: DeployProofs,
+  pause: () => Promise<void>,
   onMiss?: (miss: TransactionFailedError) => void,
 ): Promise<SorobanResult> {
   if (signatureLeaf(pop.lms) !== 0) throw new Error("proof of possession must use leaf 0");
@@ -546,7 +561,7 @@ export async function sendDeploy(
     bytes(pop.lms),
     bytes(owner.salt),
   ];
-  const result = await againOnFootprintMiss(DEPLOY_TRIES, () => submit(args), onMiss);
+  const result = await againOnFootprintMiss(DEPLOY_TRIES, () => submit(args), onMiss, pause);
   const deployed =
     result.returnValue === null ? null : (scValToNative(result.returnValue) as string);
   if (deployed !== camp)

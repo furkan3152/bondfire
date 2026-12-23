@@ -40,6 +40,11 @@ const local = {
   friendbotUrl: "http://localhost:8000/friendbot",
 };
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe("Chain options", () => {
   it("refuses plain-HTTP servers unless allowHttp is set", () => {
     expect(() => new Chain(local)).toThrow();
@@ -607,6 +612,46 @@ describe("time bounds from the network, not the device clock", () => {
     expect((failure as TransactionFailedError).message).toBe(
       `transaction ${recorded.hash} ended FAILED`,
     );
+  });
+
+  it("does not reuse a sequence number when a server that is behind still answers with it", async () => {
+    vi.useFakeTimers();
+    const chain = new Chain(local, { allowHttp: true });
+    let onServer = "7";
+    vi.spyOn(rpc.Server.prototype, "getAccount").mockImplementation((id) =>
+      Promise.resolve(new Account(id, onServer)),
+    );
+    const { FAILED, SUCCESS, NOT_FOUND } = rpc.Api.GetTransactionStatus;
+    let status = NOT_FOUND;
+    Object.assign(chain.rpc, {
+      sendTransaction: () => Promise.resolve({ status: "PENDING", hash: "ef".repeat(32) }),
+      pollTransaction: () => Promise.resolve({ status, ledger: 2 }),
+    });
+    const id = Keypair.random().publicKey();
+    const number = async () => (await chain.rpc.getAccount(id)).sequenceNumber();
+    const send = async (ends: typeof status) => {
+      status = ends;
+      const tx = new TransactionBuilder(await chain.rpc.getAccount(id), {
+        fee: "100",
+        networkPassphrase: local.passphrase,
+      })
+        .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+        .setTimeout(30)
+        .build();
+      await chain.send(tx).catch(() => undefined);
+    };
+
+    await send(NOT_FOUND); // Never reached the ledger: 8 is still free.
+    expect(await number()).toBe("7");
+    await send(FAILED); // Reached the ledger and failed: 8 is used.
+    expect(await number()).toBe("8");
+    await send(SUCCESS);
+    expect(await number()).toBe("9");
+    onServer = "12"; // Used elsewhere meanwhile: the server's number counts.
+    expect(await number()).toBe("12");
+    onServer = "3"; // After a minute the server is believed again (a testnet reset).
+    vi.advanceTimersByTime(61_000);
+    expect(await number()).toBe("3");
   });
 
   it("waits for a result for as long as the time bound lasts", async () => {
