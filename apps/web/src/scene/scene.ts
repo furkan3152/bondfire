@@ -175,11 +175,17 @@ export function computeLayout(
   const port = vw / vh < 0.9;
   // Text pixel: the smallest whole number of device pixels that keeps body
   // text (11 text pixels per em in Pixelify Sans) at 16 CSS px or more.
-  let tg = Math.ceil((DPR_MIN_TEXT * dpr) / 11 - 1e-9);
+  // A tall screen may use half a device pixel: rounding up to a whole one
+  // made body text 22 CSS px in a narrow window on an ordinary monitor.
+  const least = port ? Math.min(24, Math.max(DPR_MIN_TEXT, vw / 44)) : DPR_MIN_TEXT;
+  const step = port ? 2 : 1;
+  let tg = Math.ceil(((least * dpr) / 11) * step - 1e-9) / step;
   const target = (vw * dpr) / (port ? 120 : 220);
   // At least two text pixels per scene pixel on a phone and three on a wide
   // screen, so the art keeps its size next to the text (also at 200% zoom).
   let m = Math.max(port ? 2 : 3, Math.round(target / tg));
+  // A scene pixel stays a whole number of device pixels.
+  if (m * tg !== Math.round(m * tg)) m = Math.max(2, 2 * Math.round(target / tg / 2));
   // A large wide screen grows the text pixel with the scene pixel instead,
   // keeping 3 or 4 text pixels per scene pixel, so text keeps its size next
   // to the art (both stay whole numbers of device pixels).
@@ -578,7 +584,7 @@ export class Scene {
       "--ph": L.panel.h,
       "--sy": L.stepsY,
       // The toast and the sack tip: under the numbers, above the fire, the cabin and the tree.
-      "--ty": L.port ? L.numY + 48 : L.text.y + L.text.h + 1,
+      "--ty": L.text.y + L.text.h + 1,
     };
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, String(v));
     root.classList.toggle("port", L.port);
