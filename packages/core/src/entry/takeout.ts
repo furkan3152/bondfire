@@ -11,10 +11,11 @@
  *
  * (on testnet, with no USTRY feed, quote x 0.995). If the price is lower,
  * or NAV is unavailable on mainnet, nothing is sold: the USTRY stays in the
- * entry wallet and the sheet offers `Sell now at $X?`, which needs an
+ * entry wallet and the sheet offers `Hold to sell at $X`, which needs an
  * explicit tap and uses $X as the minimum.
  */
 import type { EntryNetwork } from "./funding.ts";
+import { POOL_OFF_PERCENT } from "./price.ts";
 import { UNIT, maxBig } from "./units.ts";
 
 /** The sale minimum is 99.5% of a price, in per mille. */
@@ -131,7 +132,7 @@ export function checkTakeOut(plan: TakeOutPlan, liveBonds: bigint, liveFuel: big
 /** What the entry wallet does with taken-out USTRY at the current quote. */
 export type SaleDecision =
   | { sell: true; outMin: bigint }
-  /** Kept as USTRY; `offer` is the `Sell now at $X?` minimum, null without a quote. */
+  /** Kept as USTRY; `offer` is the `Hold to sell at $X` minimum, null without a quote. */
   | { sell: false; offer: bigint | null };
 
 /**
@@ -147,7 +148,7 @@ export function saleDecision(atLeast: bigint | null, quoteNow: bigint | null): S
   return { sell: false, offer: offer === null || offer === 0n ? null : offer };
 }
 
-/** A `Sell now at $X?` offer: exactly these bonds, for at least $X. */
+/** A `Hold to sell at $X` offer: exactly these bonds, for at least $X. */
 export interface SaleOffer {
   /** USTRY the offer was priced for, base units. */
   bonds: bigint;
@@ -155,10 +156,32 @@ export interface SaleOffer {
   atLeast: bigint;
 }
 
-/** The `Sell now at $X?` offer for `bonds` at the current quote; null without one. */
+/** The `Hold to sell at $X` offer for `bonds` at the current quote; null without one. */
 export function saleOffer(bonds: bigint, quoteNow: bigint | null): SaleOffer | null {
   const d = saleDecision(null, quoteNow);
   return d.sell || d.offer === null ? null : { bonds, atLeast: d.offer };
+}
+
+/** `Hold to sell at $X` for the bonds in the entry wallet, as read now. */
+export interface EntryBondOffer {
+  /** Null when no market gives a price. */
+  offer: SaleOffer | null;
+  /** A market could not be read, so a better price may exist. */
+  unread: boolean;
+}
+
+/**
+ * What an offer's bonds are worth at `nav`, and whether its $X is more than
+ * {@link POOL_OFF_PERCENT} under that; null without a fresh NAV. The owner
+ * is told; selling below the NAV stays possible.
+ */
+export function offerAtNav(
+  offer: SaleOffer,
+  nav: bigint | null,
+): { worth: bigint; below: boolean } | null {
+  if (nav === null) return null;
+  const worth = (offer.bonds * nav) / UNIT;
+  return { worth, below: offer.atLeast * 100n < worth * (100n - POOL_OFF_PERCENT) };
 }
 
 /** The better of two route quotes; null when neither exists. */

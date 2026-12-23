@@ -36,7 +36,12 @@ import { mlDsaKeyHash } from "../keys.ts";
 import { signatureLeaf } from "../lms.ts";
 import { readMainnetNav, readMainnetXlm } from "../nav.ts";
 import { addr, i128, u128, u32 } from "../scval.ts";
-import { HorizonBehindError, MaybeLandedError, TransactionFailedError } from "./failure.ts";
+import {
+  HorizonBehindError,
+  MaybeLandedError,
+  TransactionFailedError,
+  TransactionTimeError,
+} from "./failure.ts";
 import { fundingMinimum, type EntryNetwork } from "./funding.ts";
 import {
   exitHoldActive,
@@ -65,7 +70,15 @@ import {
   type OwnerCallResult,
   type OwnerPorts,
 } from "./owner-flow.ts";
-import { FeeShortError, PreflightError, ownerPreflight, type TrustAsset } from "./preflight.ts";
+import {
+  FEE_ANSWER_MS,
+  FEE_LIMIT,
+  FeeHighError,
+  FeeShortError,
+  PreflightError,
+  ownerPreflight,
+  type TrustAsset,
+} from "./preflight.ts";
 import { XlmPriceError, checkXlmQuote, freshXlmPrice } from "./price.ts";
 import { SerialQueue } from "./queue.ts";
 import { StellarRefusal, isPriceRefusal, type ResultCodes } from "./refusal.ts";
@@ -106,6 +119,7 @@ import {
   saleDecision,
   saleMinimum,
   saleOffer,
+  type EntryBondOffer,
   type SaleOffer,
   type TakeOutPlan,
 } from "./takeout.ts";
@@ -154,6 +168,12 @@ export interface EntryWalletConfig {
    * ledger, and no check on another ledger, whose XLM has no such price.
    */
   readXlm?: () => Promise<NavReading>;
+  /**
+   * Asks the owner before a contract call whose fee (stroops) is over
+   * {@link FEE_LIMIT} is signed; false signs nothing ({@link FeeHighError}).
+   * When absent nothing is asked.
+   */
+  confirmFee?: (fee: bigint) => Promise<boolean>;
 }
 
 /** The owner's public keys, for the camp address and the rule-0 signatures. */
@@ -186,7 +206,7 @@ export type SaleMiss = "price" | "noQuote" | "failed" | "unknown";
 /** The entry wallet's sale of taken-out USTRY. */
 export type SaleResult =
   | { sold: true; hash: string; usdc: bigint; minimum: bigint }
-  /** Kept as USTRY; `offer` is the `Sell now at $X?` offer (null without a quote). */
+  /** Kept as USTRY; `offer` is the `Hold to sell at $X` offer (null without a quote). */
   | { sold: false; offer: SaleOffer | null; reason: SaleMiss; error?: string };
 
 /** A signed owner request that may still land ({@link EntryWallet.pendingOwnerCall}). */
@@ -300,6 +320,11 @@ export class EntryWallet {
     readonly confirmReuse: () => Promise<boolean> = () => Promise.resolve(false),
   ) {}
 
+  /** The chain is the mainnet ledger, where the price feed is. */
+  private get onMainnet(): boolean {
+    return this.chain.network.passphrase === (Networks.PUBLIC as string);
+  }
+
   get cap(): bigint {
     return this.config.cap ?? CAMP_CAP[this.config.network];
   }
@@ -361,13 +386,58 @@ export class EntryWallet {
     }
   }
 
-  /** A Soroban call paid and signed by the entry account. */
-  private async invoke(
+  /**
+   * `payer`, asking the owner first about a fee over {@link FEE_LIMIT}
+   * ({@link EntryWalletConfig.confirmFee}). It asks and never refuses, so an
+   * expensive take-out or revoke stays possible. A fee the account cannot
+   * pay is not asked about.
+   */
+  private askingFee(payer: TxSigner): TxSigner {
+    const ask = this.config.confirmFee;
+    if (ask === undefined) return payer;
+    return {
+      publicKey: () => payer.publicKey(),
+      signTransaction: async (tx) => {
+        const fee = BigInt(tx.fee);
+        if (fee > FEE_LIMIT) {
+          await this.checkFee(payer.publicKey(), fee);
+          const asked = Date.now();
+          if (!(await ask(fee))) throw new FeeHighError(fee);
+          if (Date.now() - asked > FEE_ANSWER_MS) throw new FeeHighError(fee, true);
+        }
+        return payer.signTransaction(tx);
+      },
+    };
+  }
+
+  /** Throws {@link FeeShortError} when the account `source` cannot pay `fee`. */
+  private async checkFee(source: string, fee: bigint): Promise<void> {
+    // A Horizon that does not answer now does not hold a signed request back.
+    const paying = await this.accountOf(source).catch(() => undefined);
+    const refusal = paying === undefined ? null : ownerPreflight(paying, fee, 0, []);
+    if (refusal !== null) throw new FeeShortError(fee, refusal.missing);
+  }
+
+  /**
+   * A Soroban call paid and signed by the entry account. `onSigned` runs
+   * once it is signed: a failure before that moved nothing.
+   */
+  async invoke(
     contract: string,
     method: string,
     args: xdr.ScVal[],
+    onSigned?: () => void,
   ): Promise<SorobanResult> {
-    const result = await this.chain.invokeWith(this.signer, contract, method, args);
+    const payer = this.askingFee(this.signer);
+    const signer: TxSigner = {
+      publicKey: () => payer.publicKey(),
+      signTransaction: async (tx) => {
+        const signed = await payer.signTransaction(tx);
+        onSigned?.();
+        return signed;
+      },
+    };
+    const result = await this.chain.invokeWith(signer, contract, method, args);
     this.landed(result.ledger);
     return result;
   }
@@ -584,9 +654,12 @@ export class EntryWallet {
    * is then kept as the last good NAV; null when it is unavailable.
    */
   private async currentNav(): Promise<bigint | null> {
+    const read =
+      this.config.readNav ??
+      (() => (this.onMainnet ? readMainnetNav(this.chain) : readMainnetNav()));
     let nav: bigint | null;
     try {
-      nav = freshNav(await (this.config.readNav ?? readMainnetNav)(), nowSeconds());
+      nav = freshNav(await read(), nowSeconds());
     } catch {
       return null;
     }
@@ -600,8 +673,7 @@ export class EntryWallet {
    * and its route all come from Horizon.
    */
   private async checkXlmPrice(xlm: bigint, usdc: bigint): Promise<void> {
-    const onMainnet = this.chain.network.passphrase === (Networks.PUBLIC as string);
-    const read = this.config.readXlm ?? (onMainnet ? () => readMainnetXlm(this.chain) : null);
+    const read = this.config.readXlm ?? (this.onMainnet ? () => readMainnetXlm(this.chain) : null);
     if (read === null) return;
     const price = await read().then(
       async (reading) => freshXlmPrice(reading, await this.chain.networkNow()),
@@ -829,9 +901,10 @@ export class EntryWallet {
   }
 
   /**
-   * Runs an owner request; when it is refused because the entry account
-   * cannot pay its fee, that XLM is kept out of the automatic conversion
-   * until an owner request lands, so what the owner adds is still there.
+   * Runs an owner request; when it stops because the entry account cannot
+   * pay its fee, or the owner did not confirm a high one, that XLM is kept
+   * out of the automatic conversion until an owner request lands, so what
+   * the owner adds is still there.
    */
   private async keepingFee<R>(request: () => Promise<R | null>): Promise<R> {
     try {
@@ -841,7 +914,11 @@ export class EntryWallet {
     } catch (error) {
       if (error instanceof AlreadyLandedError) await this.store.saveFeeNeed(null);
       const needed =
-        error instanceof FeeShortError || error instanceof PreflightError ? error.needed : null;
+        error instanceof FeeShortError || error instanceof PreflightError
+          ? error.needed
+          : error instanceof FeeHighError
+            ? error.fee
+            : null;
       if (needed !== null && this.feePayer.publicKey() === this.owner.entry) {
         await this.store.saveFeeNeed(needed);
       }
@@ -955,13 +1032,10 @@ export class EntryWallet {
         const prepared = assembleWithMargin(tx, enforced);
         // The whole fee is known only now, with the signatures in the simulation.
         const fee = BigInt(prepared.fee);
-        // A Horizon that does not answer now does not hold a signed request back.
-        const paying = await this.accountOf(source).catch(() => undefined);
-        const refusal = paying === undefined ? null : ownerPreflight(paying, fee, 0, []);
-        if (refusal !== null) throw new FeeShortError(fee, refusal.missing);
+        await this.checkFee(source, fee);
         let result: SorobanResult;
         try {
-          result = await chain.send(await payer.signTransaction(prepared));
+          result = await chain.send(await this.askingFee(payer).signTransaction(prepared));
         } catch (error) {
           if (
             error instanceof Error &&
@@ -998,34 +1072,40 @@ export class EntryWallet {
     return this.currentNav();
   }
 
-  /** The pool's quote for selling `bonds` USTRY to USDC; null if it cannot be read. */
-  private async poolSaleQuote(bonds: bigint): Promise<bigint | null> {
+  /** The pool's quote for selling `bonds` USTRY to USDC. */
+  private async poolSaleQuote(bonds: bigint): Promise<bigint> {
     const cfg = this.config.camp;
-    try {
-      return (await this.chain.read(cfg.pool, "estimate_swap", [
-        u32(cfg.ustryIdx),
-        u32(cfg.usdcIdx),
-        u128(bonds),
-      ])) as bigint;
-    } catch {
-      return null;
-    }
+    return (await this.chain.read(cfg.pool, "estimate_swap", [
+      u32(cfg.ustryIdx),
+      u32(cfg.usdcIdx),
+      u128(bonds),
+    ])) as bigint;
   }
 
-  /** The classic DEX route USTRY -> USDC (mainnet only), with its quote; null without one. */
+  /** The classic DEX route USTRY -> USDC (mainnet only), with its quote; null when there is none. */
   private async classicSaleRoute(bonds: bigint): Promise<{ quote: bigint; path: Asset[] } | null> {
     if (this.config.ustry === null) return null;
-    try {
-      const paths = await this.chain.horizon
-        .strictSendPaths(toAsset(this.config.ustry), toDecimal(bonds), [toAsset(this.config.usdc)])
-        .call();
-      const best = paths.records[0];
-      return best === undefined
-        ? null
-        : { quote: toUnits(best.destination_amount), path: pathAssets(best.path) };
-    } catch {
+    const paths = await this.chain.horizon
+      .strictSendPaths(toAsset(this.config.ustry), toDecimal(bonds), [toAsset(this.config.usdc)])
+      .call();
+    const best = paths.records[0];
+    return best === undefined
+      ? null
+      : { quote: toUnits(best.destination_amount), path: pathAssets(best.path) };
+  }
+
+  /** Both ways to sell `bonds`, read now; `unread` when one could not be read. */
+  private async saleRoutes(bonds: bigint) {
+    let unread = false;
+    const failed = () => {
+      unread = true;
       return null;
-    }
+    };
+    const [classic, pool] = await Promise.all([
+      this.classicSaleRoute(bonds).catch(failed),
+      this.poolSaleQuote(bonds).catch(failed),
+    ]);
+    return { classic, pool, best: bestQuote(classic?.quote ?? null, pool), unread };
   }
 
   private async tokenBalance(token: string, holder: string): Promise<bigint> {
@@ -1056,8 +1136,7 @@ export class EntryWallet {
     let quote: bigint | null = null;
     let nav: bigint | null = null;
     if (asUsdc && bonds > 0n) {
-      const classic = await this.classicSaleRoute(bonds);
-      quote = bestQuote(classic?.quote ?? null, await this.poolSaleQuote(bonds));
+      quote = (await this.saleRoutes(bonds)).best;
       nav = await this.saleNav();
     }
     return planTakeOut({
@@ -1169,7 +1248,7 @@ export class EntryWallet {
   /** Runs a pending sale; without a signed minimum it only offers the current price. */
   private async runSale(p: PendingSale): Promise<SaleResult> {
     if (p.atLeast === null) {
-      const offer = saleOffer(p.bonds, await this.poolSaleQuote(p.bonds));
+      const offer = saleOffer(p.bonds, (await this.saleRoutes(p.bonds)).best);
       await this.setHold("sale");
       return { sold: false, offer, reason: "noQuote" };
     }
@@ -1177,12 +1256,15 @@ export class EntryWallet {
   }
 
   /**
-   * Sells `bonds` USTRY in the entry wallet for at least `atLeast` USDC:
-   * the classic strict-send route first (mainnet), then the pool from the
-   * entry account. Both use `atLeast` as the minimum; below it nothing is
-   * sold and the USTRY is kept with a `Sell now at $X?` offer for the same
-   * bonds. A classic failure other than a price refusal may have landed, so
-   * it is thrown and the pool is not tried.
+   * Sells `bonds` USTRY in the entry wallet for at least `atLeast` USDC,
+   * through the better of the classic strict-send route (mainnet) and the
+   * pool from the entry account, then through the other one when the first
+   * surely moved nothing. Both use `atLeast` as the minimum; below it
+   * nothing is sold and the USTRY is kept with a `Hold to sell at $X` offer for
+   * the same bonds. A pool that cannot be used (paused, or its fee cannot be
+   * paid) does not keep the bonds from the classic market. A classic failure
+   * other than a price refusal may have landed, so it is thrown and the pool
+   * is not tried.
    */
   async sell(bonds: bigint, atLeast: bigint): Promise<SaleResult> {
     return this.queue.run(() => this.sellNowAt(bonds, atLeast));
@@ -1204,48 +1286,56 @@ export class EntryWallet {
       return { sold: true, hash, usdc: maxBig(usdc, 0n), minimum: atLeast };
     };
 
-    const classic = await this.classicSaleRoute(bonds);
-    if (classic !== null && this.config.ustry !== null) {
+    const { classic, pool, best } = await this.saleRoutes(bonds);
+    const overClassic = async (): Promise<string | null> => {
+      if (classic === null || this.config.ustry === null) return null;
       const d = saleDecision(atLeast, classic.quote);
-      if (d.sell) {
-        let hash: string | null = null;
-        try {
-          hash = await this.classic([
-            Operation.pathPaymentStrictSend({
-              sendAsset: toAsset(this.config.ustry),
-              sendAmount: toDecimal(bonds),
-              destination: entry,
-              destAsset: toAsset(this.config.usdc),
-              destMin: toDecimal(d.outMin),
-              path: classic.path,
-            }),
-          ]);
-        } catch (error) {
-          // Only a price refusal surely moved nothing; then the pool route is tried.
-          if (!isPriceRefusal(error)) throw error;
-        }
-        if (hash !== null) return sold(hash);
+      if (!d.sell) return null;
+      try {
+        return await this.classic([
+          Operation.pathPaymentStrictSend({
+            sendAsset: toAsset(this.config.ustry),
+            sendAmount: toDecimal(bonds),
+            destination: entry,
+            destAsset: toAsset(this.config.usdc),
+            destMin: toDecimal(d.outMin),
+            path: classic.path,
+          }),
+        ]);
+      } catch (error) {
+        // Only a price refusal surely moved nothing; then the other route may be tried.
+        if (!isPriceRefusal(error)) throw error;
+        return null;
       }
-    }
+    };
 
-    const poolQuote = await this.poolSaleQuote(bonds);
-    const d = saleDecision(atLeast, poolQuote);
-    let reason: SaleMiss = poolQuote === null ? "noQuote" : "price";
+    const poolFirst = pool !== null && (classic === null || pool > classic.quote);
+    if (!poolFirst) {
+      const hash = await overClassic();
+      if (hash !== null) return sold(hash);
+    }
+    const d = saleDecision(atLeast, pool);
+    let reason: SaleMiss = best === null ? "noQuote" : "price";
     let failure: string | undefined;
     if (d.sell) {
+      const state = { signed: false };
       try {
-        const r = await this.invoke(cfg.pool, "swap", [
-          addr(entry),
-          u32(cfg.ustryIdx),
-          u32(cfg.usdcIdx),
-          u128(bonds),
-          u128(d.outMin),
-        ]);
+        const r = await this.invoke(
+          cfg.pool,
+          "swap",
+          [addr(entry), u32(cfg.ustryIdx), u32(cfg.usdcIdx), u128(bonds), u128(d.outMin)],
+          () => {
+            state.signed = true;
+          },
+        );
         return await sold(r.hash);
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
-        if (isPoolPriceRefusal(error)) {
-          reason = "price";
+        const refused = isPoolPriceRefusal(error);
+        if (refused || !state.signed || movedNothing(error)) {
+          reason = refused ? "price" : "failed";
+          const hash = poolFirst ? await overClassic() : null;
+          if (hash !== null) return sold(hash);
         } else {
           // Not a price refusal: a send that failed in transit may still have landed.
           const left = await this.entryBondBalance().catch(() => null);
@@ -1253,7 +1343,7 @@ export class EntryWallet {
         }
       }
     }
-    const offer = saleOffer(bonds, await this.poolSaleQuote(bonds));
+    const offer = saleOffer(bonds, (await this.saleRoutes(bonds)).best);
     await this.setHold("sale");
     return failure === undefined
       ? { sold: false, offer, reason }
@@ -1261,7 +1351,7 @@ export class EntryWallet {
   }
 
   /**
-   * `Sell now at $X?`: the explicit tap sells exactly the bonds the offer
+   * `Hold to sell at $X`: the explicit tap sells exactly the bonds the offer
    * was priced for, with $X as the minimum; it refuses when the entry
    * wallet holds fewer.
    */
@@ -1306,16 +1396,16 @@ export class EntryWallet {
   }
 
   /**
-   * `Sell now at $X?` for every bond in the entry wallet, from its live
+   * `Hold to sell at $X` for every bond in the entry wallet, from its live
    * balance (also bonds taken out in an earlier session): the better of the
    * classic route (mainnet) and the pool, less 0.5%. Null when the entry
-   * wallet holds no bonds or there is no quote. Pass it to {@link sellNow}.
+   * wallet holds no bonds. Pass its `offer` to {@link sellNow}.
    */
-  async entryBondOffer(): Promise<SaleOffer | null> {
+  async entryBondOffer(): Promise<EntryBondOffer | null> {
     const bonds = await this.entryBondBalance();
     if (bonds === 0n) return null;
-    const classic = await this.classicSaleRoute(bonds);
-    return saleOffer(bonds, bestQuote(classic?.quote ?? null, await this.poolSaleQuote(bonds)));
+    const { best, unread } = await this.saleRoutes(bonds);
+    return { offer: saleOffer(bonds, best), unread };
   }
 
   /**
@@ -1565,6 +1655,19 @@ export function exchangeSendOperations(
 export function toSdkMemo(memo: ExchangeMemo): Memo | undefined {
   if (memo.type === "none") return undefined;
   return memo.type === "id" ? Memo.id(memo.value) : Memo.text(memo.value);
+}
+
+/**
+ * Whether a Soroban transaction that was signed and then failed surely moved
+ * nothing: it failed on the ledger, or the server refused to take it. A
+ * timeout or a dropped connection says nothing, so it does not count.
+ */
+function movedNothing(error: unknown): boolean {
+  return (
+    error instanceof TransactionFailedError ||
+    error instanceof TransactionTimeError ||
+    (error instanceof Error && error.message.startsWith("send failed (ERROR)"))
+  );
 }
 
 /** The pool's `OutMinNotSatisfied` (Aquarius pool error 2006): the price moved below `out_min`. */

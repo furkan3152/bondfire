@@ -29,7 +29,7 @@ import {
   type PendingEntry,
 } from "./leaf.ts";
 import { TransactionFailedError } from "./failure.ts";
-import { FeeShortError, type PreflightError } from "./preflight.ts";
+import { FeeHighError, FeeShortError, type PreflightError } from "./preflight.ts";
 import type { EntryStore, PendingState } from "./store.ts";
 
 /** A contract call with its arguments as base64 XDR. */
@@ -263,7 +263,7 @@ async function settlePending<R, Result>(
     result = await submitPending(ports, store, { ...state, entry: pending });
   } catch (error) {
     // It says what to do; the signed entry still waits, as before.
-    if (error instanceof FeeShortError) throw error;
+    if (error instanceof FeeShortError || error instanceof FeeHighError) throw error;
     throw new PendingEntryError(pending.expiration, { cause: error });
   }
   await store.savePending({ entry: null, expiredUnlanded: 0 });

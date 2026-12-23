@@ -17,6 +17,7 @@ import {
 
 import {
   CampAddressError,
+  FeeHighError,
   fundingProgress,
   sweepWorthTrying,
   type SweepAttempt,
@@ -27,15 +28,7 @@ import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT, type CampView } from "./chai
 import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, NETWORK, PRACTICE, REPOSITORY } from "./env.ts";
 import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
-import {
-  CampExistsError,
-  loadCamp,
-  saveCamp,
-  storedSeedIs,
-  unlock,
-  isPin,
-  pinDigits,
-} from "./store/secure.ts";
+import { CampExistsError, loadCamp, saveCamp, storedSeedIs, unlock } from "./store/secure.ts";
 import {
   CopyButton,
   NetworkBadge,
@@ -48,6 +41,7 @@ import {
   type Toast,
 } from "./ui/common.tsx";
 import { errorText } from "./ui/errors.ts";
+import { FeeSheet } from "./ui/fee.tsx";
 import {
   alone,
   autoBackoff,
@@ -58,6 +52,7 @@ import {
   recoveryFileProblem,
   type RecoveryFile,
 } from "./ui/home.ts";
+import { PinForm } from "./ui/pin.tsx";
 import { planText, renewLine, woodLasts } from "./ui/plan.ts";
 import {
   addReceipt,
@@ -187,13 +182,29 @@ export function App() {
   /** The camp whose sweep attempt has ended in this session, however it ended. */
   const [sweepEnded, setSweepEnded] = useState<string | null>(null);
 
+  /** A step whose network fee is high waits here for the owner's answer. */
+  const [feeAsk, setFeeAsk] = useState<{ fee: bigint; answer: (pay: boolean) => void } | null>(
+    null,
+  );
+  const askFee = useCallback(
+    (fee: bigint) =>
+      new Promise<boolean>((resolve) => {
+        // One question at a time: an older one that nobody answered counts as `Not now`.
+        setFeeAsk((old) => {
+          old?.answer(false);
+          return { fee, answer: resolve };
+        });
+      }),
+    [],
+  );
+
   useEffect(() => {
     if (!owner) return;
     let live = true;
     let again = 0;
     import("./chain/camp.ts").then(
       (m) => {
-        if (live) setChain(new m.CampChain(worker, owner));
+        if (live) setChain(new m.CampChain(worker, owner, askFee));
       },
       () => {
         // The chunk did not load (offline, or a redeploy): say so and try again shortly.
@@ -208,7 +219,7 @@ export function App() {
       live = false;
       clearTimeout(again);
     };
-  }, [worker, owner, chainTry]);
+  }, [worker, owner, askFee, chainTry]);
 
   useEffect(() => {
     void loadCamp(NETWORK).then((s) => {
@@ -340,10 +351,13 @@ export function App() {
   // After a failure the next attempt waits (autoBackoff), so a step that keeps failing
   // (a wrong device clock, an outage) never repeats in a tight loop.
   const autoFailures = useRef(0);
+  /** When it runs again (Unix ms); 0 is now, Infinity only when the owner taps Retry. */
   const [autoRetryAt, setAutoRetryAt] = useState(0);
   const autoError = useRef<string | null>(null);
+  /** Why the automatic steps wait for the owner's Retry; another error never hides it. */
+  const stopped = autoRetryAt === Infinity ? autoError.current : null;
   useEffect(() => {
-    if (autoRetryAt === 0) return;
+    if (autoRetryAt === 0 || autoRetryAt === Infinity) return;
     const id = setTimeout(
       () => {
         setAutoRetryAt(0);
@@ -385,7 +399,9 @@ export function App() {
         const text = errorText(e, t.errors);
         autoError.current = text;
         setError(text);
-        setAutoRetryAt(Date.now() + autoBackoff(autoFailures.current));
+        // A high fee the owner did not confirm is not asked about again until they want it.
+        const declined = e instanceof FeeHighError && !e.late;
+        setAutoRetryAt(declined ? Infinity : Date.now() + autoBackoff(autoFailures.current));
       } finally {
         setBusy(null);
         auto.current = false;
@@ -510,7 +526,8 @@ export function App() {
     }
   }
 
-  async function saveFile() {
+  /** Downloads the key file of the open camp; its words are never shown. */
+  async function downloadKey() {
     const words = await worker.words();
     const file: RecoveryFile = {
       app: "bondfire",
@@ -527,7 +544,22 @@ export function App() {
     a.download = `bondfire-camp-${NETWORK}${owner ? `-${owner.entry.slice(0, 6)}` : ""}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
+  }
+
+  async function saveFile() {
+    await downloadKey();
     setPhase("open");
+  }
+
+  /** `Save the key file again`, once the PIN is right; the error to show, or null. */
+  async function saveAgain(pin: string): Promise<string | null> {
+    try {
+      await unlock(NETWORK, pin);
+      await downloadKey();
+      return null;
+    } catch (e) {
+      return e instanceof Error && e.message === "wrong PIN" ? t.wrongPin : errorText(e, t.errors);
+    }
   }
 
   /**
@@ -600,6 +632,10 @@ export function App() {
       replacing.current = true;
     }
     restored.current = restore;
+    // What an automatic step did with the key before says nothing about this one.
+    autoFailures.current = 0;
+    autoError.current = null;
+    setAutoRetryAt(0);
     setSheet(null);
     setOwner(reopened);
     setCamp(null);
@@ -615,8 +651,9 @@ export function App() {
   /** The owner agreed to replace the camp this browser holds with the one being restored. */
   const replacing = useRef(false);
   async function setPin(pin: string) {
+    let kept: boolean;
     try {
-      await saveCamp(NETWORK, await worker.seed(), pin, {
+      kept = await saveCamp(NETWORK, await worker.seed(), pin, {
         restored: restored.current,
         replace: replacing.current,
         ...(owner ? { entry: owner.entry } : {}),
@@ -629,6 +666,7 @@ export function App() {
       return;
     }
     replacing.current = false;
+    if (!kept) say({ text: t.notKept });
     setPhase("home");
     setSheet("wood");
   }
@@ -926,10 +964,10 @@ export function App() {
                   className="over"
                 />
               )}
-              {error && (
+              {(error ?? stopped) && (
                 <p className="error-line" role="alert">
-                  {error}{" "}
-                  {error === autoError.current && autoRetryAt !== 0 && (
+                  {error ?? stopped}{" "}
+                  {(stopped !== null || (error === autoError.current && autoRetryAt !== 0)) && (
                     <button
                       type="button"
                       className="link"
@@ -951,15 +989,18 @@ export function App() {
                       {t.reload}
                     </button>
                   )}{" "}
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() => {
-                      setError(null);
-                    }}
-                  >
-                    {t.close}
-                  </button>
+                  {/* A stopped step has no other way on than Retry, so its line stays. */}
+                  {error !== null && error !== stopped && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        setError(null);
+                      }}
+                    >
+                      {t.close}
+                    </button>
+                  )}
                 </p>
               )}
             </>
@@ -981,6 +1022,7 @@ export function App() {
         {phase === "save" && (
           <Sheet title={t.saveKey}>
             <p>{t.saveKey1}</p>
+            <p>{t.deviceCopy}</p>
             <p className="strong">{t.saveKey2}</p>
             <button type="button" className="wb primary" onClick={() => void saveFile()}>
               {t.saveFile}
@@ -1052,10 +1094,21 @@ export function App() {
                     setSheet(null);
                   }}
                   onRestore={(f) => void openFile(f, true)}
+                  onSaveKey={saveAgain}
                 />
               )}
             </Suspense>
           </LoadBoundary>
+        )}
+        {feeAsk !== null && (
+          <FeeSheet
+            t={t}
+            fee={feeAsk.fee}
+            onAnswer={(pay) => {
+              setFeeAsk(null);
+              feeAsk.answer(pay);
+            }}
+          />
         )}
       </main>
     </ToastContext.Provider>
@@ -1279,47 +1332,10 @@ function PinSheet(props: {
   onPin: (pin: string) => void;
   onFile: ((file: File) => void) | null;
 }) {
-  const [pin, setPin] = useState("");
-  const [shown, setShown] = useState(false);
   const { t } = props;
-  // A wrong PIN clears the field, so the next try starts empty.
-  useEffect(() => {
-    if (props.error !== null) setPin("");
-  }, [props.error]);
   return (
     <Sheet title={props.title}>
-      <form
-        className="pin-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (isPin(pin)) props.onPin(pin);
-        }}
-      >
-        <input
-          className="pin"
-          type={shown ? "text" : "password"}
-          inputMode="numeric"
-          autoComplete="off"
-          aria-label={props.title}
-          value={pin}
-          onChange={(e) => {
-            setPin(pinDigits(e.target.value));
-          }}
-        />
-        <button
-          type="button"
-          className="wb"
-          aria-pressed={shown}
-          onClick={() => {
-            setShown(!shown);
-          }}
-        >
-          {shown ? t.hidePin : t.showPin}
-        </button>
-        <button type="submit" className="wb primary" disabled={!isPin(pin)}>
-          OK
-        </button>
-      </form>
+      <PinForm t={t} label={props.title} action="OK" error={props.error} onPin={props.onPin} />
       <p className="muted">{t.pinHint}</p>
       {props.error && (
         <p className="warn" role="alert">

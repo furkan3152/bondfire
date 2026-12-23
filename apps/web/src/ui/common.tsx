@@ -103,6 +103,12 @@ export function Sheet(props: {
     if (d && !d.open) {
       if (modal) d.showModal();
       else d.show();
+      // A sheet whose code loaded late opens under a question that is already asked, not over it.
+      const over = document.querySelector<HTMLDialogElement>("dialog.signsheet[open]");
+      if (over !== null && !d.classList.contains("signsheet")) {
+        over.close();
+        over.showModal();
+      }
     }
     return () => {
       // The dialog is removed without close(), so the browser does not restore focus itself.
@@ -164,6 +170,8 @@ export function HoldButton(props: {
   label: string;
   disabled?: boolean;
   onHold: () => void;
+  /** Hears a press begin (true) and end (false), so what it confirms can stay as shown meanwhile. */
+  onPress?: (down: boolean) => void;
   /** Shown for a moment after a press that ended too soon. */
   hint?: string;
 }) {
@@ -190,6 +198,7 @@ export function HoldButton(props: {
     if (timer.current !== null) cancelAnimationFrame(timer.current);
     timer.current = null;
     setProgress(0);
+    props.onPress?.(false);
   };
   const tick = () => {
     const p = Math.min(1, (performance.now() - started.current) / 800);
@@ -200,12 +209,14 @@ export function HoldButton(props: {
       timer.current = null;
       setProgress(0);
       props.onHold();
+      props.onPress?.(false);
       return;
     }
     timer.current = requestAnimationFrame(tick);
   };
   const begin = () => {
     if (props.disabled) return;
+    props.onPress?.(true);
     started.current = performance.now();
     timer.current = requestAnimationFrame(tick);
   };

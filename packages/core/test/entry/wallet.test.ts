@@ -28,7 +28,9 @@ import {
 } from "../../src/camp.ts";
 import { Chain, isFootprintMiss, type SorobanResult, type TxSigner } from "../../src/chain.ts";
 import {
+  FEE_ANSWER_MS,
   FEE_FLOAT,
+  FeeHighError,
   MemoryEntryStore,
   SWEEP_FEE,
   conversionAllowance,
@@ -53,6 +55,7 @@ import {
   type EntryOwner,
 } from "../../src/entry/wallet.ts";
 import { mlDsaKeyHash } from "../../src/keys.ts";
+import { MAINNET_REDSTONE_FEED } from "../../src/nav.ts";
 
 const contract = () => StrKey.encodeContract(Keypair.random().rawPublicKey());
 const CFG: CampConfig = {
@@ -103,6 +106,8 @@ class FakeChain {
   gate: () => Promise<void> = () => Promise.resolve();
   /** Classic strict-send quote USTRY -> USDC; null for no route. */
   classicQuote: bigint | null = null;
+  /** Horizon answers no path request while set. */
+  pathsDown = false;
   submit: (tx: unknown) => Promise<{ hash: string }> = () => Promise.resolve({ hash: "classic" });
   pathCalls = 0;
   /** `token/holder` balances their issuer froze. */
@@ -123,7 +128,7 @@ class FakeChain {
   /** The entry account's operations on Horizon, newest first. */
   operations: HorizonOperationLike[] = [];
 
-  readonly network = { passphrase: "Test SDF Network ; September 2015" };
+  network = { passphrase: "Test SDF Network ; September 2015" };
 
   balance(token: string, holder: string): bigint {
     return this.balances.get(`${token}/${holder}`) ?? 0n;
@@ -148,13 +153,17 @@ class FakeChain {
     return Promise.reject(new Error(`unexpected read ${method}`));
   }
 
+  /** The prepared fee of a call the entry account pays, stroops. */
+  invokeFee = 1_000n;
+
   async invokeWith(
-    _signer: TxSigner,
+    signer: TxSigner,
     c: string,
     method: string,
     args: xdr.ScVal[],
   ): Promise<SorobanResult> {
     const a = args.map((x) => scValToNative(x) as unknown);
+    await signer.signTransaction({ fee: this.invokeFee.toString() } as unknown as Transaction);
     this.invoked.push({ contract: c, method, args: a });
     await this.gate();
     if (method === "transfer") {
@@ -413,6 +422,7 @@ class FakeChain {
     strictSendPaths: () => ({
       call: () => {
         this.pathCalls++;
+        if (this.pathsDown) return Promise.reject(new Error("504"));
         return Promise.resolve({
           records:
             this.classicQuote === null
@@ -478,6 +488,9 @@ function wallet(
     nav?: () => Promise<NavReading>;
     xlm?: () => Promise<NavReading>;
     signDigest?: DigestSigner;
+    confirmFee?: (fee: bigint) => Promise<boolean>;
+    /** The wallet reads the mainnet feed itself. */
+    ownNav?: boolean;
   } = {},
 ) {
   const store = new MemoryEntryStore();
@@ -489,7 +502,10 @@ function wallet(
       camp: CFG,
       usdc: USDC,
       ustry: network === "mainnet" ? USTRY : null,
-      readNav: opts.nav ?? (() => Promise.resolve({ nav7: NAV, timestamp: now() - 60 })),
+      ...(opts.ownNav === true
+        ? {}
+        : { readNav: opts.nav ?? (() => Promise.resolve({ nav7: NAV, timestamp: now() - 60 })) }),
+      ...(opts.confirmFee === undefined ? {} : { confirmFee: opts.confirmFee }),
       ...(opts.xlm === undefined ? {} : { readXlm: opts.xlm }),
     },
     signer,
@@ -1308,11 +1324,94 @@ describe("entry bonds: sell now, or move back into camp", () => {
     chain.set(CFG.ustry, ENTRY, 4n * UNIT);
     const { w } = wallet(chain);
     expect(await w.entryBondOffer()).toEqual({
-      bonds: 4n * UNIT,
-      atLeast: (4n * UNIT * 995n) / 1000n,
+      offer: { bonds: 4n * UNIT, atLeast: (4n * UNIT * 995n) / 1000n },
+      unread: false,
     });
     chain.set(CFG.ustry, ENTRY, 0n);
     expect(await w.entryBondOffer()).toBeNull();
+  });
+
+  it("tells a market that could not be read from one that has no route", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 20n * UNIT);
+    const { w } = wallet(chain, { network: "mainnet" });
+    chain.classicQuote = null; // no route, and both markets answered
+    expect((await w.entryBondOffer())?.unread).toBe(false);
+    chain.pathsDown = true;
+    expect(await w.entryBondOffer()).toEqual({
+      offer: { bonds: 20n * UNIT, atLeast: (199n * UNIT) / 10n },
+      unread: true,
+    });
+    chain.pathsDown = false;
+    chain.classicQuote = 10n * UNIT;
+    chain.poolQuote = () => null;
+    expect(await w.entryBondOffer()).toEqual({
+      offer: { bonds: 20n * UNIT, atLeast: (995n * UNIT) / 100n },
+      unread: true,
+    });
+    chain.pathsDown = true;
+    expect(await w.entryBondOffer()).toEqual({ offer: null, unread: true });
+  });
+
+  it("sells through the better market, also when the other one would do", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 40n * UNIT);
+    chain.classicQuote = 10n * UNIT;
+    chain.poolQuote = () => 21n * UNIT; // the pool has recovered since the offer of $9.95
+    const { w } = wallet(chain, { network: "mainnet" });
+    const offer = { bonds: 20n * UNIT, atLeast: (995n * UNIT) / 100n };
+    expect(await w.sellNow(offer)).toMatchObject({ sold: true, usdc: 21n * UNIT });
+    expect(chain.submitted).toHaveLength(0);
+    chain.classicQuote = 22n * UNIT;
+    expect(await w.sellNow(offer)).toMatchObject({ sold: true, hash: "classic" });
+    expect(swaps(chain)).toHaveLength(1);
+  });
+
+  it("tries the other market when the better one refused the price, and only then", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 40n * UNIT);
+    chain.classicQuote = 20n * UNIT;
+    chain.poolQuote = () => 21n * UNIT;
+    chain.gate = () => Promise.reject(new TransactionFailedError("ab".repeat(32), false, [2006]));
+    const { w } = wallet(chain, { network: "mainnet" });
+    expect(await w.sell(20n * UNIT, 15n * UNIT)).toMatchObject({ sold: true, hash: "classic" });
+    chain.gate = () => Promise.reject(new Error("timeout"));
+    expect(await w.sell(20n * UNIT, 15n * UNIT)).toMatchObject({ sold: false, reason: "failed" });
+    expect(chain.submitted).toHaveLength(1);
+  });
+
+  it("sells on the classic market when the better pool cannot be used", async () => {
+    const setup = () => {
+      const chain = new FakeChain();
+      chain.set(CFG.ustry, ENTRY, 40n * UNIT);
+      chain.classicQuote = 20n * UNIT;
+      chain.poolQuote = () => 21n * UNIT;
+      return chain;
+    };
+    const refused = [
+      new TransactionFailedError("ab".repeat(32), false, [205]),
+      new Error("send failed (ERROR) for abab txInsufficientBalance"),
+    ];
+    for (const error of refused) {
+      const chain = setup();
+      chain.gate = () => Promise.reject(error);
+      const { w } = wallet(chain, { network: "mainnet" });
+      expect(await w.sell(20n * UNIT, 15n * UNIT)).toMatchObject({ sold: true, hash: "classic" });
+    }
+    // Before anything is signed, whatever went wrong moved nothing.
+    const chain = setup();
+    chain.invokeWith = () =>
+      Promise.reject(new Error("simulation failed: HostError: Error(Contract, #205)"));
+    const { w } = wallet(chain, { network: "mainnet" });
+    expect(await w.sell(20n * UNIT, 15n * UNIT)).toMatchObject({ sold: true, hash: "classic" });
+    // A send whose answer was lost may have landed: the bonds are not sold twice.
+    for (const text of ["Failed to fetch", "send failed (TRY_AGAIN_LATER) for abab"]) {
+      const lost = setup();
+      lost.gate = () => Promise.reject(new Error(text));
+      const sale = await wallet(lost, { network: "mainnet" }).w.sell(20n * UNIT, 15n * UNIT);
+      expect(sale).toMatchObject({ sold: false, reason: "failed" });
+      expect(lost.submitted).toHaveLength(0);
+    }
   });
 
   it("moves every bond back into the own camp and ends a hold with nothing left", async () => {
@@ -1825,6 +1924,133 @@ describe("a fee known only after signing", () => {
       AlreadyLandedError,
     );
     expect(await store.loadFeeNeed()).toBeNull();
+  });
+});
+
+describe("a network fee over the limit", () => {
+  /** A camp with 5 USDC to sweep; the owner answers each fee question with `answer`. */
+  const setup = (answer: boolean | (() => Promise<boolean>)) => {
+    const chain = new FakeChain();
+    chain.set(CFG.usdc, ENTRY, 5n * UNIT);
+    const asked: bigint[] = [];
+    const confirmFee = (fee: bigint) => {
+      asked.push(fee);
+      return typeof answer === "function" ? answer() : Promise.resolve(answer);
+    };
+    const worker = recordingKeyWorker();
+    const signDigest = worker.sign;
+    return { chain, asked, worker, ...wallet(chain, { signDigest, confirmFee }) };
+  };
+
+  it("is not asked about up to 2 XLM", async () => {
+    const { chain, asked, w } = setup(false);
+    chain.invokeFee = 2n * UNIT;
+    expect((await w.convertAndSweep(CAMP)).sweep).not.toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("stops a sweep that is not confirmed, with the exact fee, and sends a confirmed one", async () => {
+    const no = setup(false);
+    no.chain.invokeFee = 410_000_123n;
+    const failure = await no.w.convertAndSweep(CAMP).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(FeeHighError);
+    expect((failure as Error).message).toContain("41.0000123 XLM");
+    expect(no.chain.invoked).toHaveLength(0);
+
+    const yes = setup(true);
+    yes.chain.invokeFee = 410_000_123n;
+    expect((await yes.w.convertAndSweep(CAMP)).sweep).not.toBeNull();
+    expect(yes.asked).toEqual([410_000_123n]);
+  });
+
+  it("asks for more XLM instead when the entry wallet cannot pay it", async () => {
+    const { chain, asked, w } = setup(true);
+    chain.invokeFee = 60n * UNIT;
+    await expect(w.convertAndSweep(CAMP)).rejects.toThrow("Add at least 12.00 XLM");
+    expect(asked).toEqual([]);
+  });
+
+  it("does not send a transaction confirmed after its time limit may have passed", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chain, w } = setup(() => {
+        vi.advanceTimersByTime(FEE_ANSWER_MS + 1);
+        return Promise.resolve(true);
+      });
+      chain.invokeFee = 3n * UNIT;
+      const failure = await w.convertAndSweep(CAMP).catch((e: unknown) => e);
+      expect(failure).toMatchObject({ late: true });
+      expect(chain.invoked).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the signed revoke waiting, and sends that same one once confirmed", async () => {
+    let answer = false;
+    const { chain, asked, worker, w, store } = setup(() => Promise.resolve(answer));
+    chain.fees.enforce = 41n * UNIT;
+    const revoke = () => w.ownerCall(CAMP, calls.revokeKeeper(CAMP));
+    await expect(revoke()).rejects.toBeInstanceOf(FeeHighError);
+    // Asked again: the same question, not "an earlier signature is waiting".
+    await expect(revoke()).rejects.toBeInstanceOf(FeeHighError);
+    expect(chain.ownerSent).toHaveLength(0);
+    expect((await store.loadPending()).entry).not.toBeNull();
+    // The XLM for it is kept out of the automatic conversion.
+    expect(await store.loadFeeNeed()).toBe(asked[0]);
+    answer = true;
+    expect((await revoke()).resubmitted).toBe(true);
+    expect(worker.requests).toHaveLength(1);
+  });
+
+  it("takes out both assets once confirmed", async () => {
+    const { chain, asked, w } = setup(true);
+    chain.set(CFG.ustry, CAMP, 10n * UNIT);
+    chain.set(CFG.usdc, CAMP, 3n * UNIT);
+    chain.fees.enforce = 20n * UNIT;
+    chain.xlm = 100n * UNIT;
+    const r = await w.takeOut(CAMP, await w.quoteTakeOut(CAMP, false));
+    expect(r.bondsOut).not.toBeNull();
+    expect(r.fuelOut).not.toBeNull();
+    expect(asked).toHaveLength(2);
+  });
+
+  it("a pool sale that is not confirmed goes over the classic route", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.ustry, ENTRY, 20n * UNIT);
+    chain.classicQuote = 20n * UNIT;
+    chain.poolQuote = () => 21n * UNIT;
+    chain.invokeFee = 5n * UNIT;
+    const confirmFee = () => Promise.resolve(false);
+    const { w } = wallet(chain, { network: "mainnet", confirmFee });
+    expect(await w.sell(20n * UNIT, 15n * UNIT)).toMatchObject({ sold: true, hash: "classic" });
+    expect(swaps(chain)).toHaveLength(0);
+  });
+});
+
+describe("the NAV on mainnet", () => {
+  it("is read through the wallet's own chain, not the default server", async () => {
+    const chain = new FakeChain();
+    chain.network = { passphrase: "Public Global Stellar Network ; September 2015" };
+    chain.set(CFG.ustry, CAMP, 10n * UNIT);
+    const read = chain.read.bind(chain);
+    const asked: string[] = [];
+    chain.read = (c, method, args) => {
+      if (c !== MAINNET_REDSTONE_FEED) return read(c, method, args);
+      asked.push(method);
+      return Promise.resolve(
+        method === "decimals" ? 7 : { price: NAV, timestamp: BigInt(now() - 60) },
+      );
+    };
+    const elsewhere = vi.spyOn(Chain.prototype, "read").mockRejectedValue(new Error("down"));
+    try {
+      const { w } = wallet(chain, { network: "mainnet", ownNav: true });
+      expect((await w.quoteTakeOut(CAMP, true)).atLeast).not.toBeNull();
+      expect(asked).toEqual(["decimals", "lastprice"]);
+      expect(elsewhere).not.toHaveBeenCalled();
+    } finally {
+      elsewhere.mockRestore();
+    }
   });
 });
 

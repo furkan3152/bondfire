@@ -9,9 +9,11 @@ import {
   PERIOD_WEEK,
   firstPossibleBuy,
   ledgerDate,
+  offerAtNav,
   passValidUntil,
   samePassEnd,
   samePlan,
+  type EntryBondOffer,
   type PassCeiling,
   type Plan,
   type SaleOffer,
@@ -51,6 +53,7 @@ import {
 } from "./common.tsx";
 import { errorText, quoteFailure, sendNotLanded, type QuoteFailure } from "./errors.ts";
 import { woodLines } from "./home.ts";
+import { PinForm } from "./pin.tsx";
 import {
   capToSign,
   changed,
@@ -973,7 +976,9 @@ export function TakeOutSheet(
   const [noPlan, setNoPlan] = useState<QuoteFailure | null>(null);
   const [planTry, setPlanTry] = useState(0);
   // Bonds in the entry wallet, from its live balance, in any session (also after a reload).
-  const [offer, setOffer] = useState<SaleOffer | null>(null);
+  const [read, setRead] = useState<EntryBondOffer | null>(null);
+  // The offer as a hold began on it: a price read meanwhile does not change what is held for.
+  const [held, setHeld] = useState<EntryBondOffer | null>(null);
   const [preview, setPreview] = useState<ExchangeSendPreview | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const act = useAction(t, p.onBusy, whenOf(view));
@@ -1016,15 +1021,17 @@ export function TakeOutSheet(
 
   useEffect(() => {
     if (entryBonds === 0n) {
-      setOffer(null);
+      setRead(null);
       return;
     }
     let live = true;
     chain.entryBondOffer().then(
       (o) => {
-        if (live) setOffer(o);
+        if (live) setRead(o);
       },
-      () => undefined,
+      () => {
+        if (live) setRead((last) => last && { ...last, unread: true });
+      },
     );
     return () => {
       live = false;
@@ -1212,7 +1219,7 @@ export function TakeOutSheet(
       if (r.sold) landed(done, { text: t.soldAtLeast(usd(r.minimum)), link: tx(r.hash) });
       else if (r.reason === "unknown") landed(done, { text: t.saleUnknown });
       else if (r.reason === "price") landed(done, { text: t.belowMinimum(BOND) });
-      else throw new SheetError(errorText(r.error ?? new Error("failed"), t.errors));
+      else throw new SheetError(errorText(new Error(r.error ?? "failed"), t.errors));
       step(t.readingCamp);
       await p.onRefresh();
     });
@@ -1226,21 +1233,30 @@ export function TakeOutSheet(
     });
 
   const showTakeOut = inCamp && p.sendOnly !== true;
+  const sale = held ?? read;
+  const offer = sale?.offer ?? null;
+  const atNav = offer === null ? null : offerAtNav(offer, view.nav?.nav7 ?? null);
   return (
     <Sheet title={t.takeOut} onClose={p.onClose} closeLabel={t.close} busy={act.busy}>
       {entryBonds > 0n && (
         <div className="card">
           <strong>{t.entryBonds(usd(entryBonds), BOND_NAME)}</strong>
           <span className="muted">{t.entryNotPq}</span>
+          {atNav !== null && <span>{t.bondsWorth(usd(atNav.worth))}</span>}
+          {atNav?.below === true && <span className="warn">{t.offerBelowNav}</span>}
+          {offer !== null && atNav === null && <span className="warn">{t.offerNoNav}</span>}
+          {sale !== null && offer === null && <span>{t.noOffer}</span>}
+          {offer !== null && sale?.unread === true && <span className="warn">{t.offerUnread}</span>}
           <div className="row two">
-            <button
-              type="button"
-              className="wb"
+            <HoldButton
+              label={t.holdToSell(offer === null ? "…" : usd(offer.atLeast))}
+              hint={t.keepHolding}
               disabled={act.busy || offer === null}
-              onClick={() => offer && void sellNow(offer)}
-            >
-              {offer === null ? t.sellNowAt("…") : t.sellNowAt(usd(offer.atLeast))}
-            </button>
+              onPress={(down) => {
+                setHeld(down ? read : null);
+              }}
+              onHold={() => offer && void sellNow(offer)}
+            />
             {view.campExists && (
               <button
                 type="button"
@@ -1454,7 +1470,7 @@ export function TakeOutSheet(
   );
 }
 
-type Section = "proof" | "risk" | "restore" | "network";
+type Section = "proof" | "risk" | "restore" | "network" | "save";
 
 export function MenuSheet(p: {
   t: T;
@@ -1465,12 +1481,15 @@ export function MenuSheet(p: {
   moving: boolean;
   onClose: () => void;
   onRestore: (file: File) => void;
+  /** Downloads the key file again when the PIN is right; the error to show, or null. */
+  onSaveKey: (pin: string) => Promise<string | null>;
 }) {
   const { t } = p;
   const [section, setSection] = useState<Section | null>(null);
-  const item = (s: Section, label: string) => (
+  const item = (s: Section, label: string, wide = false) => (
     <button
       type="button"
+      className={wide ? "wide" : undefined}
       aria-pressed={section === s}
       onClick={() => {
         setSection(section === s ? null : s);
@@ -1486,6 +1505,7 @@ export function MenuSheet(p: {
         {item("risk", t.riskMenu)}
         {item("restore", t.restore)}
         {item("network", t.networkMenu)}
+        {item("save", t.saveAgain, true)}
       </nav>
       {section === "proof" && <Proof t={t} view={p.view} chain={p.chain} receipts={p.receipts} />}
       {section === "risk" && (PRACTICE ? <RiskList t={t} /> : <RealMoney t={t} />)}
@@ -1506,6 +1526,7 @@ export function MenuSheet(p: {
           </label>
         </div>
       )}
+      {section === "save" && <SaveKey t={t} onSaveKey={p.onSaveKey} />}
       {section === "network" && (
         <div className="card">
           <strong>{NETWORK_LABEL}</strong>
@@ -1516,6 +1537,50 @@ export function MenuSheet(p: {
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** The key file again, behind the PIN: the words go to the file, never to the screen. */
+function SaveKey(p: { t: T; onSaveKey: (pin: string) => Promise<string | null> }) {
+  const { t } = p;
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(0);
+  const line = useRef<HTMLDivElement>(null);
+  // On a phone the answer is under the fold.
+  useEffect(() => {
+    if (error !== null || saved > 0) line.current?.scrollIntoView({ block: "nearest" });
+  }, [error, saved]);
+  return (
+    <div className="card">
+      <p>
+        {t.saveKey1} {t.deviceCopy}
+      </p>
+      <p className="strong">{t.saveKey2}</p>
+      <h3>{t.enterPin}</h3>
+      <PinForm
+        // A saved file empties the field.
+        key={saved}
+        t={t}
+        label={t.enterPin}
+        action={t.saveFile}
+        error={error}
+        onPin={(pin) => {
+          setError(null);
+          void p.onSaveKey(pin).then((failure) => {
+            setError(failure);
+            if (failure === null) setSaved((n) => n + 1);
+          });
+        }}
+      />
+      <div ref={line} className="pending" role="status" aria-live="polite">
+        {error === null && saved > 0 && t.savedAgain}
+        {error !== null && (
+          <span className="warn" role="alert">
+            {error}
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 

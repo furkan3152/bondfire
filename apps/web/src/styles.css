@@ -973,6 +973,9 @@ dialog.sheet :focus-visible {
   grid-template-columns: repeat(2, 1fr);
   gap: var(--u);
 }
+.menu .wide {
+  grid-column: 1 / -1;
+}
 .menu button {
   min-height: 48px;
   border: var(--u) solid var(--ink);
@@ -1023,6 +1026,13 @@ dialog.sheet :focus-visible {
   text-align: center;
   flex: 1;
   min-width: 0;
+}
+/* In the menu's card the button goes under the field, which needs room for six digits. */
+.card .pin-form {
+  flex-wrap: wrap;
+}
+.card .pin-form .primary {
+  flex-basis: 100%;
 }
 .shields {
   display: flex;

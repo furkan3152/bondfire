@@ -14,6 +14,7 @@ import {
   passCeiling,
   planConfirmedSweep,
   resumeStep,
+  offerAtNav,
   saleOffer,
   sendEndsHold,
   type SweepInputs,
@@ -34,6 +35,18 @@ describe("freshNav (decision 20)", () => {
     expect(freshNav({ nav7: 0n, timestamp: NOW }, NOW)).toBeNull();
     expect(freshNav({ nav7: -1n, timestamp: NOW }, NOW)).toBeNull();
     expect(freshNav({ nav7: NAV, timestamp: Number.NaN }, NOW)).toBeNull();
+  });
+});
+
+describe("an offer against the NAV", () => {
+  const offer = (atLeast: bigint) => ({ bonds: 20n * UNIT, atLeast });
+  const NAV = 10_845_000n; // 20 bonds are worth $21.69
+
+  it("says what the bonds are worth, and when $X is more than 2% under it", () => {
+    expect(offerAtNav(offer(99_500_000n), NAV)).toEqual({ worth: 216_900_000n, below: true });
+    expect(offerAtNav(offer(212_562_000n), NAV)?.below).toBe(false); // 2% exactly
+    expect(offerAtNav(offer(212_561_999n), NAV)?.below).toBe(true);
+    expect(offerAtNav(offer(99_500_000n), null)).toBeNull();
   });
 });
 

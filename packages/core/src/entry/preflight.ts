@@ -6,7 +6,7 @@
  * nothing is signed and no leaf is spent.
  */
 import { BASE_RESERVE, availableXlm, type EntryAccount } from "./reserve.ts";
-import { ceilDiv, toDecimal } from "./units.ts";
+import { UNIT, ceilDiv, toDecimal } from "./units.ts";
 
 /** A classic asset the entry account must trust to receive a call's output. */
 export interface TrustAsset {
@@ -62,6 +62,36 @@ export class FeeShortError extends Error {
   ) {
     const add = missing === null ? "Add XLM" : `Add at least ${xlmUp(missing)} XLM`;
     super(`${add} to your entry wallet for the fee, then try again. Nothing was sent.`, options);
+  }
+}
+
+/**
+ * The most network fee the entry wallet signs without asking the owner, 2
+ * XLM. A mainnet deploy or pass is well under it today; far more means that
+ * archived contract code has to be restored (docs/MAINNET.md, Upkeep) or
+ * that the network's storage price rose.
+ */
+export const FEE_LIMIT = 2n * UNIT;
+
+/** An answer to the fee question later than this, ms, may be too late for the transaction's time limit (120 s). */
+export const FEE_ANSWER_MS = 60_000;
+
+/**
+ * The transaction's fee is over {@link FEE_LIMIT} and the owner did not
+ * confirm it, or confirmed it too late. It was not signed by the entry
+ * wallet and not sent; a signed owner request waits, as after a
+ * {@link FeeShortError}, and asking again asks for the fee again.
+ */
+export class FeeHighError extends Error {
+  constructor(
+    readonly fee: bigint,
+    readonly late = false,
+  ) {
+    super(
+      late
+        ? "The network fee was confirmed too late. Try again. Nothing was sent."
+        : `The network fee is ${toDecimal(fee)} XLM now and you did not confirm it. Nothing was sent.`,
+    );
   }
 }
 

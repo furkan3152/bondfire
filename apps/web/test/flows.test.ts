@@ -8,6 +8,7 @@
 import {
   AlreadyLandedError,
   CampAddressError,
+  FeeHighError,
   FeeShortError,
   LEDGERS_PER_DAY,
   PERIOD_WEEK,
@@ -30,7 +31,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CampView, KeeperPass } from "../src/chain/constants.ts";
 import { decodeRequest } from "../src/chain/decode.ts";
 import { DEPLOYMENT } from "../src/env.ts";
-import { entryStore, nextRecord, setCampAddress, type StoredCamp } from "../src/store/secure.ts";
+import {
+  entryStore,
+  nextRecord,
+  saveCamp,
+  setCampAddress,
+  type StoredCamp,
+} from "../src/store/secure.ts";
 import { dayDate, fullDate, priceCap, usd } from "../src/ui/common.tsx";
 import { errorText, isNetworkFailure, quoteFailure, sendNotLanded } from "../src/ui/errors.ts";
 import { alone, autoBackoff, campValue, nextBuy, recoveryFileProblem } from "../src/ui/home.ts";
@@ -183,6 +190,13 @@ describe("failures that name what to do", () => {
     expect(errorText(new FeeShortError(130_000_000n, 80_050_000n), w)).toBe(
       "Add at least 8.01 XLM to your entry wallet for the fee, then try again. Nothing was sent.",
     );
+  });
+
+  it("a network fee that was not confirmed is named exactly, and nothing was sent", () => {
+    expect(errorText(new FeeHighError(410_000_123n), w)).toBe(
+      "The network fee is 41.0000123 XLM now and you did not confirm it. Nothing was sent.",
+    );
+    expect(errorText(new FeeHighError(410_000_123n, true), w)).toContain("Try again.");
   });
 
   it("an unconfirmed XLM price and a wrong camp address say so in plain words", () => {
@@ -481,8 +495,8 @@ describe("another camp's record on this device", () => {
   });
 
   /** IndexedDB reduced to what the store calls: one key-value object store. */
-  function device(record: StoredCamp) {
-    const kv = new Map<string, unknown>([["camp:testnet", record]]);
+  function device(record?: StoredCamp) {
+    const kv = new Map<string, unknown>(record ? [["camp:testnet", record]] : []);
     const later = (target: object, event: string) => {
       queueMicrotask(() => (target as Record<string, () => void>)[event]?.());
     };
@@ -530,6 +544,17 @@ describe("another camp's record on this device", () => {
     await expect(mine.loadHold()).rejects.toThrow();
     await setCampAddress("testnet", "CAMPA", "GA");
     expect(stored()).toEqual(record("GB"));
+  });
+
+  it("says whether the browser promised to keep the key", async () => {
+    const save = (persist: () => Promise<boolean>) => {
+      device();
+      vi.stubGlobal("navigator", { storage: { persist } });
+      return saveCamp("testnet", new Uint8Array(32), "246810");
+    };
+    expect(await save(() => Promise.resolve(true))).toBe(true);
+    expect(await save(() => Promise.resolve(false))).toBe(false);
+    expect(await save(() => Promise.reject(new Error("blocked")))).toBe(false);
   });
 
   it("is this camp's own when the entry address matches, or was never kept", async () => {

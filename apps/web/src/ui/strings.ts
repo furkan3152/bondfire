@@ -127,9 +127,16 @@ export const STRINGS = {
   risk4: "A PIN stops a borrowed phone, not malware.",
   understand: "I understand · not a U.S. person, not in a sanctioned country",
   saveKey: "Save your camp key",
-  saveKey1: "Lose it and nobody can open this camp.",
+  saveKey1: "This file is your only backup. Lose it and nobody can open this camp.",
+  /** Why the copy on the device does not count (Safari clears script-made storage after 7 days). */
+  deviceCopy:
+    "A browser, Safari above all, can delete the copy on this device after a week without a visit.",
   saveKey2: "Never share this file or paste its contents into another app.",
   saveFile: "Save file",
+  saveAgain: "Save the key file again",
+  savedAgain: "Look for the file in your downloads and keep it somewhere safe.",
+  /** `navigator.storage.persist()` said no. */
+  notKept: "This browser may delete its copy of your key. Keep the key file safe.",
   openKey: "Open your saved key",
   openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",
   otherCamp: "This file is for another camp.",
@@ -166,10 +173,10 @@ export const STRINGS = {
     `The first ${n} XLM set up the camp: ${keeps} XLM stay in your entry wallet for Stellar's reserve and fees; the rest pays for making the camp and its first pass.`,
   /** Mainnet: the camp limit as a number (packages/core CAMP_CAP). */
   aboveFirst: (cap: string) =>
-    `XLM above that becomes USDC in camp, up to $${cap}; more waits in your entry wallet.`,
+    `XLM above that becomes USDC in camp, up to $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
   /** Mainnet, once the camp exists: what a new deposit does. */
   laterXlm: (cap: string) =>
-    `XLM you add now becomes USDC in camp, up to the camp limit of $${cap}; more waits in your entry wallet.`,
+    `XLM you add now becomes USDC in camp, up to the camp limit of $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
   /** The camp address takes USDC only; anything else is not shown, and the app does not take it out. */
   usdcOnlyHere:
     "Send USDC only. XLM or other tokens sent to this address are not shown here; npm run exit recovers XLM.",
@@ -272,7 +279,13 @@ export const STRINGS = {
   nothingToTakeOut: "Nothing to take out.",
   noSaleWithoutTap: "NAV unavailable. Nothing is sold without your tap.",
   belowMinimum: (bond: string) => `Price below your minimum. Kept as ${bond}.`,
-  sellNowAt: (u: string) => `Sell now at $${u}?`,
+  holdToSell: (u: string) => `Hold to sell at $${u}`,
+  /** Bonds in the entry wallet against the NAV, and what the owner should know before selling. */
+  bondsWorth: (u: string) => `Worth about $${u} at the bond's NAV.`,
+  offerBelowNav: "This price is more than 2% below that. You can also wait.",
+  offerNoNav: "The bond's NAV can't be read now, so this price could not be compared with it.",
+  offerUnread: "One market could not be read, so a better price may exist. You can also wait.",
+  noOffer: "No price for these bonds right now.",
   asBond: (bond: string) => `As ${bond}`,
   leavesAs: "Leaves the camp as",
   reachesAs: "Reaches the exchange as",
@@ -472,8 +485,10 @@ export const STRINGS = {
         ? "Here the keeper runs its fixed rule today: the model's daily calls are used up."
         : "Here the keeper runs its fixed rule: no model key is set on this service.",
   openInChrome: "Open in Chrome",
-  openInBrowser: "Open in your browser to keep your keys safe.",
-  openInSafari: "Open this page in Safari to keep your keys safe. Copy its address:",
+  openInBrowser:
+    "Open this page in your browser to use a camp. The key file you save there is your only backup.",
+  openInSafari:
+    "Open this page in Safari to use a camp. The key file you save there is your only backup: Safari can delete its own copy after a week without a visit. Copy the address:",
   entryWallet: "Entry wallet",
   notPq: "not post-quantum",
   cantRead: "Can't read this request. Not signing.",
@@ -481,6 +496,13 @@ export const STRINGS = {
   goesTo: (a: string, memo: string | null) =>
     memo === null ? `Goes to exchange ${a}` : `Goes to exchange ${a}, memo ${memo}`,
   feeXlm: (x: string) => `Fee: at most ${x} XLM from your entry wallet`,
+  /** The entry wallet's fee question (packages/core FEE_LIMIT). */
+  feeHighTitle: "High network fee",
+  feeHigh: (x: string) => `This step's network fee is up to ${x} XLM, from your entry wallet.`,
+  feeHighWhy:
+    "It is usually under 1 XLM. It can be this high when the contracts have not been used for a long time, or when Stellar's storage price rises. If you do not pay it, nothing is sent.",
+  feeHighPay: (x: string) => `Hold to pay up to ${x} XLM`,
+  notNow: "Not now",
   signedBoth: "Signed with both post-quantum keys: ML-DSA-65 and LMS.",
   keeperStops: "The keeper stops buying.",
   change: "Hold to change",

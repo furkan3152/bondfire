@@ -160,13 +160,14 @@ export async function storedSeedIs(network: string, seed: Uint8Array): Promise<b
  * recovery file on this device: its leaf counter is unknown, so the first
  * owner signature uses the restore gap. A record of another seed is never
  * replaced unless `replace` says the owner agreed; then nothing of it is kept.
+ * Returns whether the browser promised not to delete its storage by itself.
  */
 export async function saveCamp(
   network: string,
   seed: Uint8Array,
   pin: string,
   opts: { restored?: boolean; replace?: boolean; entry?: string } = {},
-): Promise<void> {
+): Promise<boolean> {
   if (!isPin(pin)) throw new Error("PIN must be 6 digits");
   const previous = await get<StoredCamp>(key(network));
   const same = previous === undefined ? true : (await storedSeedIs(network, seed)) === true;
@@ -196,9 +197,10 @@ export async function saveCamp(
     ),
   );
   try {
-    await navigator.storage.persist();
+    return await navigator.storage.persist();
   } catch {
     // Best effort; the recovery file is the backup.
+    return false;
   }
 }
 

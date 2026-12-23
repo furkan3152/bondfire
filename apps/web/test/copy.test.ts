@@ -61,7 +61,9 @@ describe("Add wood: what the first XLM pay for", () => {
         keeps: "4.50",
         carry: "25",
       })[2],
-    ).toBe("XLM above that becomes USDC in camp, up to $25; more waits in your entry wallet.");
+    ).toBe(
+      "XLM above that becomes USDC in camp, up to $25; more waits in your entry wallet as XLM, whose price moves.",
+    );
     expect(t.step1("25")).toContain("up to the camp limit of $25.");
   });
 
@@ -78,8 +80,17 @@ describe("Add wood: what the first XLM pay for", () => {
     expect(
       woodLines(t, { testnet: false, campExists: true, minimum: "8", keeps: "4.50", carry: "25" }),
     ).toEqual([
-      "XLM you add now becomes USDC in camp, up to the camp limit of $25; more waits in your entry wallet.",
+      "XLM you add now becomes USDC in camp, up to the camp limit of $25; more waits in your entry wallet as XLM, whose price moves.",
     ]);
+  });
+});
+
+describe("where the key is kept", () => {
+  it("calls the key file the only backup, and promises no safe storage", () => {
+    for (const line of [t.saveKey1, t.openInSafari, t.openInBrowser])
+      expect(line).toMatch(/only backup/);
+    for (const line of [t.deviceCopy, t.openInSafari]) expect(line).toMatch(/Safari .*delete/);
+    expect(`${t.openInSafari} ${t.openInBrowser}`).not.toMatch(/keep your keys safe/);
   });
 });
 

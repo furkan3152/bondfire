@@ -35,6 +35,7 @@ import {
   type CampConfig,
   type ContractCall,
   type DeployProofs,
+  type EntryBondOffer,
   type ExchangeSendAmounts,
   type ExchangeSendPreview,
   type PassCeiling,
@@ -96,6 +97,8 @@ export class CampChain {
   constructor(
     readonly worker: KeyWorker,
     readonly owner: OwnerPublicInfo,
+    /** Asks the owner about a network fee over core's `FEE_LIMIT`. */
+    confirmFee?: (fee: bigint) => Promise<boolean>,
   ) {
     const passphrase = this.chain.network.passphrase;
     this.entry = {
@@ -121,6 +124,8 @@ export class CampChain {
           ustryIssuer === undefined
             ? null
             : { code: DEPLOYMENT.assets.ustryCode ?? "USTRY", issuer: ustryIssuer },
+        // Play money on the practice site, whose network's fees pass the limit on ordinary days.
+        ...(PRACTICE || confirmFee === undefined ? {} : { confirmFee }),
       },
       this.entry,
       owner,
@@ -190,7 +195,7 @@ export class CampChain {
     // The exit hold: a held sack is never swept (decision 27). Unknown counts as held.
     const held = campExists ? await this.wallet.held(camp).catch(() => true) : false;
     // Shown as "NAV unavailable" when the read fails or is stale, never as 0 (decision 20).
-    const nav: CampView["nav"] = await readMainnetNav().then(
+    const nav: CampView["nav"] = await this.readNav().then(
       (n) => (freshNav(n, Math.floor(Date.now() / 1000)) === null ? null : n),
       () => null,
     );
@@ -217,6 +222,11 @@ export class CampChain {
       held,
       readAt: Date.now(),
     };
+  }
+
+  /** The NAV feed is on mainnet: through this chain there, through the default server from testnet. */
+  private readNav() {
+    return IS_TESTNET ? readMainnetNav() : readMainnetNav(this.chain);
   }
 
   /**
@@ -342,12 +352,11 @@ export class CampChain {
       this.proofs = { camp, pop: await this.worker.pop(message) };
     }
     const result = await sendDeploy(
-      (args) => this.chain.invokeWith(this.entry, campConfig.factory, "deploy", args),
+      (args) => this.wallet.invoke(campConfig.factory, "deploy", args),
       camp,
       this.owner,
       this.proofs.pop,
     );
-    this.wallet.landed(result.ledger);
     await setCampAddress(NETWORK, camp, this.owner.entry);
     return result;
   }
@@ -425,7 +434,7 @@ export class CampChain {
   async defaultCeiling(): Promise<PassCeiling> {
     const r = (await this.chain.read(campConfig.pool, "get_reserves")) as bigint[];
     const spot = ((r[campConfig.usdcIdx] ?? 0n) * UNIT) / (r[campConfig.ustryIdx] ?? 1n);
-    const nav = await readMainnetNav().then(
+    const nav = await this.readNav().then(
       (n) => freshNav(n, Math.floor(Date.now() / 1000)),
       () => null,
     );
@@ -463,8 +472,8 @@ export class CampChain {
     return this.wallet.takeOut(camp, plan, onStep);
   }
 
-  /** `Sell now at $X?` for every bond in the entry wallet, from its live balance. */
-  async entryBondOffer(): Promise<SaleOffer | null> {
+  /** `Hold to sell at $X` for every bond in the entry wallet, from its live balance. */
+  async entryBondOffer(): Promise<EntryBondOffer | null> {
     return this.wallet.entryBondOffer();
   }
 
@@ -488,7 +497,7 @@ export class CampChain {
     return (await this.wallet.finishPendingOwnerCall(camp))?.result ?? null;
   }
 
-  /** `Sell now at $X?`: the explicit tap, for the offer's bonds with $X as the minimum. */
+  /** `Hold to sell at $X`: the explicit tap, for the offer's bonds with $X as the minimum. */
   async sellNow(offer: SaleOffer): Promise<SaleResult> {
     return this.wallet.sellNow(offer);
   }
