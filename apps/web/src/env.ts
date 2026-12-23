@@ -43,6 +43,10 @@ export const PRACTICE = IS_TESTNET && DEPLOYMENT.assets.ustryIssuer === undefine
 declare const __SITES__: { mainnet: string; practice: string };
 /** The other hosted site: play money from the real-money one, and the other way round. */
 export const OTHER_SITE = IS_TESTNET ? __SITES__.mainnet : __SITES__.practice;
+/** The feedback form, on the practice site only: the real-money origin holds owner keys. */
+export const FEEDBACK = IS_TESTNET
+  ? "/feedback.html"
+  : `${__SITES__.practice}/feedback.html?from=mainnet`;
 
 /** The badge on every screen. */
 export const NETWORK_LABEL = PRACTICE

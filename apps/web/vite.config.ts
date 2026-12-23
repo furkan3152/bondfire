@@ -43,7 +43,7 @@ const previewTags = (): Plugin => ({
     return [
       meta({
         property: "og:url",
-        content: `${SITE}${ctx.path === "/gift.html" ? "/gift.html" : "/"}`,
+        content: `${SITE}${ctx.path === "/index.html" ? "/" : ctx.path}`,
       }),
       meta({ property: "og:image", content: `${SITE}/og.png` }),
       meta({
@@ -68,8 +68,14 @@ export default defineConfig({
     sourcemap: false,
     // Fonts stay files: the service's CSP allows fonts from 'self' only, not data: URLs.
     assetsInlineLimit: (file) => (file.endsWith(".woff2") ? false : undefined),
-    // Two pages: the owner app and the gift page (served from its own origin).
-    rolldownOptions: { input: { app: "index.html", gift: "gift.html" } },
+    // The owner app and the gift page; the feedback page is on the practice site only.
+    rolldownOptions: {
+      input: {
+        app: "index.html",
+        gift: "gift.html",
+        ...(network === "testnet" ? { feedback: "feedback.html" } : {}),
+      },
+    },
   },
   worker: { format: "es" },
   server: { proxy: { "/api": "http://localhost:8787" } },

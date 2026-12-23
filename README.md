@@ -60,11 +60,13 @@ This was our own small test, not a saver's account. The refusals were tested on 
 Open **<https://practice.usebondfire.app>**. No wallet, no sign-up, play money.
 
 1. **Practice camp**: save the key file, open it again, choose a PIN.
-2. **Get test wood**: free test money arrives and your camp is built.
+2. **Get test wood**: free test money comes from Stellar's own test faucet, and your camp is built.
 3. Keep the plan at $10 a week, scroll down and press **Hold to sign** for about a second.
 4. Wait about 20 seconds for the money to arrive, then **Run the keeper now**: the bot buys $10 of practice bonds.
 5. **Rogue keeper**: the bot is "hacked" and tries five things. Watch each one fail.
 6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. The camp ends up empty; a few XLM stay in the ordinary account the money passed through.
+
+Then tell us what was unclear: [the feedback form](https://practice.usebondfire.app/feedback) takes a minute, in any language. **Real money ›** and **Play money ›**, on the first screen and in the menu, lead from one site to the other.
 
 The app is a campsite, so a few words have a second meaning:
 

@@ -47,6 +47,9 @@ services:
         sync: false
       - key: REBALANCER_SECRET
         sync: false
+      # The feedback form's table, through a role that can only add rows.
+      - key: FEEDBACK_DATABASE_URL
+        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: CHANNELS_API_KEY

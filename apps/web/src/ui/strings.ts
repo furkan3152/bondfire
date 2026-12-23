@@ -6,7 +6,7 @@ const PRACTICE_SITE = __NETWORK__ === "testnet";
 
 /** Said only on the practice site; left out of a mainnet build, which never shows them. */
 const PRACTICE_STRINGS = {
-  practiceHint: "no wallet needed",
+  practiceHint: "free test money",
   practice: "Practice camp",
   /** Testnet: what the app really carries in, once (packages/core TESTNET_CONVERT_MAX). */
   aboveFirstTest: (n: string, max: string) =>
@@ -135,11 +135,13 @@ export const STRINGS = {
   saveFile: "Save file",
   saveAgain: "Save the key file again",
   savedAgain: "Look for the file in your downloads and keep it somewhere safe.",
-  /** `navigator.storage.persist()` said no. */
   otherSite: PRACTICE_SITE ? "Real money" : "Play money",
   otherSiteHint: PRACTICE_SITE
     ? "Go to the app on Stellar mainnet, with real money"
     : "Try the same app on testnet, with play money",
+  feedback: "Feedback",
+  tellUs: "Tell us what you think",
+  /** `navigator.storage.persist()` said no. */
   notKept: "This browser may delete its copy of your key. Keep the key file safe.",
   openKey: "Open your saved key",
   openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",

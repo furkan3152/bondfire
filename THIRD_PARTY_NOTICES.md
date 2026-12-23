@@ -50,7 +50,7 @@ Every third-party package in `package-lock.json` that is marked neither `dev` no
 - **SEE LICENSE IN LICENSE.md** (20): `@reown/appkit` 1.8.21, `@reown/appkit-common` 1.8.21, `@reown/appkit-controllers` 1.8.21, `@reown/appkit-pay` 1.8.21, `@reown/appkit-polyfills` 1.8.21, `@reown/appkit-scaffold-ui` 1.8.21, `@reown/appkit-ui` 1.8.21, `@reown/appkit-utils` 1.8.21, `@reown/appkit-wallet` 1.8.21, `@trezor/crypto-utils` 10.0.0-beta.1, `@walletconnect/core` 2.23.0, `@walletconnect/core` 2.23.7, `@walletconnect/sign-client` 2.23.0, `@walletconnect/sign-client` 2.23.7, `@walletconnect/types` 2.23.0, `@walletconnect/types` 2.23.7, `@walletconnect/types` 2.23.9, `@walletconnect/universal-provider` 2.23.7, `@walletconnect/utils` 2.23.0, `@walletconnect/utils` 2.23.7
 - **BSD-3-Clause** (18): `@lit-labs/ssr-dom-shim` 1.6.0, `@lit/react` 1.0.8, `@lit/reactive-element` 2.1.2, `charenc` 0.0.2, `crypt` 0.0.2, `fast-uri` 3.1.9, `fast-uri` 4.2.4, `ieee754` 1.2.1, `light-my-request` 6.8.4, `lit` 3.3.0, `lit-element` 4.2.2, `lit-html` 3.3.3, `md5` 2.3.0, `secure-json-parse` 4.1.1, `sha1` 1.1.1, `smol-toml` 1.9.1, `stream-chain` 2.2.5, `stream-json` 1.9.1
 - **BlueOak-1.0.0** (6): `@isaacs/nonrecursive-glob-match` 1.1.0, `glob` 14.0.9, `lru-cache` 11.6.0, `minimatch` 11.0.13, `minipass` 7.1.3, `path-scurry` 3.0.3
-- **Unlicense** (3): `fast-sha256` 1.3.0, `tweetnacl` 1.0.3, `tweetnacl-util` 0.15.1
+- **Unlicense** (4): `fast-sha256` 1.3.0, `postgres` 4.3.0, `tweetnacl` 1.0.3, `tweetnacl-util` 0.15.1
 - **not declared** (3): `@creit.tech/xbull-wallet-connect` 0.4.0, `@hot-wallet/sdk` 1.0.11, `@near-wallet-selector/core` 8.10.2
 - **(MIT AND Apache-2.0)** (2): `near-abi` 0.2.0, `near-api-js` 5.1.1
 - **0BSD** (2): `tslib` 1.14.1, `tslib` 2.9.1

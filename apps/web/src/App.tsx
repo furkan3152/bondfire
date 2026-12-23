@@ -32,6 +32,7 @@ import {
   DEPLOYMENT,
   EXPLORER,
   NETWORK,
+  FEEDBACK,
   OTHER_SITE,
   PRACTICE,
   REPOSITORY,
@@ -1334,6 +1335,11 @@ function Steps(props: { t: T }) {
           {REPOSITORY.replace("https://", "")}
         </a>
       </p>
+      <p className="fine">
+        <a href={FEEDBACK} target="_blank" rel="noreferrer">
+          {t.tellUs}
+        </a>
+      </p>
     </section>
   );
 }
@@ -1369,6 +1375,7 @@ function PinSheet(props: {
         </label>
       )}
       {props.onFile && <p className="muted">{t.forgotPin}</p>}
+      {props.onFile && <a href={OTHER_SITE}>{t.otherSiteHint}</a>}
     </Sheet>
   );
 }

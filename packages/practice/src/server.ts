@@ -5,6 +5,7 @@
  * after the run (loop.ts; there is no separate hourly rebalance).
  * It holds testnet secrets only and refuses to start on mainnet.
  *
+ *   POST /api/feedback                         the feedback form's answers (feedback.ts)
  *   GET  /healthz                              also `nextRunAt` (Unix ms), `buyByRule: true`,
  *                                              `lastLoop` ({ finished, running }: what the last
  *                                              finished loop run and the current one did, loop.ts)
@@ -24,6 +25,7 @@
  * ANTHROPIC_API_KEY (without it every decision is the fixed rule, and the
  * routes say so), optional CHANNELS_API_KEY (keeper buys through
  * OpenZeppelin Channels; the rogue requests stay on the local fee account),
+ * FEEDBACK_DATABASE_URL (without it the form says that nothing was saved),
  * KEEPER_MODEL, LOG_DIR, PORT, DAILY_MODEL_CALLS, STATIC_DIR, TRUST_PROXY_HOPS
  * (default 1, see `PROXY_HOPS` in http.ts).
  *
@@ -53,6 +55,7 @@ import {
   type KeeperOptions,
 } from "@bondfire/keeper";
 
+import { feedbackRoute, feedbackTable } from "./feedback.ts";
 import { PROXY_HOPS, createApp } from "./http.ts";
 import { keeperLoop } from "./loop.ts";
 import { makeDip, rebalance, type RebalanceFrom } from "./rebalance.ts";
@@ -316,6 +319,16 @@ app.post("/api/practice/rogue", async (req, reply) => {
   return json({ results });
 });
 
+const feedbackUrl = process.env["FEEDBACK_DATABASE_URL"];
+if (!feedbackUrl) alert("feedback_not_set", {});
+feedbackRoute(
+  app,
+  feedbackUrl ? feedbackTable(feedbackUrl, deployedCommit(process.env)) : null,
+  (code) => {
+    alert("feedback_not_saved", { code });
+  },
+);
+
 const staticDir = resolve(process.env["STATIC_DIR"] ?? "apps/web/dist");
 if (existsSync(staticDir)) {
   const { default: fastifyStatic } = await import("@fastify/static");
@@ -324,6 +337,8 @@ if (existsSync(staticDir)) {
   // A link copied with a trailing slash opens it too.
   app.get("/c/:camp", (_req, reply) => reply.sendFile("gift.html"));
   app.get("/c/:camp/", (_req, reply) => reply.sendFile("gift.html"));
+  // A short address to pass on.
+  app.get("/feedback", (_req, reply) => reply.sendFile("feedback.html"));
 }
 
 // A page in words for a person, JSON for the API.

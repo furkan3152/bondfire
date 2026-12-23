@@ -92,6 +92,7 @@ dd {
 }
 button,
 input,
+textarea,
 a {
   font: inherit;
   color: inherit;
@@ -959,6 +960,7 @@ dialog.sheet :focus-visible {
   font-weight: 700;
 }
 .form input:not([type="checkbox"]),
+.form textarea,
 .pin {
   min-height: 48px;
   border: var(--u) solid var(--ink);
@@ -990,10 +992,22 @@ dialog.sheet :focus-visible {
 .menu .wide {
   grid-column: 1 / -1;
 }
-.menu button {
+.menu button,
+.menu a {
   min-height: 48px;
   border: var(--u) solid var(--ink);
   font-weight: 700;
+}
+/* Links that leave the app, not sections of the menu. */
+.menu a {
+  display: grid;
+  grid-auto-flow: column;
+  gap: calc(var(--u) * 2);
+  place-content: center;
+  text-decoration: none;
+}
+.menu a:hover {
+  background: rgb(58 34 24 / 8%);
 }
 .menu [aria-pressed="true"] {
   background: var(--ink);
@@ -1163,6 +1177,17 @@ dialog.sheet :focus-visible {
 }
 .inapp .address {
   max-width: 100%;
+}
+
+/* ---------- the feedback page ---------- */
+.feedback {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 3);
+}
+.form textarea {
+  padding-block: var(--u);
+  resize: vertical;
 }
 
 /* ---------- the gift page ---------- */

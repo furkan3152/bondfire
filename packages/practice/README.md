@@ -58,6 +58,28 @@ Before a buy is signed, its maximum fee must fit under `FEE_DAILY_CAP_XLM` (10) 
 
 **Anyone can use up the day's fees.** The factory is open: a stranger can make a camp, give this service's keeper a pass and have it pay the network fee of that camp's buys. At the first-buy fee estimated in [docs/MAINNET.md](../../docs/MAINNET.md) (about 0.1 XLM), about a hundred such first buys a day reach the cap, and no other camp is bought for until the fees are a day old. No camp loses money: USDC waits in it. It shows as `daily_cap_reached` in `feePayer.state` on `/healthz`; the answers are a higher cap or waiting. There is no list of allowed camps. Transactions a stranger sends to the fee account cost it nothing and do not stop buying: each is read from Horizon once and only the account's own fees are counted. After a restart the last day is read again, 4,000 transactions at a time; until that is done, a minute for each 4,000, the state is `unreadable` and nothing is signed.
 
+## The feedback form
+
+`/feedback` on the practice service posts to `POST /api/feedback` (`src/feedback.ts`), which adds a row to the `feedback` table named by `FEEDBACK_DATABASE_URL`. Without that variable, or when the database does not answer, the form says that nothing was saved and keeps the text on the screen. The table and its writer:
+
+```sql
+create table public.feedback (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  site text not null check (site in ('practice', 'mainnet')),
+  understood text check (understood in ('yes', 'partly', 'no')),
+  stuck text check (char_length(stuck) <= 2000),
+  would_use text check (would_use in ('yes', 'maybe', 'no')),
+  why text check (char_length(why) <= 2000),
+  name text check (char_length(name) <= 80),
+  may_quote boolean not null default false,
+  app_commit text check (char_length(app_commit) <= 40)
+);
+create role feedback_writer login password '...' connection limit 5;
+grant insert (site, understood, stuck, would_use, why, name, may_quote, app_commit)
+  on public.feedback to feedback_writer;
+```
+
 ## See a dip buy on testnet
 
 The practice pool follows the fund's NAV: a rebalancer moves it back. Before a camp's turn it corrects only a pool that is too expensive, so the keeper sees a cheap one; after every loop run it corrects both ways, so a dip lasts until the end of the next run (every 15 minutes) and not longer. Selling bonds in the app also pushes the price down, and is enough when the sale is large for the pool.

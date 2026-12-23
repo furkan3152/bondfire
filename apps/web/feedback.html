@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1026" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta
+      name="description"
+      content="Tell the makers of Bondfire what was clear, what was not, and what is missing."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Feedback · Bondfire" />
+    <meta
+      property="og:description"
+      content="Tell the makers of Bondfire what was clear, what was not, and what is missing."
+    />
+    <title>Feedback · Bondfire</title>
+    <style>
+      /* Shown only when the page has not drawn itself after a few seconds (no script, a failed load). */
+      .boot {
+        opacity: 0;
+        /* A jump, not motion: kept under "reduce motion", which stops every other animation. */
+        animation: boot-show 0s 4s forwards !important;
+        padding: 24px 16px;
+        text-align: center;
+        color: #eef2fa;
+        font-family: system-ui, sans-serif;
+      }
+      @keyframes boot-show {
+        to {
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot">
+        <h1>Bondfire</h1>
+        <p>Feedback</p>
+        <p>The page did not load. Check your connection and reload.</p>
+      </div>
+    </div>
+    <noscript>
+      <p style="text-align: center; color: #eef2fa">This page needs JavaScript to run.</p>
+    </noscript>
+    <script type="module" src="/src/feedback/main.tsx"></script>
+  </body>
+</html>

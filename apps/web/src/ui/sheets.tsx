@@ -30,8 +30,10 @@ import {
   BOND_NAME,
   DEPLOYMENT,
   EXPLORER,
+  FEEDBACK,
   NETWORK,
   NETWORK_LABEL,
+  OTHER_SITE,
   PRACTICE,
   REPOSITORY,
 } from "../env.ts";
@@ -209,6 +211,15 @@ function Pending(props: {
         </span>
       )}
     </div>
+  );
+}
+
+/** Asked where a practice run has just shown its point: after the keeper's runs and a take-out. */
+function TellUs({ t }: { t: T }) {
+  return (
+    <a href={FEEDBACK} target="_blank" rel="noreferrer">
+      {t.tellUs}
+    </a>
   );
 }
 
@@ -941,6 +952,7 @@ export function PassSheet(
             {t.rogueTry}
           </button>
           <Results lines={results} follow />
+          {results.length > 0 && !act.busy && <TellUs t={t} />}
         </section>
       )}
       <Pending t={t} pending={act.pending} error={act.error} />
@@ -1464,6 +1476,7 @@ export function TakeOutSheet(
         )
       )}
       <Results lines={lines} follow />
+      {PRACTICE && lines.length > 0 && !act.busy && <TellUs t={t} />}
       <Pending t={t} pending={act.pending} error={act.error} />
       {signer.element}
     </Sheet>
@@ -1506,6 +1519,12 @@ export function MenuSheet(p: {
         {item("restore", t.restore)}
         {item("network", t.networkMenu)}
         {item("save", t.saveAgain, true)}
+        <a href={OTHER_SITE} aria-label={t.otherSiteHint}>
+          {t.otherSite} <span aria-hidden="true">›</span>
+        </a>
+        <a href={FEEDBACK} target="_blank" rel="noreferrer">
+          {t.feedback} <span aria-hidden="true">›</span>
+        </a>
       </nav>
       {section === "proof" && <Proof t={t} view={p.view} chain={p.chain} receipts={p.receipts} />}
       {section === "risk" && (PRACTICE ? <RiskList t={t} /> : <RealMoney t={t} />)}
