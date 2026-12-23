@@ -424,16 +424,15 @@ export const STRINGS = {
   boughtDip: (usd: string) => `The bot bought $${usd} of bonds on a dip.`,
   /** After a buy over the NAV: the total counts bonds at NAV, the buy paid the pool. */
   overNavNote:
-    "The total counts bonds at NAV; this buy paid the pool's price, a little above it, so the total went down a little.",
+    "The bonds cost a little more than their official value (NAV), so the total went down a little.",
   ranNothing: "The bot did nothing for this account.",
   /** The model the service names on /healthz (`modelId`); without one, no name is claimed. */
   decidedModel: (id: string | null) => `Decided by: ${id ?? "the model"}`,
-  /** The rule's cause in words; a cause this page does not know shows no reason. */
+  /** The rule's cause in words; without a model there is none, and an unknown one shows none. */
   decidedRule: (cause: string | undefined) =>
     cause === undefined ? "Decided by: fixed rule" : `Decided by: fixed rule (${cause})`,
   /** Why the fixed rule decided (packages/keeper RuleCause), in words. */
   causes: {
-    no_model_configured: "no model key set on this service",
     model_timeout: "model unavailable",
     log_unreachable: "model unavailable",
     budget: "model unavailable",

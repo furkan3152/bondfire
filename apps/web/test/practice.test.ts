@@ -269,6 +269,7 @@ describe("keeper replies", () => {
     expect(t.decidedModel("claude-haiku-test")).toBe("Decided by: claude-haiku-test");
     expect(t.decidedModel(null)).toBe("Decided by: the model");
     expect(t.decidedRule(t.causes["no_such_cause"])).toBe("Decided by: fixed rule");
+    expect(t.decidedRule(t.causes["no_model_configured"])).toBe("Decided by: fixed rule");
     expect(t.decidedRule(t.causes["small_amount"])).toBe("Decided by: fixed rule (small amount)");
   });
 
