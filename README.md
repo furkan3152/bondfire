@@ -6,7 +6,7 @@ You sign a plan: how much, how often, the highest price, and when it ends. The b
 
 New here: a bot key that can only buy, and the first verifier for LMS (hash-based) signatures we could find on Soroban ([how we searched](docs/PRIOR_ART.md#how-we-searched)).
 
-**[Open the app](https://bondfire-mainnet.onrender.com)** (Stellar mainnet, real money) · **[Try it with play money](https://bondfire-practice.onrender.com)** (no wallet needed) · **[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (2:00) · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
+**[Open the app](https://bondfire-mainnet.onrender.com)** (Stellar mainnet, real money) · **[Try it with play money](https://bondfire-practice.onrender.com)** (no wallet needed) · **[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (1:52) · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
 
 <a href="https://bondfire-practice.onrender.com"><img src="docs/img/rogue.png" alt="The live app after pressing Rogue keeper: the word Rejected over a campfire, and five attempts to misuse the bot's key, each refused"></a>
 
