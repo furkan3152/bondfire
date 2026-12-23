@@ -10,7 +10,7 @@ npm run demo              # the whole flow on testnet, with throwaway keys
 npm run proof             # read-only check of the on-chain claims, testnet and mainnet
 ```
 
-A live copy, with play money and no wallet needed: <https://bondfire-practice.onrender.com>.
+A live copy, with play money and no wallet needed: <https://practice.usebondfire.app>.
 
 ## Prerequisites
 

@@ -142,9 +142,11 @@ Not read by `npm run proof`: a third camp that made the same change, tried a buy
 
 ## Hosting
 
-The live testnet app and practice service, <https://bondfire-practice.onrender.com>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 21 Dec: the fixed rule).
+The live testnet app and practice service, <https://practice.usebondfire.app>, is one Render web service, `bondfire-practice`, created 2026-12-20 11:56 UTC (as Render reports it), in Frankfurt, deployed from `main` on every commit as described in [`render.yaml`](../render.yaml). `GET /healthz` reports what it runs, including whether the keeper uses a model (`"model": false` on 21 Dec: the fixed rule).
 
-The mainnet service, described in [`render.mainnet.yaml`](../render.mainnet.yaml), is a separate one: <https://bondfire-mainnet.onrender.com>.
+The mainnet service, described in [`render.mainnet.yaml`](../render.mainnet.yaml), is a separate one: <https://usebondfire.app>.
+
+Both addresses are from 23 Dec 2026. The services still answer at their first ones, `bondfire-mainnet.onrender.com` and `bondfire-practice.onrender.com`. A browser keeps a camp's keys for one address only: a camp made at an old address is opened at the new one with its key file.
 
 ## Build verification (SEP-55)
 

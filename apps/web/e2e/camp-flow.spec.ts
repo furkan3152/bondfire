@@ -14,7 +14,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const practice = Boolean(process.env["PRACTICE_URL"]);
 const REBALANCE = "/api/practice/rebalance";
-const HOSTED = "https://bondfire-practice.onrender.com";
+const HOSTED = "https://practice.usebondfire.app";
 
 async function axe(page: Page, where: string) {
   // @axe-core/playwright types a newer Page; the API it calls is the same in 1.63.

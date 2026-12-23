@@ -67,7 +67,7 @@ The practice pool follows the fund's NAV: a rebalancer moves it back. Before a c
 3. Make a dip. This sells the service's own practice bonds into the practice pool until the price is 3% under the target. No key is needed; the reply names the prices. The service makes one dip in 5 minutes for all visitors; sooner than that it answers `dip_wait` with the time of the next one:
 
    ```sh
-   curl -X POST https://bondfire-practice.onrender.com/api/practice/dip
+   curl -X POST https://practice.usebondfire.app/api/practice/dip
    ```
 
 4. Press "Run the keeper now" again, before the next loop run ends. It buys once more, and the reply's decision record says `"kind": "dip"`. Without step 3 the camp is skipped as `no_dip`.

@@ -30,7 +30,7 @@ After a buy, another period starts only when the longer of the two periods has p
 Turn on **Buy the dip** when you sign the pass. After the keeper's regular buy, push the practice pool 3% down (once in 5 minutes, for everyone), then press **Run the keeper now** again:
 
 ```sh
-curl -X POST https://bondfire-practice.onrender.com/api/practice/dip
+curl -X POST https://practice.usebondfire.app/api/practice/dip
 ```
 
 It buys once more, and after that nothing until the next period. A recorded run is in [CLAIMS.md](CLAIMS.md#4-a-signed-plan-is-enforced).

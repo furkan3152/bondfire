@@ -41,7 +41,7 @@ does the same for Horizon.
 
 There are two ways out, in order of ease:
 
-1. In the app, <https://bondfire-mainnet.onrender.com> for a mainnet camp:
+1. In the app, <https://usebondfire.app> for a mainnet camp:
    `Take out`. Your entry wallet pays the fee. If the site is gone, build the
    app yourself with `npm --workspace @bondfire/web run build:mainnet` (or
    `build:testnet`), serve it with `npm --workspace @bondfire/web run preview`

@@ -6,7 +6,7 @@ As of 23 Dec 2026. Each limit has its test or reason in the [threat model](THREA
 
 - **Contracts:** the same wasm on testnet and mainnet. **Not audited: small amounts only.**
 - **One mainnet camp, the project's own** ([`CDFSYSSR…`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD)): one signed plan, one keeper buy of real USTRY, one take-out ([transactions](DEPLOYMENTS.md#mainnet)). It was a test of the whole path with about 1.43 USD. Nobody outside the project uses Bondfire yet.
-- **The mainnet app**, <https://bondfire-mainnet.onrender.com>, uses real money and carries at most 25 USD into a camp.
+- **The mainnet app**, <https://usebondfire.app>, uses real money and carries at most 25 USD into a camp.
 - **Testnet USDC** is Circle's.
 
 ## A stand-in, on testnet only

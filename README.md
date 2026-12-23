@@ -2,7 +2,7 @@
 
 **Save in US Treasuries (US government bonds) a little at a time. A bot does the buying, and it can't take your money out.**
 
-<a href="https://bondfire-mainnet.onrender.com"><img src="docs/img/home.png" alt="The Bondfire app: a snowy camp at night with a cabin, a fire and the words Save in US Treasuries"></a>
+<a href="https://usebondfire.app"><img src="docs/img/home.png" alt="The Bondfire app: a snowy camp at night with a cabin, a fire and the words Save in US Treasuries"></a>
 
 You want to put away $10 a week, for years. By hand, you have to remember every week. A bot never forgets, but its key could empty your account.
 
@@ -10,9 +10,9 @@ You want to put away $10 a week, for years. By hand, you have to remember every 
 
 |                |                                                                                                                                                                                               |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **App**        | [bondfire-mainnet.onrender.com](https://bondfire-mainnet.onrender.com): Stellar mainnet, real money. The app puts at most 25 USD into an account                                              |
-| **Play money** | [bondfire-practice.onrender.com](https://bondfire-practice.onrender.com): the same app on testnet, no wallet needed                                                                           |
-| **Video**      | [Watch the demo](https://bondfire-practice.onrender.com/demo.mp4) (1:52). The bot is "hacked" at 1:01                                                                                         |
+| **App**        | [usebondfire.app](https://usebondfire.app): Stellar mainnet, real money. The app puts at most 25 USD into an account                                                                          |
+| **Play money** | [practice.usebondfire.app](https://practice.usebondfire.app): the same app on testnet, no wallet needed                                                                                       |
+| **Video**      | [Watch the demo](https://practice.usebondfire.app/demo.mp4) (1:52). The bot is "hacked" at 1:01                                                                                               |
 | **On chain**   | [The factory on mainnet](https://stellar.expert/explorer/public/contract/CDT7THCHU4PVXTZ4MZMA7TIATV53YJ77IKVOKO3ERG43NBSVJNVNBDVX) and [three real transactions](#on-mainnet-with-real-money) |
 | **Check it**   | `npm run proof` compares the claims here with both networks ([how to run](#how-to-run))                                                                                                       |
 
@@ -29,7 +29,7 @@ People outside the United States who want to save in US Treasuries a little at a
 | Taking money out     | You, or anyone with the key          | Only you, with two signatures                        |
 | Your work            | Watching the bot                     | A new signature about once a month                   |
 
-<a href="https://bondfire-practice.onrender.com"><img src="docs/img/rogue.png" alt="The app after pressing Rogue keeper: the word Rejected over the fire, and five attempts to misuse the bot's key, each refused"></a>
+<a href="https://practice.usebondfire.app"><img src="docs/img/rogue.png" alt="The app after pressing Rogue keeper: the word Rejected over the fire, and five attempts to misuse the bot's key, each refused"></a>
 
 _The app with play money; it calls the bot the keeper. We pretend the bot is hacked: it tries to overspend, overpay, sell the bonds and take the money. The live contracts refuse all five attempts (checked, not submitted)._
 
@@ -57,7 +57,7 @@ This was our own small test, not a saver's account. The refusals were tested on 
 
 ## Try it in 3 minutes, with play money
 
-Open **<https://bondfire-practice.onrender.com>**. No wallet, no sign-up, play money.
+Open **<https://practice.usebondfire.app>**. No wallet, no sign-up, play money.
 
 1. **Practice camp**: save the key file, open it again, choose a PIN.
 2. **Get test wood**: free test money arrives and your camp is built.

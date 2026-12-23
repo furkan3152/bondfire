@@ -320,7 +320,7 @@ const staticDir = resolve(process.env["STATIC_DIR"] ?? "apps/web/dist");
 if (existsSync(staticDir)) {
   const { default: fastifyStatic } = await import("@fastify/static");
   await app.register(fastifyStatic, { root: staticDir });
-  // The gift page; in production it is its own origin (gift.<domain>/c/<camp>).
+  // The gift page; it shares this origin (see docs/THREAT_MODEL.md).
   // A link copied with a trailing slash opens it too.
   app.get("/c/:camp", (_req, reply) => reply.sendFile("gift.html"));
   app.get("/c/:camp/", (_req, reply) => reply.sendFile("gift.html"));

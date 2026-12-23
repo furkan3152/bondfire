@@ -81,7 +81,7 @@ export const NOT_OPEN_PAGE = `<!doctype html>
       <h1>Not open yet</h1>
       <p>Bondfire on Stellar mainnet is not open. Do not send money to any address for it.</p>
       <p>
-        <a href="https://bondfire-practice.onrender.com">Try it on testnet</a> ·
+        <a href="https://practice.usebondfire.app">Try it on testnet</a> ·
         <a href="https://github.com/furkan3152/bondfire">Source</a>
       </p>
     </main>

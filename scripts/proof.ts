@@ -494,7 +494,7 @@ async function noWithdraw(camp: Camp, rules: { buy: number; pay: number }): Prom
   process.stdout.write(
     [
       "       Signed with a real keeper key, not a placeholder: the Rogue keeper in the live app",
-      "       https://bondfire-practice.onrender.com (hosted keeper key, simulated) and the",
+      "       https://practice.usebondfire.app (hosted keeper key, simulated) and the",
       "       'rogue keeper rejected' lines of npm run demo (throwaway key), with codes such as",
       "       #3221 spending limit, #5202 and #5205 swap guard.",
       "",
