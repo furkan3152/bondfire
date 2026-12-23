@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import type { IconName } from "../scene/art.ts";
+import { Frame } from "../scene/frame.ts";
 import { Scene, type Mode, type SceneState } from "../scene/scene.ts";
 
 export function Stage(props: {
@@ -17,6 +18,7 @@ export function Stage(props: {
   children: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const around = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
   const ov = useRef<HTMLDivElement>(null);
   const watched = useRef<{ el: Element; ro: ResizeObserver } | null>(null);
@@ -36,6 +38,13 @@ export function Stage(props: {
   }, []);
   useEffect(() => {
     scene.current?.setMode(mode);
+  }, [mode]);
+  useEffect(() => {
+    if (!around.current) return;
+    const f = new Frame(around.current, mode);
+    return () => {
+      f.destroy();
+    };
   }, [mode]);
   useEffect(() => {
     scene.current?.set(state);
@@ -75,6 +84,7 @@ export function Stage(props: {
   return (
     <div className={`stage ${mode}${sheetOpen ? " sheet-open" : ""}`}>
       <canvas ref={canvas} className="scene" aria-hidden="true" />
+      <canvas ref={around} className="frame" aria-hidden="true" />
       <div className="ov" ref={ov}>
         {props.children}
       </div>

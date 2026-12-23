@@ -832,7 +832,12 @@ export function PassSheet(
           </details>
         </div>
         <div className="card pass-card" aria-live="polite">
-          {plan !== null && <strong>{planText(plan, t)}</strong>}
+          {plan !== null && (
+            <strong>
+              {planText(plan, t)}
+              {validUntil !== null && t.untilToo(date(validUntil))}
+            </strong>
+          )}
           <span>
             {ceiling !== null ? (
               view.poolPrice === null ? (
@@ -860,7 +865,7 @@ export function PassSheet(
           {ceiling !== null && ceiling.warn !== null && (
             <span className="strong">{ceilingWarning(ceiling.warn)}</span>
           )}
-          {validUntil !== null && <span>{t.until(date(validUntil))}</span>}
+          <span>{t.cantWithdraw}</span>
           {plan !== null &&
             (first === null ? (
               <span className={slow ? "warn" : "muted"} role="status">
@@ -882,7 +887,6 @@ export function PassSheet(
                 {end === null && <span className="warn">{t.noEndLeft}</span>}
               </>
             ))}
-          <span>{t.cantWithdraw}</span>
           {pass === null && (
             <>
               {/* The fixed rule needs no line here: the plan is what it follows. */}

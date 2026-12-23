@@ -12,6 +12,7 @@
  * loop that stops while the page is hidden; the loop allocates nothing.
  * `prefers-reduced-motion` shows still frames only.
  */
+import { frameSize } from "./frame.ts";
 import {
   P,
   R,
@@ -511,9 +512,13 @@ export class Scene {
   // ---------- layout and CSS variables ----------
 
   private setup(): void {
-    const vw = document.documentElement.clientWidth || window.innerWidth;
-    const vh = window.innerHeight;
-    const L = computeLayout(vw, vh, window.devicePixelRatio || 1, this.mode, this.textSize);
+    const dpr = window.devicePixelRatio || 1;
+    const page = document.documentElement.clientWidth || window.innerWidth;
+    // The scene fills what the frame around the page leaves.
+    const rail = frameSize(page, window.innerHeight, dpr, this.mode).css;
+    const vw = page - 2 * rail;
+    const vh = window.innerHeight - 2 * rail;
+    const L = computeLayout(vw, vh, dpr, this.mode, this.textSize);
     this.layout = L;
     const left = Math.floor((vw * L.dpr - L.W * L.sd) / 2) / L.dpr;
     this.canvas.width = L.W;
@@ -527,6 +532,7 @@ export class Scene {
       "--u": `${String(L.u)}px`,
       "--t": `${String(L.t)}px`,
       "--ox": `${String(left)}px`,
+      "--fr": `${String(rail)}px`,
       "--W": L.W,
       "--H": L.H,
       "--nx": L.fx,

@@ -197,9 +197,9 @@ export const STRINGS = {
   varial: "Varial (formerly Freighter) can send to an account address (read in its source).",
   keeperMayBuy: "The bot may buy bonds",
   howOften: "How often",
-  everyDay: "Every day",
-  everyWeek: "Every week",
-  everyMonth: "Every month",
+  everyDay: "Daily",
+  everyWeek: "Weekly",
+  everyMonth: "Monthly",
   howMuch: "How much each time",
   otherAmount: "Other",
   otherAmountLabel: "Whole dollars",
@@ -238,8 +238,10 @@ export const STRINGS = {
   andOneMore: (each: string, usd: string) => `${each}, and one more $${usd} on a dip`,
   paysAtMost: (p: string) => `Pays at most $${p} a bond`,
   /** Before signing: the ceiling beside the pool's price now, so the two can be compared. */
-  paysAtMostNow: (p: string, now: string) => `Pays at most $${p} a bond (about $${now} today)`,
+  paysAtMostNow: (p: string, now: string) => `At most $${p} a bond (now $${now})`,
   until: (d: string) => `Until ${d}`,
+  /** The same after the plan, on its line. */
+  untilToo: (d: string) => `, until ${d}`,
   cantWithdraw: "Can't withdraw or send.",
   /** Who decides on the service's keeper runs, from /healthz (practice.ts `readKeeperMode`). */
   keeperMode: (m: KeeperMode) =>

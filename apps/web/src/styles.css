@@ -76,6 +76,8 @@
 }
 body {
   margin: 0;
+  /* Inside the frame (scene/frame.ts). */
+  padding: var(--fr, 0px);
   background: var(--bar);
   overflow-x: hidden;
   line-height: 1.4;
@@ -126,8 +128,8 @@ button:disabled {
 .stage {
   position: relative;
   width: 100%;
-  height: 100vh;
-  height: 100svh;
+  height: calc(100vh - 2 * var(--fr, 0px));
+  height: calc(100svh - 2 * var(--fr, 0px));
   overflow: clip;
 }
 :root.land .stage.landing {
@@ -140,7 +142,17 @@ button:disabled {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
+/* The frame stays still while the page scrolls under it. The garland hangs behind the badges. */
+.frame {
+  position: fixed;
+  z-index: 1;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
 .ov {
+  z-index: 2;
   /* Where the toast and the sack's tip start: the scene's place for them, or lower when the
      numbers (--nh high, from --ny down) reach past it. */
   --tip: max(calc(var(--u) * var(--ty)), calc(var(--u) * (var(--ny) + 2) + var(--nh, 0px)));
@@ -202,6 +214,15 @@ button:disabled {
 :root.land .badge.top.other {
   left: auto;
   right: calc(var(--u) * 8);
+}
+/* A phone has no room to spare between the two badges. */
+:root.port .landing .badge.top {
+  left: var(--u);
+  padding-inline: calc(var(--t) * 4);
+}
+:root.port .landing .badge.top.other {
+  left: auto;
+  right: var(--u);
 }
 .badge.top.other:hover {
   border-color: var(--snL);
@@ -266,7 +287,7 @@ button:disabled {
    */
   width: max-content;
   max-width: min(
-    calc(100vw - 32px),
+    calc(100vw - 2 * var(--fr, 0px) - 32px),
     calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cx))) - 32px)
   );
 }
@@ -306,7 +327,7 @@ button:disabled {
 /* With a side sheet open the numbers also stay left of it. */
 :root.land .stage.sheet-open .numbers {
   max-width: min(
-    calc(100vw - 32px),
+    calc(100vw - 2 * var(--fr, 0px) - 32px),
     calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cx))) - 32px),
     calc(2 * var(--u) * (var(--px) - var(--nx) + var(--cx)) - 16px)
   );
@@ -361,6 +382,13 @@ button:disabled {
 :root.land .hero p {
   font-size: var(--f2);
 }
+/* A narrow phone wraps the lines inside the 16px gutter instead of running off the screen. */
+:root.port .hero p {
+  white-space: normal;
+  text-wrap: balance;
+  max-width: calc(100vw - 2 * var(--fr, 0px) - 32px);
+  margin-inline: auto;
+}
 /* The story line under the tagline: one size down, the same colour. */
 :root .hero p.story {
   margin-top: var(--u);
@@ -368,7 +396,7 @@ button:disabled {
   /* A narrow phone wraps it inside the 16px gutter instead of running off the screen. */
   white-space: normal;
   text-wrap: balance;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 2 * var(--fr, 0px) - 32px);
   margin-inline: auto;
 }
 
@@ -556,7 +584,8 @@ button:disabled {
 /* On a dark plate above the flames; it moves with the camera. */
 .rejected {
   left: calc(var(--u) * (var(--rx) - var(--cx)));
-  top: calc(var(--u) * (var(--ry) - var(--cy)));
+  /* On a small phone it would leave the screen above: it stays under the garland. */
+  top: max(calc(var(--u) * (var(--ry) - var(--cy))), calc(var(--u) * 8 + var(--f2) * 1.2));
   transform: translate(-50%, -100%);
   color: var(--gold);
   background: var(--bar);
@@ -613,17 +642,17 @@ dialog.sheet::backdrop {
   background: transparent;
 }
 :root.land dialog.sheet {
-  left: calc(var(--ox) + var(--u) * var(--px));
-  top: calc(var(--u) * var(--py));
+  left: calc(var(--fr) + var(--ox) + var(--u) * var(--px));
+  top: calc(var(--fr) + var(--u) * var(--py));
   width: calc(var(--u) * var(--pw));
   max-height: calc(var(--u) * var(--ph));
   animation: slide 0.4s steps(6) both;
 }
 :root.port dialog.sheet {
-  left: 0;
-  right: 0;
-  width: 100%;
-  bottom: 0;
+  left: var(--fr);
+  right: var(--fr);
+  width: auto;
+  bottom: var(--fr);
   height: auto;
   max-height: calc(var(--u) * var(--ph));
   border-left: 0;
