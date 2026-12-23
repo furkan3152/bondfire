@@ -256,6 +256,17 @@ function Results(props: { lines: Line[]; follow?: boolean }) {
   );
 }
 
+/** The children, folded behind `label` when `when` is set. */
+function Fold(p: { when: boolean; label: string; open?: boolean; children: ReactNode }) {
+  if (!p.when) return p.children;
+  return (
+    <details className="fold" open={p.open === true}>
+      <summary className="wb">{p.label}</summary>
+      <div className="fold-body">{p.children}</div>
+    </details>
+  );
+}
+
 export function AddWoodSheet(p: Common) {
   const { t, view } = p;
   const [tab, setTab] = useState<"exchange" | "wallets">("exchange");
@@ -273,127 +284,134 @@ export function AddWoodSheet(p: Common) {
     carry: whole(CARRY_MAX),
   });
   return (
-    <Sheet title={t.addWood} onClose={p.onClose} closeLabel={t.close} busy={busy}>
-      <div role="tablist" className="tabs" aria-label={t.addWood} onKeyDown={arrowChoose}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "exchange"}
-          onClick={() => {
-            setTab("exchange");
-          }}
-        >
-          XLM
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "wallets"}
-          onClick={() => {
-            setTab("wallets");
-          }}
-        >
-          {t.otherWallets}
-        </button>
-      </div>
-      {tab === "exchange" ? (
-        <>
-          {/* Practice: friendbot is the exchange, so its button comes before the address. */}
-          {PRACTICE && (
-            <section className="practice first" aria-label={t.practiceLabel}>
-              <h3>{t.practiceLabel}</h3>
-              <button
-                type="button"
-                className="wb"
-                disabled={busy}
-                onClick={() =>
-                  void fuel.run(t.askingFriendbot, async (step) => {
-                    await p.chain.friendbot();
-                    step(t.readingCamp);
-                    await p.onRefresh();
-                  })
-                }
-              >
-                {t.testFuel}
-              </button>
-              <p className="muted">{t.friendbot}</p>
-              <Pending t={t} pending={fuel.pending} error={fuel.error} />
-            </section>
-          )}
-          <p className="address">{groups(entry)}</p>
-          <div className="qr-row">
-            <Qr text={entry} label={entry} />
-            <CopyButton text={entry} label={t.copy} done={t.copied} />
-          </div>
-          {PRACTICE && !view.campExists ? (
-            <details className="more-info">
-              <summary>{t.woodDetails}</summary>
-              {wood.map((line) => (
-                <p key={line} className="muted">
+    <Sheet
+      title={t.addWood}
+      {...(view.campExists ? {} : { step: { number: 2, label: t.stepOf(2) } })}
+      onClose={p.onClose}
+      closeLabel={t.close}
+      busy={busy}
+    >
+      {/* Practice: friendbot is the exchange, so its button comes first. */}
+      {PRACTICE && (
+        <section className="practice first" aria-label={t.practiceLabel}>
+          <button
+            type="button"
+            className="wb primary"
+            disabled={busy}
+            onClick={() =>
+              void fuel.run(t.askingFriendbot, async (step) => {
+                await p.chain.friendbot();
+                step(t.readingCamp);
+                await p.onRefresh();
+              })
+            }
+          >
+            {t.testFuel}
+          </button>
+          <p className="muted">{t.friendbot}</p>
+          <Pending t={t} pending={fuel.pending} error={fuel.error} />
+        </section>
+      )}
+      <Fold when={PRACTICE && !view.campExists} label={t.otherWays}>
+        <div role="tablist" className="tabs" aria-label={t.addWood} onKeyDown={arrowChoose}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "exchange"}
+            onClick={() => {
+              setTab("exchange");
+            }}
+          >
+            XLM
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "wallets"}
+            onClick={() => {
+              setTab("wallets");
+            }}
+          >
+            {t.otherWallets}
+          </button>
+        </div>
+        {tab === "exchange" ? (
+          <>
+            <p className="address">{groups(entry)}</p>
+            <div className="qr-row">
+              <Qr text={entry} label={entry} />
+              <CopyButton text={entry} label={t.copy} done={t.copied} />
+            </div>
+            {PRACTICE && !view.campExists ? (
+              <details className="more-info">
+                <summary>{t.woodDetails}</summary>
+                {wood.map((line) => (
+                  <p key={line} className="muted">
+                    {line}
+                  </p>
+                ))}
+              </details>
+            ) : (
+              wood.map((line, i) => (
+                <p key={line} className={i === 0 && !view.campExists ? undefined : "muted"}>
                   {line}
                 </p>
-              ))}
-            </details>
-          ) : (
-            wood.map((line, i) => (
-              <p key={line} className={i === 0 && !view.campExists ? undefined : "muted"}>
-                {line}
-              </p>
-            ))
-          )}
-          <p className="muted">{t.entryNotPq}</p>
-          <p className="strong" role="status">
-            {!view.entry.read
-              ? t.cantReach
-              : !view.entry.exists || xlm === 0n
-                ? t.waitingXlm
-                : xlm < FUNDING_MIN && !view.campExists
-                  ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
-                  : `${t.inEntry}: ${usd(xlm)} XLM`}
-          </p>
-          {view.held && (view.entry.usdc ?? 0n) > 0n && (
-            <>
-              <p>{t.heldFor(usd(view.entry.usdc ?? 0n))}</p>
-              <button
-                type="button"
-                className="wb"
-                disabled={busy}
-                onClick={() =>
-                  void act.run(t.sending, async (step) => {
-                    // The user's explicit confirmation ends the exit hold.
-                    const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
-                    if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
-                    else if (r.skipped === "feeFloat") p.onToast({ text: t.addXlm });
-                    else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
-                    step(t.readingCamp);
-                    await p.onRefresh();
-                  })
-                }
-              >
-                {t.moveIntoCamp(usd(view.entry.usdc ?? 0n))}
-              </button>
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <p className="address">{groups(p.camp)}</p>
-          <div className="qr-row">
-            <Qr text={p.camp} label={p.camp} />
-            <CopyButton text={p.camp} label={t.copy} done={t.copied} />
-          </div>
-          <p>
-            <WithAddresses text={t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))} />
-          </p>
-          <p className="warn">{t.usdcOnlyHere}</p>
-          <p className="muted">{t.varial}</p>
-          {PRACTICE && (
-            <a className="wb" href={`/gift.html?c=${p.camp}`} target="_blank" rel="noreferrer">
-              {t.connect}
-            </a>
-          )}
-        </>
-      )}
+              ))
+            )}
+            <p className="muted">{t.entryNotPq}</p>
+            <p className="strong" role="status">
+              {!view.entry.read
+                ? t.cantReach
+                : !view.entry.exists || xlm === 0n
+                  ? t.waitingXlm
+                  : xlm < FUNDING_MIN && !view.campExists
+                    ? t.received(usd(xlm), usd(FUNDING_MIN - xlm))
+                    : `${t.inEntry}: ${usd(xlm)} XLM`}
+            </p>
+            {view.held && (view.entry.usdc ?? 0n) > 0n && (
+              <>
+                <p>{t.heldFor(usd(view.entry.usdc ?? 0n))}</p>
+                <button
+                  type="button"
+                  className="wb"
+                  disabled={busy}
+                  onClick={() =>
+                    void act.run(t.sending, async (step) => {
+                      // The user's explicit confirmation ends the exit hold.
+                      const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
+                      if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
+                      else if (r.skipped === "feeFloat") p.onToast({ text: t.addXlm });
+                      else if (r.skipped === "overCap") p.onToast({ text: t.overCap });
+                      step(t.readingCamp);
+                      await p.onRefresh();
+                    })
+                  }
+                >
+                  {t.moveIntoCamp(usd(view.entry.usdc ?? 0n))}
+                </button>
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <p className="address">{groups(p.camp)}</p>
+            <div className="qr-row">
+              <Qr text={p.camp} label={p.camp} />
+              <CopyButton text={p.camp} label={t.copy} done={t.copied} />
+            </div>
+            <p>
+              <WithAddresses text={t.checkEnds(p.camp.slice(0, 4), p.camp.slice(-4))} />
+            </p>
+            <p className="warn">{t.usdcOnlyHere}</p>
+            <p className="muted">{t.varial}</p>
+            {PRACTICE && (
+              <a className="wb" href={`/gift.html?c=${p.camp}`} target="_blank" rel="noreferrer">
+                {t.connect}
+              </a>
+            )}
+          </>
+        )}
+      </Fold>
       <Pending t={t} pending={act.pending} error={act.error} />
     </Sheet>
   );
@@ -478,6 +496,12 @@ export function PassSheet(
   const { t, view } = p;
   const pass = view.keeper;
   const [form, setForm] = useState<PlanForm>(() => formOf(pass));
+  // Renewing is what an ended plan, or one in its last week, is opened for.
+  const [changing] = useState(
+    pass !== null && (pass.state === "ended" || pass.validUntil - view.ledger < PERIOD_WEEK),
+  );
+  // The dip and the end date are folded for a first plan: no dip and four weeks suit most.
+  const [moreOpen] = useState(pass !== null && pass.buys > 1);
   /** The end the owner chose, in days from now; null until one is chosen. */
   const [days, setDays] = useState<number | null>(null);
   const [ceiling, setCeiling] = useState<PassCeiling | null>(null);
@@ -682,7 +706,13 @@ export function PassSheet(
   };
 
   return (
-    <Sheet title={t.pass} onClose={p.onClose} closeLabel={t.close} busy={act.busy}>
+    <Sheet
+      title={pass === null ? t.step2Title : t.pass}
+      {...(pass === null && view.buys === 0 ? { step: { number: 3, label: t.stepOf(3) } } : {})}
+      onClose={p.onClose}
+      closeLabel={t.close}
+      busy={act.busy}
+    >
       {pass !== null && (
         <div className="card pass-card">
           <h3>{t.passNow}</h3>
@@ -706,187 +736,179 @@ export function PassSheet(
           {paused && <span className="strong">{t.keeperPaused}</span>}
         </div>
       )}
-      <div className="card pass-card">
-        {pass === null ? <strong>{t.keeperMayBuy}</strong> : <h3>{t.passNext}</h3>}
-        <Choice
-          label={t.howOften}
-          options={[
-            [PERIOD_DAY, t.everyDay],
-            [PERIOD_WEEK, t.everyWeek],
-            [PERIOD_MONTH, t.everyMonth],
-          ]}
-          chosen={form.period}
-          disabled={act.busy}
-          onChoose={(period) => {
-            setForm((f) => changed(f, { period }));
-          }}
-        />
-        {form.period === PERIOD_MONTH && <span className="muted">{t.monthly}</span>}
-        <Choice
-          label={t.howMuch}
-          options={[
-            ...presets(form.period, form.dip).map((n) => [String(n), `$${String(n)}`] as const),
-            ["other", t.otherAmount],
-          ]}
-          chosen={form.custom === null ? String(form.dollars) : "other"}
-          disabled={act.busy}
-          onChoose={(n) => {
-            setForm((f) =>
-              n === "other"
-                ? { ...f, custom: f.custom ?? String(f.dollars) }
-                : { ...f, custom: null, dollars: BigInt(n) },
-            );
-          }}
-        />
-        {form.custom !== null && (
-          <label className="amount-field">
-            <span>{t.otherAmountLabel}</span>
-            <span className="dollar">
-              $
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={6}
-                value={form.custom}
-                disabled={act.busy}
-                aria-invalid={plan === null}
-                aria-describedby="amount-bounds"
-                onChange={(e) => {
-                  const custom = e.target.value;
-                  setForm((f) => ({ ...f, custom }));
-                }}
-              />
-            </span>
-          </label>
-        )}
-        {(form.custom !== null || plan === null) && (
-          <span id="amount-bounds" className={plan === null ? "warn" : "muted"} role="status">
-            {t.amountBounds(
-              String(minDollars(form.dip)),
-              String(maxDollars(form.period, form.dip)),
-            )}
-          </span>
-        )}
-        <label className="check switch">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={form.dip}
+      <Fold when={pass !== null} label={t.passNext} open={changing}>
+        <div className="card pass-card">
+          <Choice
+            label={t.howOften}
+            options={[
+              [PERIOD_DAY, t.everyDay],
+              [PERIOD_WEEK, t.everyWeek],
+              [PERIOD_MONTH, t.everyMonth],
+            ]}
+            chosen={form.period}
             disabled={act.busy}
-            aria-describedby="dip-how"
-            onChange={(e) => {
-              const dip = e.target.checked;
-              setForm((f) => changed(f, { dip }));
+            onChoose={(period) => {
+              setForm((f) => changed(f, { period }));
             }}
           />
-          {t.dip}
-        </label>
-        <span id="dip-how" className="muted">
-          {t.dipHow}
-          {form.dip && ` ${PRACTICE ? `${t.dipPractice} ` : ""}${t.dipChain}`}
-        </span>
-        {choices.length > 0 && end !== null && (
+          {form.period === PERIOD_MONTH && <span className="muted">{t.monthly}</span>}
           <Choice
-            label={t.endsOn}
-            options={choices.map((d) => [d, shortDate(passValidUntil(view.ledger, d))] as const)}
-            chosen={end}
+            label={t.howMuch}
+            options={[
+              ...presets(form.period, form.dip).map((n) => [String(n), `$${String(n)}`] as const),
+              ["other", t.otherAmount],
+            ]}
+            chosen={form.custom === null ? String(form.dollars) : "other"}
             disabled={act.busy}
-            onChoose={setDays}
+            onChoose={(n) => {
+              setForm((f) =>
+                n === "other"
+                  ? { ...f, custom: f.custom ?? String(f.dollars) }
+                  : { ...f, custom: null, dollars: BigInt(n) },
+              );
+            }}
           />
-        )}
-      </div>
-      <div className="card pass-card" aria-live="polite">
-        {plan !== null && <strong>{planText(plan, t)}</strong>}
-        <span>
-          {ceiling !== null ? (
-            t.paysAtMost(priceCap(ceiling.ceiling))
-          ) : ceilingFailed ? (
-            <>
-              {t.cantReach}{" "}
-              <button
-                type="button"
-                className="link"
-                onClick={() => {
-                  setCeilingTry((n) => n + 1);
-                }}
-              >
-                {t.retry}
-              </button>
-            </>
-          ) : (
-            <span className="bar" role="img" aria-label={t.loading} />
+          {form.custom !== null && (
+            <label className="amount-field">
+              <span>{t.otherAmountLabel}</span>
+              <span className="dollar">
+                $
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={6}
+                  value={form.custom}
+                  disabled={act.busy}
+                  aria-invalid={plan === null}
+                  aria-describedby="amount-bounds"
+                  onChange={(e) => {
+                    const custom = e.target.value;
+                    setForm((f) => ({ ...f, custom }));
+                  }}
+                />
+              </span>
+            </label>
           )}
-        </span>
-        {view.poolPrice !== null && (
-          <span className="muted">{t.bondCosts(usd(view.poolPrice))}</span>
-        )}
-        {ceiling !== null && ceiling.warn !== null && (
-          <span className="strong">{ceilingWarning(ceiling.warn)}</span>
-        )}
-        {validUntil !== null && <span>{t.until(date(validUntil))}</span>}
-        {plan !== null &&
-          (first === null ? (
-            <span className={slow ? "warn" : "muted"} role="status">
-              {slow ? t.firstBuyUnknown : t.firstBuyReading}
-            </span>
-          ) : (
-            <>
-              <span className={waits === null ? undefined : "strong"}>{firstBuyLine(first)}</span>
-              {waits !== null && pass?.period !== plan.period && (
-                <span className="muted">{t.firstBuyWhy}</span>
+          {(form.custom !== null || plan === null) && (
+            <span id="amount-bounds" className={plan === null ? "warn" : "muted"} role="status">
+              {t.amountBounds(
+                String(minDollars(form.dip)),
+                String(maxDollars(form.period, form.dip)),
               )}
-              {pass?.period !== plan.period &&
-                validUntil !== null &&
-                mostlyWaits(view.ledger, first.ledger, validUntil) && (
-                  <span className="strong">
-                    {t.mostlyWaits(date(first.ledger), date(validUntil))}
-                  </span>
-                )}
-              {end === null && <span className="warn">{t.noEndLeft}</span>}
-            </>
-          ))}
-        <span>{t.cantWithdraw}</span>
-        {pass === null && (
-          <>
-            <span
-              className={mode === null ? "muted unknown" : "muted"}
-              aria-hidden={mode === null ? true : undefined}
-            >
-              {t.keeperMode(mode ?? { model: false, keySet: false })}
             </span>
-            {paused && <span className="strong">{t.keeperPaused}</span>}
-          </>
-        )}
-      </div>
-      {!pass ? (
+          )}
+          <details className="more-info" open={moreOpen}>
+            <summary>{t.moreOptions}</summary>
+            <label className="check switch">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={form.dip}
+                disabled={act.busy}
+                aria-describedby="dip-how"
+                onChange={(e) => {
+                  const dip = e.target.checked;
+                  setForm((f) => changed(f, { dip }));
+                }}
+              />
+              {t.dip}
+            </label>
+            <span id="dip-how" className="muted">
+              {t.dipHow}
+              {form.dip && ` ${PRACTICE ? `${t.dipPractice} ` : ""}${t.dipChain}`}
+            </span>
+            {choices.length > 0 && end !== null && (
+              <Choice
+                label={t.endsOn}
+                options={choices.map(
+                  (d) => [d, shortDate(passValidUntil(view.ledger, d))] as const,
+                )}
+                chosen={end}
+                disabled={act.busy}
+                onChoose={setDays}
+              />
+            )}
+          </details>
+        </div>
+        <div className="card pass-card" aria-live="polite">
+          {plan !== null && <strong>{planText(plan, t)}</strong>}
+          <span>
+            {ceiling !== null ? (
+              view.poolPrice === null ? (
+                t.paysAtMost(priceCap(ceiling.ceiling))
+              ) : (
+                t.paysAtMostNow(priceCap(ceiling.ceiling), usd(view.poolPrice))
+              )
+            ) : ceilingFailed ? (
+              <>
+                {t.cantReach}{" "}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    setCeilingTry((n) => n + 1);
+                  }}
+                >
+                  {t.retry}
+                </button>
+              </>
+            ) : (
+              <span className="bar" role="img" aria-label={t.loading} />
+            )}
+          </span>
+          {ceiling !== null && ceiling.warn !== null && (
+            <span className="strong">{ceilingWarning(ceiling.warn)}</span>
+          )}
+          {validUntil !== null && <span>{t.until(date(validUntil))}</span>}
+          {plan !== null &&
+            (first === null ? (
+              <span className={slow ? "warn" : "muted"} role="status">
+                {slow ? t.firstBuyUnknown : t.firstBuyReading}
+              </span>
+            ) : (
+              <>
+                {waits !== null && <span className="strong">{firstBuyLine(first)}</span>}
+                {waits !== null && pass?.period !== plan.period && (
+                  <span className="muted">{t.firstBuyWhy}</span>
+                )}
+                {pass?.period !== plan.period &&
+                  validUntil !== null &&
+                  mostlyWaits(view.ledger, first.ledger, validUntil) && (
+                    <span className="strong">
+                      {t.mostlyWaits(date(first.ledger), date(validUntil))}
+                    </span>
+                  )}
+                {end === null && <span className="warn">{t.noEndLeft}</span>}
+              </>
+            ))}
+          <span>{t.cantWithdraw}</span>
+          {pass === null && (
+            <>
+              {/* The fixed rule needs no line here: the plan is what it follows. */}
+              {mode?.model === true && <span className="muted">{t.keeperMode(mode)}</span>}
+              {paused && <span className="strong">{t.keeperPaused}</span>}
+            </>
+          )}
+        </div>
         <HoldButton
-          label={t.holdToSign}
+          label={pass === null ? t.holdToSign : renewing ? t.renew : t.change}
           hint={t.keepHolding}
           // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
           disabled={act.busy || !view.campExists || !signable}
           onHold={() => {
-            signPass(false);
+            signPass(pass !== null);
           }}
         />
-      ) : (
+      </Fold>
+      {pass !== null && (
         <>
-          <div className="row two">
-            <HoldButton
-              label={renewing ? t.renew : t.change}
-              hint={t.keepHolding}
-              disabled={act.busy || !signable}
-              onHold={() => {
-                signPass(true);
-              }}
-            />
-            <HoldButton
-              label={t.sendHome}
-              hint={t.keepHolding}
-              disabled={act.busy}
-              onHold={() => void ownerPass({ revoke: true }, t.sentHome)}
-            />
-          </div>
+          <HoldButton
+            label={t.sendHome}
+            hint={t.keepHolding}
+            disabled={act.busy}
+            onHold={() => void ownerPass({ revoke: true }, t.sentHome)}
+          />
           {newPassFrom !== null && <p className="muted">{t.newPassWaits(newPassFrom)}</p>}
         </>
       )}

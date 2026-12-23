@@ -78,6 +78,8 @@ export function NetworkBadge(props: { className?: string }) {
  */
 export function Sheet(props: {
   title: string;
+  /** The first run's steps are numbered: this one's number, and its name for a screen reader. */
+  step?: { number: number; label: string };
   onClose?: () => void;
   closeLabel?: string;
   className?: string;
@@ -140,7 +142,14 @@ export function Sheet(props: {
       }}
     >
       <header className="sheet-head">
-        <h2>{props.title}</h2>
+        <h2>
+          {props.step && (
+            <span className="step-no" role="img" aria-label={props.step.label}>
+              {String(props.step.number)}
+            </span>
+          )}
+          {props.title}
+        </h2>
         <NetworkBadge className="in-sheet" />
         {props.onClose && (
           <button

@@ -7,63 +7,63 @@ const PRACTICE_SITE = __NETWORK__ === "testnet";
 /** Said only on the practice site; left out of a mainnet build, which never shows them. */
 const PRACTICE_STRINGS = {
   practiceHint: "free test money",
-  practice: "Practice camp",
+  practice: "Get started",
   /** Testnet: what the app really carries in, once (packages/core TESTNET_CONVERT_MAX). */
   aboveFirstTest: (n: string, max: string) =>
-    `On this practice site, up to $${max} of the XLM above ${n} becomes USDC in camp, once; the rest waits in your entry wallet.`,
+    `On this practice site, up to $${max} of the XLM above ${n} becomes USDC in your account, once; the rest waits in your entry wallet.`,
   /** Testnet's rent price is its own and can be hundreds of times mainnet's (docs/COSTS.md). */
-  testFees: "Fees on the test network can be much higher than that; test wood brings plenty.",
+  testFees: "Fees on the test network can be much higher than that; the free test money is plenty.",
   /** Testnet, once the camp exists: nothing more is carried in automatically. */
   laterXlmTest:
-    "On this practice site wood is carried into camp once; XLM you add now waits in your entry wallet.",
-  testFuel: "Get test wood",
+    "On this practice site money moves into your account once; XLM you add now waits in your entry wallet.",
+  testFuel: "Get free test money",
   friendbot: "Free play money from Stellar's test faucet, instead of an exchange.",
   /** The funding details, folded away on the practice site, where the button above is enough. */
   woodDetails: "How the XLM is used",
+  otherWays: "Or send XLM or USDC yourself",
   practiceLabel: "Practice",
-  runKeeper: "Run the keeper now",
+  runKeeper: "Run the bot now",
   buyByRule: "Buy by rule now",
-  rogue: "Rogue keeper",
+  rogue: "Hacked bot",
   /** The button says what it does; the toast keeps the short name. */
-  rogueTry: "Rogue keeper: pretend it is hacked",
+  rogueTry: "Pretend the bot is hacked",
   rejected: "Rejected",
   refused: "refused",
   /** Said once under the five lines, when all five were refused. */
   rogueHow:
-    "5 of 5 refused. Signed with the keeper's real key and checked against the live contracts, not submitted.",
-  notRun: "Not run: the camp's balance cannot cover it",
+    "5 of 5 refused. Signed with the bot's real key and checked against the live contracts, not submitted.",
+  notRun: "Not run: the account's balance cannot cover it",
   notRunWhy:
-    "Not run means the camp's balance cannot cover the request, so the pass is never reached. With bonds and USDC in camp (a $5 or $10 pass, after the keeper's first buy) all five run.",
+    "Not run means the account's balance cannot cover the request, so the plan is never reached. With bonds and USDC in your account (a $5 or $10 plan, after the bot's first buy) all five run.",
   sendAwayBySpendingLimit:
-    "The allowance of this period is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice camp before its first buy.",
+    "The allowance of this period is spent, so the spending limit refused the send first. While allowance remains, the swap guard refuses the same send (#5202 WrongAccount): npm run demo shows it, as does a new practice account before its first buy.",
   /** Which of the camp's controls refused a rogue request (packages/practice rogue.ts). */
   refusedBy: {
     "spending limit": "by the spending limit",
     "swap guard": "by the swap guard",
-    "camp rules": "by the camp's rules",
+    "camp rules": "by the account's rules",
     other: "by another check",
   },
   askingFriendbot: "The test faucet is sending XLM…",
-  keeperRunning: "The keeper is deciding and buying, up to 40 seconds…",
+  keeperRunning: "The bot is deciding and buying, up to 40 seconds…",
   simulating: "Trying five ways to misuse the key…",
-  woodComing: "Wood is on its way into camp, about 20 seconds. The keeper can buy once it is in.",
+  woodComing: "Your money is on its way in, about 20 seconds. The bot can buy once it is there.",
   /** Refusals of the practice service (packages/practice), by their `error` code. */
   practiceErrors: {
-    camp: "This is not a camp address. Nothing was run.",
+    camp: "This is not an account address. Nothing was run.",
     not_a_camp:
-      "The practice service does not know this camp. It runs only camps made on this network.",
+      "The practice service does not know this account. It runs only accounts made on this network.",
     no_model_wait:
-      "Buy by rule now follows only a run in which the model chose to wait. Run the keeper first.",
+      "Buy by rule now follows only a run in which the model chose to wait. Run the bot first.",
     practice_request:
-      "Buy by rule now follows only a run in which the model chose to wait. Run the keeper first.",
-    camp_has_no_published_keeper:
-      "The rogue keeper needs a keeper's pass for the published keeper.",
+      "Buy by rule now follows only a run in which the model chose to wait. Run the bot first.",
+    camp_has_no_published_keeper: "This test needs a plan for the hosted bot.",
     /** The 409 above when the pass names the published keeper but has not started yet. */
     not_yet_valid:
-      "The rogue keeper needs a pass in force. This pass has not started yet: its start date is above.",
-    expired: "The rogue keeper needs a pass in force. This pass has ended: renew it.",
+      "This test needs a plan in force. This plan has not started yet: its start date is above.",
+    expired: "This test needs a plan in force. This plan has ended: renew it.",
     rate_limited: "Too many practice requests from here. Try again in a minute.",
-    busy: "The practice keeper is busy with other camps. Try again in a minute.",
+    busy: "The practice bot is busy with other accounts. Try again in a minute.",
   } as Record<string, string>,
   /** The pass's price limit is taken from the practice pool's target, so the pool must be at it. */
   poolOffTarget: PRACTICE_SITE
@@ -73,12 +73,12 @@ const PRACTICE_STRINGS = {
     ? "The practice service did not answer with a price. Nothing was signed. Try again in a minute."
     : "",
   practiceRefused: "The practice service refused this request. Nothing was run.",
-  practiceFailed: "The practice service failed. Check the camp before trying again.",
-  practiceUnreachable: "Can't reach the practice service. Check the camp before trying again.",
+  practiceFailed: "The practice service failed. Check the account before trying again.",
+  practiceUnreachable: "Can't reach the practice service. Check the account before trying again.",
   practiceUnreadable:
-    "The practice service sent a reply this page can't read. Check the camp before trying again.",
+    "The practice service sent a reply this page can't read. Check the account before trying again.",
   step1Test: (max: string) =>
-    `Send XLM from your exchange to your entry wallet. On this practice site up to $${max} of it becomes USDC and moves into your camp, once. The entry wallet is not post-quantum: money waits there on its way in and out.`,
+    `Send XLM from your exchange to your entry wallet. On this practice site up to $${max} of it becomes USDC and moves into your account, once. The entry wallet is not post-quantum: money waits there on its way in and out.`,
   fineTestnet:
     "On this practice site the bond is pUSTRY, a practice stand-in made by this project; USTRY is the mainnet asset.",
   dipPractice: "Here its worth is the practice pool's target price.",
@@ -86,10 +86,10 @@ const PRACTICE_STRINGS = {
   /** Not-run requests are counted apart: they never reached the pass, so they are not passes. */
   rogueSummary: (c: { refused: number; notRefused: number; notRun: number }) =>
     [
-      `Rogue keeper: ${String(c.refused)} refused`,
+      `Hacked bot: ${String(c.refused)} refused`,
       ...(c.notRefused > 0 ? [`${String(c.notRefused)} NOT refused`] : []),
       ...(c.notRun > 0
-        ? [`${String(c.notRun)} not run: the camp's balance cannot cover them yet`]
+        ? [`${String(c.notRun)} not run: the account's balance cannot cover them yet`]
         : []),
     ].join(", "),
   standInsLine: (ustry: string) =>
@@ -111,14 +111,14 @@ const PRACTICE_STRINGS = {
 
 export const STRINGS = {
   ...(PRACTICE_SITE ? PRACTICE_STRINGS : ({} as typeof PRACTICE_STRINGS)),
-  tagline: "Save in US Treasuries.",
+  tagline: "A little into US Treasuries, every week.",
   /** The story in one line under the tagline (README: the owner key and the keeper's limit). */
-  story: "A keeper buys for you. Only your two post-quantum keys can take money out.",
-  light: "Light a fire",
+  story: "A bot buys for you. Only you can take money out, with two post-quantum keys.",
+  light: "Get started",
   realMoney: "Real money.",
   /** The real-money screen before a camp is made (realmoney.tsx). */
   realMoneyRisks: "New and not audited: use small amounts only.",
-  realMoneyCap: (cap: string) => `The app carries at most $${cap} into a camp for now.`,
+  realMoneyCap: (cap: string) => `The app carries at most $${cap} into an account for now.`,
   realMoneyWho: "USTRY is only for eligible persons outside the U.S.",
   realMoneyIssuer: "Etherfuse issues USTRY and can freeze it or take it back.",
   risk1: "USTRY is issued by Etherfuse. They can freeze or take back tokens.",
@@ -126,8 +126,9 @@ export const STRINGS = {
   risk3: "New and not audited.",
   risk4: "A PIN stops a borrowed phone, not malware.",
   understand: "I understand · not a U.S. person, not in a sanctioned country",
-  saveKey: "Save your camp key",
-  saveKey1: "This file is your only backup. Lose it and nobody can open this camp.",
+  saveKey: "Save your key",
+  stepOf: (n: number) => `Step ${String(n)} of 3`,
+  saveKey1: "This file is your only backup. Lose it and nobody can open this account.",
   /** Why the copy on the device does not count (Safari clears script-made storage after 7 days). */
   deviceCopy:
     "A browser, Safari above all, can delete the copy on this device after a week without a visit.",
@@ -144,8 +145,8 @@ export const STRINGS = {
   /** `navigator.storage.persist()` said no. */
   notKept: "This browser may delete its copy of your key. Keep the key file safe.",
   openKey: "Open your saved key",
-  openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",
-  otherCamp: "This file is for another camp.",
+  openKeyHint: "Choose the file you just saved. This checks it really opens your account.",
+  otherCamp: "This file is for another account.",
   notAKey: "This is not a Bondfire key file.",
   otherNetwork: PRACTICE_SITE
     ? "This key is for the real-money site (mainnet), not for this practice site. Keep the file safe."
@@ -153,9 +154,9 @@ export const STRINGS = {
   damagedKey: "This key file is damaged: its 24 words do not check. Use another copy.",
   otherDeployment: "This key file is for another Bondfire deployment.",
   campExists:
-    "This browser already holds a camp. Open it with its PIN, or restore from its key file.",
+    "This browser already holds an account. Open it with its PIN, or restore from its key file.",
   replaceCamp: (incoming: string, stored: string | null) =>
-    `This file opens another camp (entry ${incoming}). The camp on this browser${stored === null ? "" : ` (entry ${stored})`} will be replaced here; keep its key file. Replace it?`,
+    `This file opens another account (entry ${incoming}). The account on this browser${stored === null ? "" : ` (entry ${stored})`} will be replaced here; keep its key file. Replace it?`,
   sackActions: "Sell, move or send",
   setPin: "Set a 6-digit PIN",
   pinHint: "A PIN stops a borrowed phone, not malware.",
@@ -163,26 +164,26 @@ export const STRINGS = {
   wrongPin: "Wrong PIN.",
   openWithKey: "Open with saved key",
   keyRestored: "Key restored.",
-  addWood: "Add wood",
-  pass: "Keeper's pass",
+  addWood: "Add money",
+  pass: "Plan",
   takeOut: "Take out",
   bonds: "bonds",
   nextBuy: "next buy",
-  nextRun: "keeper's next run",
-  noPass: "no pass",
-  needWood: "add wood",
-  needWoodBefore: (d: string) => `add wood before ${d}`,
+  nextRun: "the bot's next run",
+  noPass: "no plan yet",
+  needWood: "add money",
+  needWoodBefore: (d: string) => `add money before ${d}`,
   navUnavailable: "NAV unavailable",
   sendAtLeast: (n: string) => `Send at least ${n} XLM from your exchange. No memo needed.`,
   /** What the first N XLM pay for, and what stays (packages/core fundingMinimum). */
   firstXlm: (n: string, keeps: string) =>
-    `The first ${n} XLM set up the camp: ${keeps} XLM stay in your entry wallet for Stellar's reserve and fees; the rest pays for making the camp and its first pass.`,
+    `The first ${n} XLM set up the account: ${keeps} XLM stay in your entry wallet for Stellar's reserve and fees; the rest pays for making the account and its first plan.`,
   /** Mainnet: the camp limit as a number (packages/core CAMP_CAP). */
   aboveFirst: (cap: string) =>
-    `XLM above that becomes USDC in camp, up to $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
+    `XLM above that becomes USDC in your account, up to $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
   /** Mainnet, once the camp exists: what a new deposit does. */
   laterXlm: (cap: string) =>
-    `XLM you add now becomes USDC in camp, up to the camp limit of $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
+    `XLM you add now becomes USDC in your account, up to the account limit of $${cap}; more waits in your entry wallet as XLM, whose price moves.`,
   /** The camp address takes USDC only; anything else is not shown, and the app does not take it out. */
   usdcOnlyHere:
     "Send USDC only. XLM or other tokens sent to this address are not shown here; npm run exit recovers XLM.",
@@ -193,8 +194,8 @@ export const STRINGS = {
   received: (x: string, y: string) => `Received ${x} XLM. Send at least ${y} more.`,
   otherWallets: "Other wallets",
   checkEnds: (a: string, b: string) => `Check the first and last 4 characters: ${a} … ${b}.`,
-  varial: "Varial (formerly Freighter) can send to a camp address (read in its source).",
-  keeperMayBuy: "Keeper may buy bonds",
+  varial: "Varial (formerly Freighter) can send to an account address (read in its source).",
+  keeperMayBuy: "The bot may buy bonds",
   howOften: "How often",
   everyDay: "Every day",
   everyWeek: "Every week",
@@ -209,26 +210,25 @@ export const STRINGS = {
   /** The chain cannot tell a dip buy from a regular one (vault module docs). */
   dipChain: "The chain limits the total; it can't check for a dip.",
   endsOn: "Ends",
+  moreOptions: "More options",
   /** When the chain lets the first buy of this pass happen (packages/core firstPossibleBuy). */
-  buyNow: (first: boolean) => `${first ? "First" : "Next"} buy: can come at the keeper's next run.`,
+  buyNow: (first: boolean) => `${first ? "First" : "Next"} buy: can come at the bot's next run.`,
   buyFrom: (first: boolean, d: string) => `${first ? "First" : "Next"} buy: not before ${d}.`,
-  firstBuyWhy: "A pass with another period waits, counted from the keeper's last buy.",
+  firstBuyWhy: "A plan with another period waits, counted from the bot's last buy.",
   /** Another period after a buy: the pass runs shorter than it waits (vault: same terms keep the start). */
   mostlyWaits: (from: string, to: string) =>
-    `No buys until ${from}, and this pass ends ${to}. You can renew it any day before that; renewing does not restart the wait.`,
+    `No buys until ${from}, and this plan ends ${to}. You can renew it any day before that; renewing does not restart the wait.`,
   capChanged: (p: string) =>
-    `The price went up: the pass would now pay at most $${p} a bond. Nothing was signed. Check it and hold again.`,
+    `The price went up: the plan would now pay at most $${p} a bond. Nothing was signed. Check it and hold again.`,
   firstBuyReading: "Checking the earliest buy date…",
-  firstBuyUnknown: "Can't read when this pass could buy. Nothing is signed until it can be read.",
+  firstBuyUnknown: "Can't read when this plan could buy. Nothing is signed until it can be read.",
   noEndLeft: "No end date is late enough for a buy.",
   nextBuyOrDip: (d: string) => `Next buy: not before ${d}, or sooner on a dip.`,
   firstBuyMoved:
-    "The keeper has just bought, so the dates changed. Nothing was signed. Check them and hold again.",
-  monthly: "A pass runs at most 31 days, so a monthly plan needs your signature once a month.",
-  passNow: "Your pass now",
+    "The bot has just bought, so the dates changed. Nothing was signed. Check them and hold again.",
+  monthly: "A plan runs at most 31 days, so a monthly plan needs your signature once a month.",
+  passNow: "Your plan now",
   passNext: "Renew or change it",
-  /** The pool's price now (what the keeper pays), before signing a pass. */
-  bondCosts: (p: string) => `A bond costs about $${p} today.`,
   /** The pass's ceiling follows the lower of the pool's price and the NAV (packages/core passCeiling). */
   poolOff:
     "The pool's price is more than 2% away from the bond's NAV. Your price cap follows the lower one; you can also wait.",
@@ -237,50 +237,51 @@ export const STRINGS = {
     `Up to $${usd} a ${period}${period === "month" ? " (30 days)" : ""}`,
   andOneMore: (each: string, usd: string) => `${each}, and one more $${usd} on a dip`,
   paysAtMost: (p: string) => `Pays at most $${p} a bond`,
+  /** Before signing: the ceiling beside the pool's price now, so the two can be compared. */
+  paysAtMostNow: (p: string, now: string) => `Pays at most $${p} a bond (about $${now} today)`,
   until: (d: string) => `Until ${d}`,
   cantWithdraw: "Can't withdraw or send.",
   /** Who decides on the service's keeper runs, from /healthz (practice.ts `readKeeperMode`). */
   keeperMode: (m: KeeperMode) =>
     m.model
-      ? `Keeper: ${m.id ?? "a model"}, inside this pass`
+      ? `Bot: ${m.id ?? "a model"}, inside this plan`
       : m.keySet
-        ? "Keeper: fixed rule (today's model calls are used up)"
-        : "Keeper: fixed rule (no model key is set on this service)",
+        ? "Bot: fixed rule (today's model calls are used up)"
+        : "Bot: fixed rule (no model key is set on this service)",
   holdToSign: "Hold to sign",
   keepHolding: "Keep holding…",
   renew: "Hold to renew",
-  sendHome: "Hold to send keeper home",
+  sendHome: "Hold to stop the bot",
   /** The hosted keeper is switched off, or its fee account cannot pay (/healthz `buying`). */
-  keeperPaused: "The hosted keeper is not buying now.",
-  keeperPausedShort: "the keeper is paused",
-  sentHome: "Keeper sent home. It can no longer buy.",
-  sendHomeTitle: "Send keeper home",
+  keeperPaused: "The hosted bot is not buying now.",
+  keeperPausedShort: "the bot is paused",
+  sentHome: "The bot is stopped. It can no longer buy.",
+  sendHomeTitle: "Stop the bot",
   holdToSend: "Hold to send to exchange",
-  notYetUntil: (d: string) => `the pass starts ${d}`,
+  notYetUntil: (d: string) => `the plan starts ${d}`,
   saleUnknown: "The sale's result is not known yet. Check your entry wallet before selling again.",
   passStarts: (d: string) => `Starts ${d}`,
-  passEnded: (d: string) => `Ended ${d}. Renew to let the keeper buy again.`,
-  passEndedShort: "pass ended",
-  passStartsShort: (d: string) => `${d}, when the pass starts`,
+  passEnded: (d: string) => `Ended ${d}. Renew to let the bot buy again.`,
+  passEndedShort: "plan ended",
+  passStartsShort: (d: string) => `${d}, when the plan starts`,
   /** A pass signed after a buy waits, counted from that buy (swap guard `not_before`). */
-  newPassWaits: (d: string) =>
-    `If you send the keeper home, a new pass can buy from ${d} at the earliest.`,
+  newPassWaits: (d: string) => `If you stop the bot, a new plan can buy from ${d} at the earliest.`,
   /** Home: the plan, and what the wood in camp is enough for. */
   lasts: (usd: string, n: number) => `$${usd} lasts ${String(n)} more ${n === 1 ? "buy" : "buys"}`,
   /** Less than one whole buy is left, and still enough for a smaller one. */
   lastsSmaller: (usd: string) => `$${usd} is enough for one smaller buy`,
   /** Home: the pass ends within days. */
-  endsSoon: (d: string) => `Your pass ends ${d}. Renew it`,
-  endedRenew: "Your pass has ended. Renew it",
-  afterRenewal: (d: string) => `${d}, after you renew the pass`,
+  endsSoon: (d: string) => `Your plan ends ${d}. Renew it`,
+  endedRenew: "Your plan has ended. Renew it",
+  afterRenewal: (d: string) => `${d}, after you renew the plan`,
   orOnDip: (d: string) => `${d}, or sooner on a dip`,
   readingPrice: "Reading the price…",
-  leavesCamp: (b: string) => `Leaves camp: ${b} bonds`,
+  leavesCamp: (b: string) => `Leaves your account: ${b} bonds`,
   soldAtLeast: (u: string) => `Sold for at least $${u}`,
-  fuelLeaves: (u: string) => `USDC leaves camp: $${u}`,
+  fuelLeaves: (u: string) => `USDC leaves your account: $${u}`,
   /** The issuer froze an asset: it cannot leave, and the other one still can. */
-  bondsFrozen: (b: string) => `The issuer froze your bonds: ${b} stay in camp for now.`,
-  usdcFrozen: (u: string) => `The issuer froze this USDC: $${u} stays in camp for now.`,
+  bondsFrozen: (b: string) => `The issuer froze your bonds: ${b} stay in your account for now.`,
+  usdcFrozen: (u: string) => `The issuer froze this USDC: $${u} stays in your account for now.`,
   twoSignatures: "Bonds and USDC leave separately: two signatures.",
   nothingToTakeOut: "Nothing to take out.",
   noSaleWithoutTap: "NAV unavailable. Nothing is sold without your tap.",
@@ -293,7 +294,7 @@ export const STRINGS = {
   offerUnread: "One market could not be read, so a better price may exist. You can also wait.",
   noOffer: "No price for these bonds right now.",
   asBond: (bond: string) => `As ${bond}`,
-  leavesAs: "Leaves the camp as",
+  leavesAs: "Leaves the account as",
   reachesAs: "Reaches the exchange as",
   /** Folded before signing; the signing sheet shows every line again. */
   whereItGoes: "Where the money goes, line by line",
@@ -306,17 +307,17 @@ export const STRINGS = {
   asUsdc: "As USDC",
   usdcOnly: "Only if your exchange accepts USDC on Stellar.",
   viaEntry:
-    "Between the camp and your exchange, money passes through your entry wallet (not post-quantum).",
+    "Between the account and your exchange, money passes through your entry wallet (not post-quantum).",
   inEntry: "In your entry wallet · not post-quantum",
   sendToExchange: "Send to exchange",
   memoMissing: "Memo missing. Nothing was sent.",
   sendFailedKept: "Not sent to the exchange: the money is in your entry wallet.",
   /** Bonds in the entry wallet (taken out and not sold). */
   entryBonds: (b: string, bond: string) => `In your entry wallet: ${b} bonds (${bond})`,
-  moveBack: "Move back into camp",
-  movedBack: (b: string) => `${b} bonds moved back into camp.`,
+  moveBack: "Move back into your account",
+  movedBack: (b: string) => `${b} bonds moved back into your account.`,
   keptWhere: (bond: string) =>
-    `Kept as ${bond} in your entry wallet. Sell them or move them back into camp from Take out.`,
+    `Kept as ${bond} in your entry wallet. Sell them or move them back into your account from Take out.`,
   bondsStay: "The bonds stay in your entry wallet; a send to an exchange never moves them.",
   /** What a send to an exchange moves (packages/core previewExchangeSend). */
   reachesXlm: (x: string) => `Reaches the exchange: about ${x} XLM, in one payment`,
@@ -350,7 +351,7 @@ export const STRINGS = {
   partlyDone: "Done so far, linked above. The rest did not happen.",
   sending: "Sending…",
   signing: "Signing…",
-  readingCamp: "Reading the camp…",
+  readingCamp: "Reading the account…",
   doneCount: (n: number) => `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}.`,
   doneLinked: (n: number) =>
     `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}, linked above.`,
@@ -362,16 +363,16 @@ export const STRINGS = {
   cantLoad: "Can't load this screen. Check your connection.",
   /** One sentence per failure (ui/errors.ts). */
   errors: {
-    campEmpty: "The camp is empty.",
+    campEmpty: "The account is empty.",
     cantReach: "Can't reach Stellar.",
-    cantReachSent: "Can't reach Stellar. Check the camp in a minute before trying again.",
+    cantReachSent: "Can't reach Stellar. Check the account in a minute before trying again.",
     wrongCamp:
-      "The Stellar server gave a wrong address for this camp. Send nothing now. Try again later.",
+      "The Stellar server gave a wrong address for this account. Send nothing now. Try again later.",
     xlmPrice: (reason: "unavailable" | "differs") =>
       `${reason === "unavailable" ? "The XLM price can't be checked with a second source right now." : "Two sources disagree on the XLM price."} Nothing was converted or sent: your money stays in your entry wallet.`,
     horizonBehind: "Stellar's servers are still catching up. Try again in a minute.",
     busy: "Stellar is busy. Nothing was sent. Try again in a few seconds.",
-    notConfirmed: "Sent, not confirmed yet. Check the camp before trying again.",
+    notConfirmed: "Sent, not confirmed yet. Check the account before trying again.",
     failedOnChain: (code: number | null) =>
       `Stellar did not accept this${code === null ? "" : ` (#${String(code)})`}. This step moved nothing; only its fee was paid. Try again.`,
     poolMoved:
@@ -384,8 +385,8 @@ export const STRINGS = {
       `An earlier signed request is still waiting until ${when}. Nothing new was signed.`,
     friendbotBusy: PRACTICE_SITE ? "Friendbot is busy. Try again in a minute." : "",
     friendbotDown: PRACTICE_SITE ? "Friendbot did not answer. Try again in a minute." : "",
-    noCampHere: "This browser no longer holds the camp key. Open it with your saved key file.",
-    otherWindow: "Another window is using this camp. Reload. Nothing was sent.",
+    noCampHere: "This browser no longer holds the key. Open it with your saved key file.",
+    otherWindow: "Another window is using this account. Reload. Nothing was sent.",
     noDestination: "This address does not exist on Stellar. Nothing was sent.",
     noTrust: "This address cannot receive USDC (no USDC trustline). Nothing was sent.",
     lineFull: "This address cannot hold that much USDC. Nothing was sent.",
@@ -393,7 +394,7 @@ export const STRINGS = {
     refusedCode: (code: number) =>
       `Stellar refused this before sending (error #${String(code)}). Nothing was sent.`,
     refused: "Stellar refused the transaction. Nothing was sent.",
-    unknown: "Something failed. Check the camp before trying again.",
+    unknown: "Something failed. Check the account before trying again.",
   },
   /** The camp could not be read again: the figures shown are from the last read. */
   updated: (m: number) =>
@@ -404,12 +405,12 @@ export const STRINGS = {
   restore: "Restore",
   networkMenu: "Network",
   close: "Close",
-  bought: (usd: string) => `Keeper bought $${usd} of bonds.`,
-  boughtDip: (usd: string) => `Keeper bought $${usd} of bonds on a dip.`,
+  bought: (usd: string) => `The bot bought $${usd} of bonds.`,
+  boughtDip: (usd: string) => `The bot bought $${usd} of bonds on a dip.`,
   /** After a buy over the NAV: the total counts bonds at NAV, the buy paid the pool. */
   overNavNote:
     "The total counts bonds at NAV; this buy paid the pool's price, a little above it, so the total went down a little.",
-  ranNothing: "The keeper did nothing for this camp.",
+  ranNothing: "The bot did nothing for this account.",
   /** The model the service names on /healthz (`modelId`); without one, no name is claimed. */
   decidedModel: (id: string | null) => `Decided by: ${id ?? "the model"}`,
   /** The rule's cause in words; a cause this page does not know shows no reason. */
@@ -426,21 +427,21 @@ export const STRINGS = {
     deadline: "USDC waited too long",
     practice_request: PRACTICE_SITE ? "you asked for it in practice" : "",
   } as Record<string, string>,
-  waiting: "Keeper is waiting.",
+  waiting: "The bot is waiting.",
   noBuy: (why: string) => `No buy: ${why}.`,
   /** Why a keeper run skipped a camp (packages/keeper outcome reasons), in words. */
   skipReasons: {
-    no_keeper: "no keeper's pass in force",
-    other_agent: "the pass names another keeper",
-    expired: "the pass has ended",
-    not_yet_valid: "the pass is not in force yet",
+    no_keeper: "no plan in force",
+    other_agent: "the plan names another bot",
+    expired: "the plan has ended",
+    not_yet_valid: "the plan is not in force yet",
     bought_this_period: "this period's buy is already made",
     history_unclear: "the last buy is still being recorded; the next run looks again",
     no_dip: "the regular buy is made, and the pool's price is not low enough for a second one",
-    below_min_buy: "less than $1 of USDC or of this pass's limit is left",
+    below_min_buy: "less than $1 of USDC or of this plan's limit is left",
     rpc_error: "Stellar could not be read; the next run tries again",
     run_budget: "this run's buys are used up; the next run goes on",
-    price_above_cap: "price above your cap; nothing spent. Renew the pass to set a new cap",
+    price_above_cap: "price above your cap; nothing spent. Renew the plan to set a new cap",
     recheck_pending: "the model asked to look again later",
     grace:
       "the model could not be asked or did not answer; the fixed rule waits up to a day for it",
@@ -450,35 +451,36 @@ export const STRINGS = {
     pool_swap_killed: "the pool has stopped swaps",
     price_above_nav: "the pool asks over 1% more than the bond's NAV; nothing spent",
     nav_stale: "there is no fresh NAV to compare the pool's price with; nothing spent",
-    camp_mismatch: "the camp or its pass does not match this site's contracts; nothing spent",
-    already_bought: "the keeper has just bought for this camp",
+    camp_mismatch: "the account or its plan does not match this site's contracts; nothing spent",
+    already_bought: "the bot has just bought for this account",
   } as Record<string, string>,
   signLines: "You are signing",
   fee: "Fee: from your entry wallet",
-  planLines: "These lines are your take-out plan; each transfer out of the camp is built from it.",
-  deploying: "Lighting the fire…",
-  campMade: "Fire lit: camp made.",
-  granted: "Keeper's pass signed (2 post-quantum signatures).",
-  swept: "Wood carried into camp.",
-  sweeping: "Carrying wood into camp…",
-  overCap: "Over the camp limit. Kept in your entry wallet.",
+  planLines:
+    "These lines are what you take out; each transfer out of the account is built from it.",
+  deploying: "Making your account…",
+  campMade: "Your account is ready.",
+  granted: "Plan signed (2 post-quantum signatures).",
+  swept: "The money is in your account.",
+  sweeping: "Moving money into your account…",
+  overCap: "Over the account limit. Kept in your entry wallet.",
   addXlm: "Add XLM to your entry wallet.",
   /** A key file opened while the app deploys or carries wood in. */
   restoreWait: "The app is moving money now. Open the key file when it is done.",
   heldFor: (usd: string) => `Held for take-out: $${usd}`,
-  moveIntoCamp: (usd: string) => `Move $${usd} into camp`,
-  lastBuyLabel: "Last keeper buy",
+  moveIntoCamp: (usd: string) => `Move $${usd} into your account`,
+  lastBuyLabel: "The bot's last buy",
   unfinished: "What is unfinished",
   howTitle: "How it works",
-  step1Title: "Add wood",
+  step1Title: "Add money",
   step1: (cap: string) =>
-    `Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your camp, up to the camp limit of $${cap}. The entry wallet is not post-quantum: money waits there on its way in and out.`,
-  step2Title: "Keeper's pass",
+    `Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your account, up to the account limit of $${cap}. The entry wallet is not post-quantum: money waits there on its way in and out.`,
+  step2Title: "Sign a plan",
   step2: (bond: string) =>
-    `You sign a plan: how often, how much, a price cap and an end date. The keeper buys ${bond} bonds inside it, and the chain refuses everything else: it can't withdraw or send. Savings sit for years, so your own key is two post-quantum signatures, ML-DSA-65 and LMS.`,
+    `You sign a plan: how often, how much, a price cap and an end date. The bot buys ${bond} bonds inside it, and the chain refuses everything else: it can't withdraw or send. Savings sit for years, so your own key is two post-quantum signatures, ML-DSA-65 and LMS.`,
   step3Title: "Take out",
   step3: (bond: string) =>
-    `Sell for USDC or keep ${bond}. Between the camp and your exchange, money passes through your entry wallet (not post-quantum).`,
+    `Sell for USDC or keep ${bond}. Between the account and your exchange, money passes through your entry wallet (not post-quantum).`,
   fine: "USTRY is issued by Etherfuse. They can freeze or take back tokens. Its price can change. This is not a bank account. New and not audited.",
   /** What a saver earns, with no figure and no promise. */
   earns:
@@ -487,15 +489,15 @@ export const STRINGS = {
   /** The hosted keeper's decider, from /healthz; nothing is said when the reply does not say. */
   keeperHere: (m: KeeperMode) =>
     m.model
-      ? `Here the keeper asks ${m.id ?? "a model"}, inside the same limit.`
+      ? `Here the bot asks ${m.id ?? "a model"}, inside the same limit.`
       : m.keySet
-        ? "Here the keeper runs its fixed rule today: the model's daily calls are used up."
-        : "Here the keeper runs its fixed rule: no model key is set on this service.",
+        ? "Here the bot runs its fixed rule today: the model's daily calls are used up."
+        : "Here the bot runs its fixed rule: no model key is set on this service.",
   openInChrome: "Open in Chrome",
   openInBrowser:
-    "Open this page in your browser to use a camp. The key file you save there is your only backup.",
+    "Open this page in your browser to use an account. The key file you save there is your only backup.",
   openInSafari:
-    "Open this page in Safari to use a camp. The key file you save there is your only backup: Safari can delete its own copy after a week without a visit. Copy the address:",
+    "Open this page in Safari to use an account. The key file you save there is your only backup: Safari can delete its own copy after a week without a visit. Copy the address:",
   entryWallet: "Entry wallet",
   notPq: "not post-quantum",
   cantRead: "Can't read this request. Not signing.",
@@ -511,61 +513,62 @@ export const STRINGS = {
   feeHighPay: (x: string) => `Hold to pay up to ${x} XLM`,
   notNow: "Not now",
   signedBoth: "Signed with both post-quantum keys: ML-DSA-65 and LMS.",
-  keeperStops: "The keeper stops buying.",
+  keeperStops: "The bot stops buying.",
   change: "Hold to change",
   giftToast: (u: string) => `A friend added $${u}.`,
   away: (n: number) => `While you were away: ${String(n)} ${n === 1 ? "buy" : "buys"}.`,
   rejectedShort: "Rejected",
-  onNextRun: "keeper's next run",
-  noDecisionList: "Recent keeper decisions with their signature check are not shown here yet.",
+  onNextRun: "the bot's next run",
+  noDecisionList: "Recent bot decisions with their signature check are not shown here yet.",
   noRegistryNames: "Stellar Registry names are not shown here yet.",
   checkAll: "Check the contracts and the claims below yourself:",
   inRepository: "in the repository",
   builtFrom: "this site is built from",
-  proofLive: "This camp",
-  campLabel: "Camp (its transactions)",
+  proofLive: "This account",
+  campLabel: "Account (its transactions)",
   ownerGroup: "Owner key: two post-quantum signatures",
   mldsaVerifier: "ML-DSA-65 verifier",
   lmsVerifier: "LMS verifier",
   checkAllMain: "Check the contracts below against this repository yourself:",
-  ownerCheck: "npm run proof (section 2) reads a live camp's owner rule: both signatures, 2 of 2.",
-  keeperGroup: "Keeper: buys only, inside limits the chain enforces",
+  ownerCheck:
+    "npm run proof (section 2) reads a live account's owner rule: both signatures, 2 of 2.",
+  keeperGroup: "The bot: buys only, inside limits the chain enforces",
   swapGuard: "Swap guard (buy only)",
   spendingLimit: "Spending limit (OpenZeppelin)",
   poolLabel: "Pool",
-  passInForce: "This camp's pass",
-  keeperKey: "Keeper key (sha256)",
-  hostedKeeper: "Hosted keeper",
+  passInForce: "This account's plan",
+  keeperKey: "Bot key (sha256)",
+  hostedKeeper: "Hosted bot",
   assetGroup: "The asset",
   buildGroup: "Built from this repository",
-  factory: "Factory (makes camps)",
+  factory: "Factory (makes accounts)",
   wasmSums: "Wasm sha256, as in wasm/SHA256SUMS",
   loopFinished: "Last run finished",
   loopUtc: (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`,
   loopNone: "No run has finished since the service last started.",
   loopRunning: "A run is going now.",
-  loopFailed: "The run failed before it went through every camp.",
-  loopBought: "Camps bought for",
-  loopWaited: "Camps where the keeper waited",
+  loopFailed: "The run failed before it went through every account.",
+  loopBought: "Accounts bought for",
+  loopWaited: "Accounts where the bot waited",
   loopSkipped: (why: string) => `Skipped: ${why}`,
   loopOther: "another reason",
-  buysLabel: "Keeper buys",
-  spentLabel: "USDC spent by the keeper",
+  buysLabel: "The bot's buys",
+  spentLabel: "USDC spent by the bot",
   lastBuy: (n: number) => (n > 0 ? `ledger ${String(n)}` : "none yet"),
   leavesUsed: (n: number) => `Owner signatures used: ${String(n)} of 1,024`,
   receipts: "Receipts on this device (last 12)",
   noReceipts: "None yet.",
   navLine: "USTRY NAV on mainnet (RedStone)",
   notAudited: "Not audited.",
-  restoreHint: "Open the camp key file you saved. One phone per camp.",
+  restoreHint: "Open the key file you saved. One phone per account.",
   forgotPin:
-    "Forgot your PIN? Open the camp key file you saved and set a new one. One phone per camp.",
+    "Forgot your PIN? Open the key file you saved and set a new one. One phone per account.",
   showPin: "Show",
   hidePin: "Hide",
   networkMain: "Stellar mainnet. Real money.",
   menuClose: "Close menu",
   loading: "Loading",
-  inCamp: "in camp",
+  inCamp: "in account",
   waitingModel: "The model chose to wait.",
   inEntryAmount: (xlm: string, usdc: string) => `${xlm} XLM · $${usdc} USDC`,
   sackHint: "Entry wallet: tap for its amount",
@@ -574,19 +577,19 @@ export const STRINGS = {
   /** A gift that failed after its signed transaction was sent: it may have landed. */
   giftMaybeSent:
     "The gift may or may not have gone through. Check your wallet before sending again.",
-  giftTitle: "Add wood to this fire",
+  giftTitle: "Add money to this account",
   giftsFinal: "Gifts can't be undone.",
-  checkingCamp: "Checking this camp…",
-  notACamp: "This link is not a Bondfire camp. Nothing can be sent.",
-  cantCheckCamp: "Can't check this camp right now.",
-  onItsWay: "Wood is on its way.",
+  checkingCamp: "Checking this account…",
+  notACamp: "This link is not a Bondfire account. Nothing can be sent.",
+  cantCheckCamp: "Can't check this account right now.",
+  onItsWay: "The money is on its way.",
   seeTx: "See the transaction",
   nothingSent: "Nothing was sent.",
   fromWalletApp: PRACTICE_SITE ? "Or send from a wallet app" : "Send USDC from a wallet app",
-  noExchange: "Exchanges can't send to a camp. Use a wallet app.",
-  campReceives: (c: string) => `The camp receives USDC (${c}…).`,
-  keeperRunningNow: "keeper is running now",
-  noCampLink: "This gift link has no camp address.",
+  noExchange: "Exchanges can't send to an account. Use a wallet app.",
+  campReceives: (c: string) => `The account receives USDC (${c}…).`,
+  keeperRunningNow: "the bot is running now",
+  noCampLink: "This gift link has no account address.",
 };
 
 export type T = typeof STRINGS;

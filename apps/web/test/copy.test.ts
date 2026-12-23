@@ -21,13 +21,13 @@ import { readPaused } from "../src/ui/practice.ts";
 import { memoLabel } from "../src/ui/receipts.ts";
 import { STRINGS as t } from "../src/ui/strings.ts";
 
-describe("Add wood: what the first XLM pay for", () => {
+describe("Add money: what the first XLM pay for", () => {
   it("keeps the testnet reserve and fee float in the entry wallet and spends the rest on setup", () => {
     // Two base reserves, one USDC trustline (0.5 XLM each) and the 3 XLM fee float.
     expect(ENTRY_KEEPS).toBe(45n * (UNIT / 10n));
     expect(FUNDING_MIN).toBe(6n * UNIT);
     expect(FUNDING_MIN > ENTRY_KEEPS).toBe(true);
-    expect(t.firstXlm("6", "4.50")).toContain("The first 6 XLM set up the camp: 4.50 XLM stay");
+    expect(t.firstXlm("6", "4.50")).toContain("The first 6 XLM set up the account: 4.50 XLM stay");
   });
 
   it("names what the practice site really carries in: $25, once, not the $100 camp limit", () => {
@@ -44,11 +44,11 @@ describe("Add wood: what the first XLM pay for", () => {
     expect(lines).toEqual([
       "Send at least 6 XLM from your exchange. No memo needed.",
       `${t.firstXlm("6", "4.50")} ${t.testFees}`,
-      "On this practice site, up to $25 of the XLM above 6 becomes USDC in camp, once; the rest waits in your entry wallet.",
+      "On this practice site, up to $25 of the XLM above 6 becomes USDC in your account, once; the rest waits in your entry wallet.",
     ]);
     expect(lines.join(" ")).not.toContain("$100");
     expect(t.step1Test("25")).toContain(
-      "up to $25 of it becomes USDC and moves into your camp, once.",
+      "up to $25 of it becomes USDC and moves into your account, once.",
     );
   });
 
@@ -62,9 +62,9 @@ describe("Add wood: what the first XLM pay for", () => {
         carry: "25",
       })[2],
     ).toBe(
-      "XLM above that becomes USDC in camp, up to $25; more waits in your entry wallet as XLM, whose price moves.",
+      "XLM above that becomes USDC in your account, up to $25; more waits in your entry wallet as XLM, whose price moves.",
     );
-    expect(t.step1("25")).toContain("up to the camp limit of $25.");
+    expect(t.step1("25")).toContain("up to the account limit of $25.");
   });
 
   it("once the camp exists, says what a new deposit does, not how the camp was set up", () => {
@@ -76,11 +76,11 @@ describe("Add wood: what the first XLM pay for", () => {
       carry: "25",
     });
     expect(test).toEqual([t.laterXlmTest]);
-    expect(test.join(" ")).not.toMatch(/set up the camp|Send at least/);
+    expect(test.join(" ")).not.toMatch(/set up the account|Send at least/);
     expect(
       woodLines(t, { testnet: false, campExists: true, minimum: "8", keeps: "4.50", carry: "25" }),
     ).toEqual([
-      "XLM you add now becomes USDC in camp, up to the camp limit of $25; more waits in your entry wallet as XLM, whose price moves.",
+      "XLM you add now becomes USDC in your account, up to the account limit of $25; more waits in your entry wallet as XLM, whose price moves.",
     ]);
   });
 });
@@ -107,7 +107,7 @@ describe("a failed gift", () => {
       const after = giftFailure(e, "ab".repeat(32), t);
       expect(after.text).toBe(t.giftMaybeSent);
       expect(after.text).not.toContain(t.nothingSent);
-      expect(after.text).not.toContain("camp");
+      expect(after.text).not.toContain("account");
       expect(after.hash).toBe("ab".repeat(32));
     }
   });
@@ -200,7 +200,7 @@ describe("the home line", () => {
     expect(nextBuy(view, t, soon, true)).toBe(t.keeperRunningNow);
   });
 
-  it("asks for wood when there is none, also before the pass starts", () => {
+  it("asks for money when there is none, also before the pass starts", () => {
     const starts = view.ledger + 17_280 * 7;
     const waiting = {
       ...view,
@@ -208,11 +208,11 @@ describe("the home line", () => {
       keeper: { ...view.keeper, state: "notYet" as const, notBefore: starts },
     };
     const day = dayDate(ledgerDate(starts, view.ledger, view.ledgerAt, view.pace));
-    expect(nextBuy(waiting, t, null)).toBe(`next buy · add wood before ${day}`);
+    expect(nextBuy(waiting, t, null)).toBe(`next buy · add money before ${day}`);
     expect(nextBuy({ ...waiting, fuel: UNIT }, t, null)).toBe(
-      `next buy · ${day}, when the pass starts`,
+      `next buy · ${day}, when the plan starts`,
     );
-    expect(nextBuy({ ...view, fuel: 0n }, t, null)).toBe("next buy · add wood");
+    expect(nextBuy({ ...view, fuel: 0n }, t, null)).toBe("next buy · add money");
   });
 
   it("announces no run while the service says its keeper is not buying", () => {

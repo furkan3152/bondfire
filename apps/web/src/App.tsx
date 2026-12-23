@@ -1031,7 +1031,7 @@ export function App() {
           />
         )}
         {phase === "save" && (
-          <Sheet title={t.saveKey}>
+          <Sheet title={t.saveKey} step={{ number: 1, label: t.stepOf(1) }}>
             <p>{t.saveKey1}</p>
             <p>{t.deviceCopy}</p>
             <p className="strong">{t.saveKey2}</p>
@@ -1041,7 +1041,7 @@ export function App() {
           </Sheet>
         )}
         {phase === "open" && (
-          <Sheet title={t.openKey}>
+          <Sheet title={t.openKey} step={{ number: 1, label: t.stepOf(1) }}>
             <p>{t.openKeyHint}</p>
             <label className="wb primary file">
               {t.openKey}
@@ -1062,6 +1062,7 @@ export function App() {
           <PinSheet
             t={t}
             title={phase === "pin" ? t.setPin : t.enterPin}
+            first={phase === "pin"}
             error={error}
             onPin={(pin) => void (phase === "pin" ? setPin(pin) : tryUnlock(pin))}
             onFile={phase === "locked" ? (f) => void openFile(f, true) : null}
@@ -1347,13 +1348,18 @@ function Steps(props: { t: T }) {
 function PinSheet(props: {
   t: T;
   title: string;
+  /** The first run's PIN, still part of its first step. */
+  first: boolean;
   error: string | null;
   onPin: (pin: string) => void;
   onFile: ((file: File) => void) | null;
 }) {
   const { t } = props;
   return (
-    <Sheet title={props.title}>
+    <Sheet
+      title={props.title}
+      {...(props.first ? { step: { number: 1, label: t.stepOf(1) } } : {})}
+    >
       <PinForm t={t} label={props.title} action="OK" error={props.error} onPin={props.onPin} />
       <p className="muted">{t.pinHint}</p>
       {props.error && (

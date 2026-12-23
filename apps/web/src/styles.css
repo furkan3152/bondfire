@@ -1179,6 +1179,39 @@ dialog.sheet :focus-visible {
   max-width: 100%;
 }
 
+/* A part of a sheet that most visits do not need, behind a button-like line. */
+.fold > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+.fold > summary::before {
+  content: "+";
+}
+.fold[open] > summary::before {
+  content: "-";
+}
+.fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 2);
+  padding-top: calc(var(--u) * 2);
+}
+
+/* The number of a first-run step, before the sheet's title. */
+.step-no {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.35em;
+  height: 1.35em;
+  margin-right: calc(var(--u) * 3);
+  border: var(--u) solid var(--ink);
+  background: var(--gold);
+  line-height: 1;
+}
+
 /* ---------- the feedback page ---------- */
 .feedback {
   display: flex;

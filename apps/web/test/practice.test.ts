@@ -117,7 +117,7 @@ describe("keeper replies", () => {
       link,
     );
     expect(r.summary).toBe(
-      "Rogue keeper: 2 refused, 1 not run: the camp's balance cannot cover them yet",
+      "Hacked bot: 2 refused, 1 not run: the account's balance cannot cover them yet",
     );
     expect(r.allRefused).toBe(false);
     // Only the error is a link, to the line of the swap guard's source that defines it.
@@ -135,7 +135,7 @@ describe("keeper replies", () => {
     expect(r.lines.at(-1)).toEqual({ text: t.notRunWhy, note: true });
     // Nothing reached the pass: nothing is counted as refused, and nothing flares.
     expect(describeRogue([notRun("a"), notRun("b")], t, link).summary).toBe(
-      "Rogue keeper: 0 refused, 2 not run: the camp's balance cannot cover them yet",
+      "Hacked bot: 0 refused, 2 not run: the account's balance cannot cover them yet",
     );
     expect(describeRogue([], t, link).allRefused).toBe(false);
     // Said only when five requests ran and five were refused.
@@ -186,7 +186,7 @@ describe("keeper replies", () => {
       label: "#5214",
       link: "https://github.com/furkan3152/bondfire/blob/main/contracts/core/swap-guard/src/lib.rs",
     });
-    expect(r.summary).toBe("Rogue keeper: 2 refused, 1 NOT refused");
+    expect(r.summary).toBe("Hacked bot: 2 refused, 1 NOT refused");
     const all = describeRogue(
       [{ name: SEND_AWAY, code: 5202, control: "swap guard", outcome: "refused" }],
       t,

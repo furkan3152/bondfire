@@ -50,7 +50,7 @@ try {
   if (build.status !== 0) throw new Error("the mainnet build failed");
 
   const forbidden =
-    /play money|practice camp|test wood|on this practice site|rogue keeper|pUSTRY|\/api\/practice|friendbot is|friendbot plays|friendbot did/i;
+    /play money|practice account|free test money|the bot is hacked|hacked bot|on this practice site|rogue keeper|pUSTRY|\/api\/practice|friendbot is|friendbot plays|friendbot did/i;
   // The landing links to the practice site; these two texts are the link and its description.
   const link = [/(?<=otherSite:.)Play money/, /Try the same app on testnet, with play money/];
   const walletKit =
