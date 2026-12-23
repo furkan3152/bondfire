@@ -85,14 +85,14 @@ grant insert (site, understood, stuck, would_use, why, name, may_quote, app_comm
 The practice pool follows the fund's NAV: a rebalancer moves it back. Before a camp's turn it corrects only a pool that is too expensive, so the keeper sees a cheap one; after every loop run it corrects both ways, so a dip lasts until the end of the next run (every 15 minutes) and not longer. Selling bonds in the app also pushes the price down, and is enough when the sale is large for the pool.
 
 1. In the practice app, sign a pass with "Buy the dip" on, for at least 2 USDC a buy, and put USDC in the camp. For amounts up to about 25 USDC a buy the steps below work with the pool as it is (about 2,000 USDC a side on 22 Dec); a much larger buy moves the price up by itself and is not a dip any more.
-2. Press "Run the keeper now". It makes the period's `regular` buy.
+2. Press "Run the bot now". It makes the period's `regular` buy.
 3. Make a dip. This sells the service's own practice bonds into the practice pool until the price is 3% under the target. No key is needed; the reply names the prices. The service makes one dip in 5 minutes for all visitors; sooner than that it answers `dip_wait` with the time of the next one:
 
    ```sh
    curl -X POST https://practice.usebondfire.app/api/practice/dip
    ```
 
-4. Press "Run the keeper now" again, before the next loop run ends. It buys once more, and the reply's decision record says `"kind": "dip"`. Without step 3 the camp is skipped as `no_dip`.
+4. Press "Run the bot now" again, before the next loop run ends. It buys once more, and the reply's decision record says `"kind": "dip"`. Without step 3 the camp is skipped as `no_dip`.
 
 Signing a pass, or `POST /api/practice/rebalance`, moves the pool back to its target and so ends a dip: sign first.
 

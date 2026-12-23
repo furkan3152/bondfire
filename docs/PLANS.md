@@ -1,6 +1,6 @@
 # What a plan promises
 
-In the app a plan is called the keeper's pass. You choose how often (every day, week or 30 days), how much each time, a highest price and an end date. You can also allow one more buy per period on a dip. You sign it with both of your post-quantum keys.
+The code calls a signed plan the keeper's pass. You choose how often (every day, week or 30 days), how much each time, a highest price and an end date. You can also allow one more buy per period on a dip. You sign it with both of your post-quantum keys.
 
 ## What the chain enforces
 
@@ -27,7 +27,7 @@ After a buy, another period starts only when the longer of the two periods has p
 
 ## See a dip buy on testnet
 
-Turn on **Buy the dip** when you sign the pass. After the keeper's regular buy, push the practice pool 3% down (once in 5 minutes, for everyone), then press **Run the keeper now** again:
+Turn on **Buy the dip** (under **More options**) when you sign the plan. After the keeper's regular buy, push the practice pool 3% down (once in 5 minutes, for everyone), then press **Run the bot now** again:
 
 ```sh
 curl -X POST https://practice.usebondfire.app/api/practice/dip

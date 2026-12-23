@@ -27,7 +27,7 @@ A daily plan got its regular buy and one more on a dip. The third buy of the day
 
 ## 5. The keeper cannot withdraw
 
-- **In the app:** the **Rogue keeper** button. `npm run demo` does the same: five requests signed with the keeper's real key, checked against the live contracts, all refused.
+- **In the app:** the **Pretend the bot is hacked** button. `npm run demo` does the same: five requests signed with the keeper's real key, checked against the live contracts, all refused.
 - **On the ledger:** a buy that carried a second signed swap, refused by the swap guard: [`97eadfcf…`](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11).
 - **`npm run proof` §4** simulates seven attempts without the keeper's key, so it uses a placeholder signature. Six are refused with `#3002` before any signature is looked at: no rule allows them. The seventh, USDC under the rule that lets the keeper pay the pool, gets as far as the signature check and fails there (`#5101`). Signed with the real key, that one is refused by the spending limit or the swap guard, as the app shows.
 - Rust tests: `agent_cannot_use_rule_0`, `agent_cannot_transfer_ustry`.

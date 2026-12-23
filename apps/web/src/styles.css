@@ -614,6 +614,8 @@ button:disabled {
 
 /* ---------- sheets: parchment, side panel on desktop, from below on a phone ---------- */
 dialog.sheet {
+  /* Over the frame also when it is not modal (the gift and feedback pages). */
+  z-index: 3;
   /* Light controls on parchment: an unchecked box is empty, not a dark block. */
   color-scheme: light;
   position: fixed;

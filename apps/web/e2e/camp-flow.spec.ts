@@ -49,19 +49,19 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   }
 
   await page.goto("/");
-  await expect(page.getByText("Save in US Treasuries.")).toBeVisible();
+  await expect(page.getByText("A little into US Treasuries, every week.")).toBeVisible();
   // The story in one line, and the fine print names the stand-in and who decides.
   await expect(
-    page.getByText("A keeper buys for you. Only your two post-quantum keys can take money out."),
+    page.getByText("A bot buys for you. Only you can take money out, with two post-quantum keys."),
   ).toBeVisible();
   await expect(page.getByText(/the bond is pUSTRY, a practice stand-in/)).toBeAttached();
   if (practice)
-    await expect(page.getByText(/Here the keeper (asks|runs its fixed rule)/)).toBeAttached();
+    await expect(page.getByText(/Here the bot (asks|runs its fixed rule)/)).toBeAttached();
   await expect(page.getByText(/AI keeper/)).toHaveCount(0);
   await axe(page, "welcome");
 
   // 1. Keys, recovery file saved and opened again, PIN.
-  await page.getByRole("button", { name: "Practice camp" }).click();
+  await page.getByRole("button", { name: "Get started" }).click();
   const save = page.getByRole("button", { name: "Save file" });
   await expect(save).toBeVisible();
   await axe(page, "save key");
@@ -76,35 +76,39 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   await page.getByRole("button", { name: "OK" }).click();
 
   // 2. Friendbot plays the exchange; the camp deploys by itself.
-  const wood = page.getByRole("dialog", { name: "Add wood" });
+  const wood = page.getByRole("dialog", { name: "Add money" });
   await expect(wood).toBeVisible();
-  await axe(page, "add wood");
-  await wood.getByRole("button", { name: /Get test wood/ }).click();
+  await axe(page, "add money");
+  await wood.getByText("Or send XLM or USDC yourself").click();
+  await axe(page, "add money: the other ways");
+  await wood.getByRole("button", { name: "Get free test money" }).click();
   await wood.getByRole("button", { name: "Close" }).click();
 
   // 3. The keeper's pass, then conversion and sweep with no tap.
-  const pass = page.getByRole("dialog", { name: "Keeper's pass" });
+  // "Sign a plan" before the first signature, "Plan" after it.
+  const pass = page.getByRole("dialog", { name: /^(Sign a plan|Plan)$/ });
   await expect(pass).toBeVisible({ timeout: 180_000 });
   // The sheet opens at its top, with the first choice in view, while the camp's line still shows.
-  await expect(pass.getByText("Fire lit: camp made.")).toBeAttached();
+  await expect(pass.getByText("Your account is ready.")).toBeAttached();
   await expect(pass.getByText("How often")).toBeInViewport({ ratio: 1 });
-  await axe(page, "keeper's pass");
+  await axe(page, "plan");
   // It starts from every week, $10, dip buying off; another plan is chosen and signed here.
-  await expect(pass.getByRole("radio", { name: "Every week" })).toBeChecked();
+  await expect(pass.getByRole("radio", { name: "Weekly" })).toBeChecked();
   await expect(pass.getByRole("radio", { name: "$10" })).toBeChecked();
+  await pass.getByText("More options").click();
   const dip = pass.getByRole("switch", { name: "Buy the dip" });
   await expect(dip).not.toBeChecked();
-  await pass.getByRole("radio", { name: "Every day" }).click();
+  await pass.getByRole("radio", { name: "Daily" }).click();
   await pass.getByRole("radio", { name: "$2" }).click();
   await dip.check();
-  await expect(pass.getByText(/^First buy: can come at/)).toBeVisible();
+  await expect(pass.getByText(/^Up to \$2 a day, and one more \$2 on a dip, until /)).toBeVisible();
   // An amount outside the chain's bounds cannot be signed.
   await pass.getByRole("radio", { name: "Other" }).click();
   await pass.getByRole("textbox", { name: "Whole dollars" }).fill("8");
   await expect(pass.getByRole("button", { name: "Hold to sign" })).toBeDisabled();
-  await axe(page, "keeper's pass: amount refused");
+  await axe(page, "plan: amount refused");
   await pass.getByRole("radio", { name: "$2" }).click();
-  await axe(page, "keeper's pass: every day with the dip");
+  await axe(page, "plan: every day with the dip");
   await hold(page, pass);
   const signing = page.getByRole("dialog", { name: "You are signing" });
   // On a failure, name what the app said: the pass sheet's and the page's alert lines.
@@ -112,11 +116,12 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
     try {
       await expect(signing.getByText("Up to $2 a day, and one more $2 on a dip")).toBeVisible();
       await expect(signing.getByText("Can't withdraw or send.")).toBeVisible();
+      await expect(signing.getByText(/^First buy: can come at/)).toBeVisible();
       // The signing moment names both post-quantum schemes.
       await expect(
         signing.getByText("Signed with both post-quantum keys: ML-DSA-65 and LMS."),
       ).toBeVisible({ timeout: 180_000 });
-      await expect(page.getByText("Keeper's pass signed")).toBeVisible({ timeout: 180_000 });
+      await expect(page.getByText("Plan signed")).toBeVisible({ timeout: 180_000 });
     } catch (e) {
       const alerts = await page.getByRole("alert").allTextContents();
       throw new Error(`first pass not signed; alerts: ${JSON.stringify(alerts)}`, { cause: e });
@@ -127,15 +132,15 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   // Until the first wood is in camp the keeper would find no fuel: the run waits, and says why.
   // A fast sweep can land before this check, so either state is right; the wait must not
   // offer the run.
-  const woodWait = pass.getByText(/Wood is on its way into camp/);
-  await expect(woodWait.or(page.getByText("Wood carried into camp."))).toBeVisible({
+  const woodWait = pass.getByText(/Your money is on its way in/);
+  await expect(woodWait.or(page.getByText("The money is in your account."))).toBeVisible({
     timeout: 60_000,
   });
   if (await woodWait.isVisible())
-    await expect(pass.getByRole("button", { name: "Run the keeper now" })).toBeDisabled();
+    await expect(pass.getByRole("button", { name: "Run the bot now" })).toBeDisabled();
   await pass.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByText("Wood carried into camp.")).toBeVisible({ timeout: 240_000 });
-  await expect(page.getByText(/(next buy|keeper's next run) · /)).toBeVisible({
+  await expect(page.getByText("The money is in your account.")).toBeVisible({ timeout: 240_000 });
+  await expect(page.getByText(/(next buy|the bot's next run) · /)).toBeVisible({
     timeout: 120_000,
   });
 
@@ -151,7 +156,7 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   expect(camp).toBeTruthy();
   const gift = await page.context().newPage();
   await gift.goto(practice ? `/c/${camp ?? ""}` : `/gift.html?c=${camp ?? ""}`);
-  await expect(gift.getByRole("heading", { name: "Add wood to this fire" })).toBeVisible();
+  await expect(gift.getByRole("heading", { name: "Add money to this account" })).toBeVisible();
   await expect(gift.getByText("Gifts can't be undone.")).toBeVisible();
   await expect(gift.getByText(/Not tested by us/).first()).toBeVisible();
   await axe(gift, "gift page");
@@ -162,7 +167,7 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   await menu.getByRole("button", { name: "Proof" }).click();
   for (const group of [
     "Owner key: two post-quantum signatures",
-    "Keeper: buys only, inside limits the chain enforces",
+    "The bot: buys only, inside limits the chain enforces",
     "The asset",
   ])
     await expect(menu.getByRole("heading", { name: group })).toBeVisible();
@@ -172,23 +177,25 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
 
   if (practice) {
     // 4-5. The real keeper, then the rogue keeper.
-    await page.getByRole("button", { name: "Keeper's pass" }).click();
-    await expect(pass.getByText(/Keeper: (fixed rule|.+, inside this pass)/)).toBeVisible();
-    await pass.getByRole("button", { name: "Run the keeper now" }).click();
-    await expect(pass.locator(".results li").first()).toContainText(/Keeper (bought|is waiting)/, {
+    await page.getByRole("button", { name: "Plan", exact: true }).click();
+    await expect(
+      pass.getByText(/The bot (follows a fixed rule|asks .+, inside this plan)/),
+    ).toBeVisible();
+    await pass.getByRole("button", { name: "Run the bot now" }).click();
+    await expect(pass.locator(".results li").first()).toContainText(/The bot (bought|is waiting)/, {
       timeout: 240_000,
     });
     // Without the service's `buyByRule` flag the button never shows.
     const health = (await (await page.request.get("/healthz")).json()) as { buyByRule?: unknown };
     if (health.buyByRule !== true)
       await expect(pass.getByRole("button", { name: "Buy by rule now" })).toHaveCount(0);
-    await pass.getByRole("button", { name: "Rogue keeper" }).click();
+    await pass.getByRole("button", { name: "Pretend the bot is hacked" }).click();
     // Five requests, each refused by a named control or not run; the service's note follows them.
     const lines = pass.locator(".results li:not(.note)");
     await expect(lines).toHaveCount(5, { timeout: 120_000 });
     for (const line of await lines.allTextContents())
       expect(line).toMatch(
-        /refused by (the spending limit|the swap guard|the camp's rules|another check)|Not run/,
+        /refused by (the spending limit|the swap guard|the account's rules|another check)|Not run/,
       );
     // A request that was not run is never counted as one that got through.
     await expect(page.getByText(/ of 5 rejected/)).toHaveCount(0);

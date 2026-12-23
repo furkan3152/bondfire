@@ -246,10 +246,10 @@ export const STRINGS = {
   /** Who decides on the service's keeper runs, from /healthz (practice.ts `readKeeperMode`). */
   keeperMode: (m: KeeperMode) =>
     m.model
-      ? `Bot: ${m.id ?? "a model"}, inside this plan`
+      ? `The bot asks ${m.id ?? "a model"}, inside this plan.`
       : m.keySet
-        ? "Bot: fixed rule (today's model calls are used up)"
-        : "Bot: fixed rule (no model key is set on this service)",
+        ? "The bot follows a fixed rule (today's model calls are used up)."
+        : "The bot follows a fixed rule.",
   holdToSign: "Hold to sign",
   keepHolding: "Keep holding…",
   renew: "Hold to renew",

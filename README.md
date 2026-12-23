@@ -2,7 +2,7 @@
 
 **Save in US Treasuries (US government bonds) a little at a time. A bot does the buying, and it can't take your money out.**
 
-<a href="https://usebondfire.app"><img src="docs/img/home.png" alt="The Bondfire app: a snowy camp at night with a cabin, a fire and the words Save in US Treasuries"></a>
+<a href="https://usebondfire.app"><img src="docs/img/home.png" alt="The Bondfire app: a snowy camp at night with a cabin, a fire and the words A little into US Treasuries, every week"></a>
 
 You want to put away $10 a week, for years. By hand, you have to remember every week. A bot never forgets, but its key could empty your account.
 
@@ -29,9 +29,9 @@ People outside the United States who want to save in US Treasuries a little at a
 | Taking money out     | You, or anyone with the key          | Only you, with two signatures                        |
 | Your work            | Watching the bot                     | A new signature about once a month                   |
 
-<a href="https://practice.usebondfire.app"><img src="docs/img/rogue.png" alt="The app after pressing Rogue keeper: the word Rejected over the fire, and five attempts to misuse the bot's key, each refused"></a>
+<a href="https://practice.usebondfire.app"><img src="docs/img/rogue.png" alt="The app after pressing Pretend the bot is hacked: the word Rejected over the fire, and five attempts to misuse the bot's key, each refused"></a>
 
-_The app with play money; it calls the bot the keeper. We pretend the bot is hacked: it tries to overspend, overpay, sell the bonds and take the money. The live contracts refuse all five attempts (checked, not submitted)._
+_The app with play money. We pretend the bot is hacked: it tries to overspend, overpay, sell the bonds and take the money. The live contracts refuse all five attempts (checked, not submitted)._
 
 **Why we think people want this.** In a [2024 survey](https://www.ledgerinsights.com/brevan-howard-digital-survey-confirms-stablecoin-dollar-appeal-in-emerging-markets/) of crypto users in Nigeria, Indonesia, Turkey, Brazil and India, 47% used stablecoins for access to dollars and 39% to earn on them. We found no figures on buying Treasuries on a schedule.
 
@@ -45,7 +45,7 @@ _The app with play money; it calls the bot the keeper. We pretend the bot is hac
 
 ## On mainnet, with real money
 
-The whole path, in the project's own camp, on 22 Dec 2026:
+The whole path, in the project's own account, on 22 Dec 2026:
 
 | Step                                                       | On chain                                                                                                                  |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -59,36 +59,28 @@ This was our own small test, not a saver's account. The refusals were tested on 
 
 Open **<https://practice.usebondfire.app>**. No wallet, no sign-up, play money.
 
-1. **Practice camp**: save the key file, open it again, choose a PIN.
-2. **Get test wood**: free test money comes from Stellar's own test faucet, and your camp is built.
-3. Keep the plan at $10 a week, scroll down and press **Hold to sign** for about a second.
-4. Wait about 20 seconds for the money to arrive, then **Run the keeper now**: the bot buys $10 of practice bonds.
-5. **Rogue keeper**: the bot is "hacked" and tries five things. Watch each one fail.
-6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. The camp ends up empty; a few XLM stay in the ordinary account the money passed through.
+1. **Get started**: save the key file, open it again, choose a PIN.
+2. **Get free test money**: it comes from Stellar's own test faucet, and your account is made.
+3. Keep the plan at $10 a week and press **Hold to sign** for about a second.
+4. Wait about 20 seconds for the money to arrive, then **Run the bot now**: the bot buys $10 of practice bonds.
+5. **Pretend the bot is hacked**: it tries five things. Watch each one fail.
+6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. The account ends up empty; a few XLM stay in the ordinary account the money passed through.
 
 Then tell us what was unclear: [the feedback form](https://practice.usebondfire.app/feedback) takes a minute, in any language. **Real money ›** and **Play money ›**, on the first screen and in the menu, lead from one site to the other.
 
-The app is a campsite, so a few words have a second meaning:
-
-| In the app        | What it is                                                                  |
-| ----------------- | --------------------------------------------------------------------------- |
-| **Camp**          | Your savings account: a smart contract that only your keys open             |
-| **Wood**          | The money you put in                                                        |
-| **Keeper**        | The bot that buys                                                           |
-| **Keeper's pass** | The plan you sign for it                                                    |
-| **Entry wallet**  | An ordinary Stellar account your money passes through on its way in and out |
+The code and the documents use three short names: a **camp** is your account, a smart contract that only your keys open; the **keeper** is the bot; a **pass** is the plan you sign for it. The **entry wallet** is the ordinary Stellar account your money passes through on its way in and out.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    you["You<br/>two post-quantum keys"] -->|"sign a plan · take money out"| camp["Your camp<br/>a contract on Stellar"]
-    keeper["The keeper<br/>one post-quantum key"] -->|"buy, inside the plan"| camp
+    you["You<br/>two post-quantum keys"] -->|"sign a plan · take money out"| camp["Your account<br/>a contract on Stellar"]
+    keeper["The bot<br/>one post-quantum key"] -->|"buy, inside the plan"| camp
     camp -->|USDC| pool["Bond pool<br/>Aquarius"]
     pool -->|USTRY| camp
 ```
 
-| The keeper can                                | The keeper can't                            |
+| The bot can                                   | The bot can't                               |
 | --------------------------------------------- | ------------------------------------------- |
 | Buy the bond, in one pool                     | Send or withdraw anything                   |
 | Spend up to your limit per buy and per period | Spend more, or ever over 100 USDC in 7 days |
@@ -131,7 +123,7 @@ npm run demo
 
 `npm ci` prints two "Unsupported engine" warnings and an audit warning. Both are expected. The audit warning is about one wallet library, which only the testnet gift page uses and the mainnet app does not contain ([details](AGENTS.md#install)).
 
-`npm run demo` runs the whole story on testnet with throwaway keys, in about a minute: a camp, a plan, a real buy, five refused attempts, and the money out. It prints a link for every transaction. Testnet is shared, so a step can fail: the demo then says which one, and running it again starts fresh with new keys. If it exits with code 75, testnet storage is too expensive at that moment for everyone; try again later.
+`npm run demo` runs the whole story on testnet with throwaway keys, in about a minute: an account, a plan, a real buy, five refused attempts, and the money out. It prints a link for every transaction. Testnet is shared, so a step can fail: the demo then says which one, and running it again starts fresh with new keys. If it exits with code 75, testnet storage is too expensive at that moment for everyone; try again later.
 
 | Command           | What it does                                                                                                          | Time       |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------- | ---------- |
@@ -153,7 +145,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 
 - 200 Rust tests and about 760 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
 - CI rebuilds the contracts and compares them with [`wasm/`](wasm); `npm run proof` compares that with both networks.
-- Built on OpenZeppelin `stellar-accounts` 0.8 and its spending-limit example, unmodified. The camp has no upgrade function.
+- Built on OpenZeppelin `stellar-accounts` 0.8 and its spending-limit example, unmodified. The account contract has no upgrade function.
 - [Threat model](docs/THREAT_MODEL.md): each limit, with the test that covers it.
 
 ## What it does not protect you from
@@ -161,7 +153,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 - **A stolen bot key can still cost you money.** It can't withdraw, but it can overpay inside your plan, and a thief trading against you can keep the difference: about $4.80 a week at the highest limits, more if the market falls.
 - **The bond's issuer** can freeze or take back USTRY. Its price can also fall. In February 2026 someone [pushed up its market price](https://blocksec.com/blog/yieldblox-dao-incident-on-stellar-oracle-misconfiguration-enabled-a-10m-drain) to borrow against it elsewhere on Stellar. Bondfire lends nothing, and the contracts refuse a buy above your highest price.
 - **The entry wallet is an ordinary account**, not post-quantum. Money passes through it on its way in and out. Anything above the 25 USD limit stays there as XLM, whose price moves, until you send it out.
-- **Losing your key file.** It is your only real backup: a browser, Safari above all, can delete the copy on your device after a week without a visit. Without the file, nobody can open the camp, including us.
+- **Losing your key file.** It is your only real backup: a browser, Safari above all, can delete the copy on your device after a week without a visit. Without the file, nobody can open the account, including us.
 - **Storage costs after April 2027.** Stellar charges for keeping contracts stored, and nobody is assigned yet to pay it. If nobody does, the first take-out after 21 Apr 2027 could cost about 66 XLM, or more if network prices rise ([details](docs/MAINNET.md#upkeep)).
 - **Nobody has audited this.** Our own review found a real gap before mainnet and closed it: [what it was](docs/THREAT_MODEL.md#a-gap-found-before-mainnet).
 
@@ -169,7 +161,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 
 - Nobody outside the project uses Bondfire yet.
 - On testnet the bond is pUSTRY, a stand-in we made. Mainnet uses the real USTRY.
-- The hosted keeper follows a fixed rule. A version that asks an AI model is written and tested but not switched on.
+- The hosted bot follows a fixed rule. A version that asks an AI model is written and tested but not switched on.
 - The gift page is untested with a wallet.
 
 The full list is in [STATUS.md](docs/STATUS.md).

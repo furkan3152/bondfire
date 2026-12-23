@@ -312,7 +312,7 @@ npx tsx scripts/return-xlm.ts --to <your address> --memo <memo> --confirm
 
 ## Pause and exit
 
-- **Stop one camp's keeper:** the owner revokes the keeper's pass, `revoke_keeper` on the camp, signed 2-of-2 by the owner's post-quantum keys (the app's `Send keeper home`). Both keeper rules are removed; the keeper can no longer buy for that camp.
+- **Stop one camp's keeper:** the owner revokes the keeper's pass, `revoke_keeper` on the camp, signed 2-of-2 by the owner's post-quantum keys (the app's `Hold to stop the bot`). Both keeper rules are removed; the keeper can no longer buy for that camp.
 - **Stop every keeper buy at once:** remove `KEEPER_BUYS` from the mainnet service, or suspend it. Even while it runs, the keeper can only swap the camp's USDC for USTRY in the pinned pool within each plan's limits and price ceiling; it cannot withdraw.
 - **It stops by itself** when Aquarius changes the pool's code (`pool_wasm_changed`): nothing is bought until someone has read the new code and changed `pool.wasmHash` in `config/mainnet.json`. Take-outs do not depend on it. It also waits, without a person, while the pool asks more than the NAV plus 1% or there is no fresh NAV.
 - **Owner exit, without the app or any Bondfire server:** `npm run exit -- --network mainnet --words-file <recovery file> --to G... --memo ...` moves every balance from the camp to the owner's entry wallet, sells the bonds and sends on to an exchange; see [EXIT.md](EXIT.md). It reads `config/mainnet.json`, which the deploy writes. If the shared code has been archived (see Upkeep), the exit's transactions pay its restore first.
