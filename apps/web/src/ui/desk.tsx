@@ -95,11 +95,13 @@ interface BotRuns {
   nextRun: number | null;
   loopRunning: boolean;
   paused: boolean;
+  /** The app is moving money in, or is about to. */
+  moneyComing: boolean;
 }
 
 /** The day of the next buy, or what the bot waits for, after the line's own first words. */
 function upNext(view: CampView, b: BotRuns): { label: string; when: string } {
-  const next = nextBuy(view, b.t, b.nextRun, b.loopRunning, b.paused);
+  const next = nextBuy(view, b.t, b.nextRun, b.loopRunning, b.paused, b.moneyComing);
   const cut = next.indexOf(" · ");
   return cut < 0
     ? { label: b.t.nextBuy, when: next }
@@ -286,8 +288,6 @@ export function Overview(
     /** Notices: the step that runs now, a receipt, or what failed. */
     notice: ReactNode;
     busy: boolean;
-    /** The app is moving money in, or is about to. */
-    moneyComing: boolean;
     onOpen: (part: "wood" | "pass" | "send") => void;
     onRetry: () => void;
   },

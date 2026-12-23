@@ -187,6 +187,7 @@ export const STRINGS = {
   nextRun: "the bot's next run",
   noPass: "no plan yet",
   needWood: "add money",
+  moneyLands: "when your money lands",
   needWoodBefore: (d: string) => `add money before ${d}`,
   navUnavailable: "NAV unavailable",
   sendAtLeast: (n: string) => `Send at least ${n} XLM from your exchange. No memo needed.`,

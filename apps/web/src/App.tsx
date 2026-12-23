@@ -180,6 +180,8 @@ export function App() {
   const tookOut = useRef(false);
   /** The camp whose sweep attempt has ended in this session, however it ended. */
   const [sweepEnded, setSweepEnded] = useState<string | null>(null);
+  /** The camp that money was moved into in this session; the first read after it can be a ledger old. */
+  const [sweptInto, setSweptInto] = useState<string | null>(null);
 
   /** A step whose network fee is high waits here for the owner's answer. */
   const [feeAsk, setFeeAsk] = useState<{ fee: bigint; answer: (pay: boolean) => void } | null>(
@@ -471,6 +473,7 @@ export function App() {
           lastNoop.current = r.sweep === null && r.convert === null ? attempt : null;
           if (r.sweep) {
             store(`bondfire:swept:${camp}`, 1);
+            setSweptInto(camp);
             say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
           } else if (r.skipped === "overCap") say({ text: t.overCap });
           else if (r.skipped === "feeFloat") say({ text: t.addXlm });
@@ -816,6 +819,11 @@ export function App() {
     !view.held &&
     (woodComing ||
       busy !== null ||
+      (sweptInto !== null &&
+        sweptInto === camp &&
+        view.fuel === 0n &&
+        view.bonds === 0n &&
+        !tookOut.current) ||
       (view.campExists
         ? !PRACTICE && (view.entry.xlm > FUNDING_MIN || (view.entry.usdc ?? 0n) > 0n)
         : view.entry.xlm >= FUNDING_MIN));
@@ -929,6 +937,7 @@ export function App() {
                 nextRun={nextRun}
                 loopRunning={loopRunning}
                 paused={paused}
+                moneyComing={moneyComing}
               />
             )}
           </div>

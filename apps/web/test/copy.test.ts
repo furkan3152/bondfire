@@ -213,6 +213,10 @@ describe("the home line", () => {
       `next buy · ${day}, when the plan starts`,
     );
     expect(nextBuy({ ...view, fuel: 0n }, t, null)).toBe("next buy · add money");
+    // Money the app is moving in is not asked for again.
+    expect(nextBuy({ ...view, fuel: 0n }, t, null, false, false, true)).toBe(
+      "next buy · when your money lands",
+    );
   });
 
   it("announces no run while the service says its keeper is not buying", () => {

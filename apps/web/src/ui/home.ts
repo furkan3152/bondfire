@@ -82,7 +82,8 @@ export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint |
 /**
  * The next buy's plate, from values the chain or the service report:
  * `add wood` when the camp holds too little USDC for any buy, whatever else
- * is true of the pass, `next buy` with the day of the next regular buy when
+ * is true of the pass (`coming`: the app is moving money in, so nothing is
+ * asked for), `next buy` with the day of the next regular buy when
  * this period's are made (core `nextRegularBuy`), and, when the pass ends before that day, that it
  * needs a renewal first; otherwise, while the service's keeper run is going,
  * that it is running (a run over every camp takes minutes, so the countdown
@@ -97,12 +98,14 @@ export function nextBuy(
   nextRun: number | null,
   running = false,
   paused = false,
+  coming = false,
 ): string {
   const day = (ledger: number) => dayDate(ledgerDate(ledger, v.ledger, v.ledgerAt, v.pace));
   if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
   if (v.keeper.state === "ended") return `${t.nextBuy} · ${t.passEndedShort}`;
   const starts = v.keeper.state === "notYet" ? v.keeper.notBefore : null;
   if (v.fuel < MIN_AMOUNT) {
+    if (coming && starts === null) return `${t.nextBuy} · ${t.moneyLands}`;
     return `${t.nextBuy} · ${starts === null ? t.needWood : t.needWoodBefore(day(starts))}`;
   }
   if (starts !== null) return `${t.nextBuy} · ${t.passStartsShort(day(starts))}`;
