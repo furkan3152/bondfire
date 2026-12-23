@@ -217,6 +217,9 @@ export function HoldButton(props: {
   useEffect(
     () => () => {
       clearTimeout(hintTimer.current);
+      // A sheet closed during the hold takes its action back.
+      if (timer.current !== null) cancelAnimationFrame(timer.current);
+      timer.current = null;
     },
     [],
   );

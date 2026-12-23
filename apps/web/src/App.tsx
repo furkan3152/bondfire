@@ -42,11 +42,13 @@ import {
 } from "./ui/common.tsx";
 import {
   Actions,
+  AlertLine,
   DeskHead,
   HowItWorks,
   Night,
   Overview,
   Plates,
+  StaleLine,
   Welcome,
   type DeskPart,
 } from "./ui/desk.tsx";
@@ -496,11 +498,22 @@ export function App() {
     if (phase === "home") void sheets().catch(() => undefined);
   }, [phase]);
 
+  const home = phase === "home";
+  const firstRun =
+    phase === "risk" ||
+    phase === "save" ||
+    phase === "open" ||
+    phase === "pin" ||
+    phase === "locked";
+  const common0 = chain && camp && view;
+  // Open means on screen: a sheet waiting for its first read hides nothing (the buttons stay).
+  const sheetOpen = firstRun || (home && sheet !== null && (sheet === "menu" || !!common0));
+
   // On a phone the desk is under the camp: an action that opens goes to the top of the screen.
   useEffect(() => {
-    if (phase !== "home" || sheet === null) return;
+    if (phase !== "home" || sheet === null || !sheetOpen) return;
     if (isOneColumn()) desk.current?.scrollIntoView();
-  }, [phase, sheet]);
+  }, [phase, sheet, sheetOpen]);
 
   // What opened a sheet from the desk's own paper is gone when the sheet closes (the paper was
   // redrawn): the focus then goes to the board of that action, or on the first screen to its button.
@@ -511,7 +524,7 @@ export function App() {
     lastShown.current = shown;
     if (was === null || shown !== null) return;
     const back =
-      was === "risk" ? ".start" : was === "send" ? "#entry-wallet" : `[data-part="${was}"]`;
+      was === "risk" ? ".start" : was === "send" ? "#entry-wallet .link" : `[data-part="${was}"]`;
     const timer = window.setTimeout(() => {
       if (document.activeElement === document.body)
         desk.current?.querySelector<HTMLElement>(back)?.focus({ preventScroll: true });
@@ -801,16 +814,6 @@ export function App() {
     );
   }
 
-  const home = phase === "home";
-  const firstRun =
-    phase === "risk" ||
-    phase === "save" ||
-    phase === "open" ||
-    phase === "pin" ||
-    phase === "locked";
-  const common0 = chain && camp && view;
-  // Open means on screen: a sheet waiting for its first read hides nothing (the buttons stay).
-  const sheetOpen = firstRun || (home && sheet !== null && (sheet === "menu" || !!common0));
   // Testnet, first pass: the keeper would find no fuel until the first sweep has carried the
   // friendbot USDC into camp (it starts once the pass lands and takes about 15 s), so the
   // pass sheet says so instead of offering a run that can only answer "no buy". A held
@@ -831,6 +834,49 @@ export function App() {
   /** The action or the menu that is open on the desk. */
   const open: DeskPart | null =
     !sheetOpen || sheet === null ? null : sheet === "send" ? "takeout" : sheet;
+  // Money the app itself is about to move in: nothing asks for more of it meanwhile.
+  const moneyComing =
+    view !== null &&
+    !view.held &&
+    (woodComing ||
+      busy !== null ||
+      (view.campExists
+        ? !PRACTICE && (view.entry.xlm > FUNDING_MIN || (view.entry.usdc ?? 0n) > 0n)
+        : view.entry.xlm >= FUNDING_MIN));
+  const readAgain = () => {
+    setChainTry((n) => n + 1);
+    void refresh();
+  };
+  const problem = error ?? stopped;
+  const alert =
+    home && problem !== null ? (
+      <AlertLine
+        t={t}
+        text={problem}
+        onRetry={
+          stopped !== null || (error === autoError.current && autoRetryAt !== 0)
+            ? () => {
+                setAutoRetryAt(0);
+              }
+            : null
+        }
+        onReload={
+          error === t.cantLoad
+            ? () => {
+                location.reload();
+              }
+            : null
+        }
+        // A stopped step has no other way on than Retry, so its line stays.
+        onClose={
+          error !== null && error !== stopped
+            ? () => {
+                setError(null);
+              }
+            : null
+        }
+      />
+    ) : null;
   // Under the number plates on a phone, under the desk's sheets beside the camp.
   const actions = home && (
     <Actions
@@ -937,6 +983,15 @@ export function App() {
                   }}
                 />
               )}
+              {/* What failed or stopped, and old figures, are said over an open sheet too. */}
+              {home && sheetOpen && (alert !== null || (stale !== null && view !== null)) && (
+                <div className="paper alerts">
+                  {stale !== null && view !== null && (
+                    <StaleLine t={t} since={stale} onRetry={readAgain} />
+                  )}
+                  {alert}
+                </div>
+              )}
               {(home || firstRun) && (
                 <div className={home && !sheetOpen ? "place notes" : "place paper"}>
                   {home && !sheetOpen && (
@@ -949,56 +1004,15 @@ export function App() {
                       paused={paused}
                       busy={sheetBusy}
                       onOpen={openSheet}
-                      onRetry={() => {
-                        setChainTry((n) => n + 1);
-                        void refresh();
-                      }}
+                      onRetry={readAgain}
+                      moneyComing={moneyComing}
                       notice={
                         <>
                           <ToastLine
                             toast={toast ?? (busy !== null ? { text: busy } : null)}
                             className="notice"
                           />
-                          {(error ?? stopped) && (
-                            <p className="error-line" role="alert">
-                              {error ?? stopped}{" "}
-                              {(stopped !== null ||
-                                (error === autoError.current && autoRetryAt !== 0)) && (
-                                <button
-                                  type="button"
-                                  className="link"
-                                  onClick={() => {
-                                    setAutoRetryAt(0);
-                                  }}
-                                >
-                                  {t.retry}
-                                </button>
-                              )}{" "}
-                              {error === t.cantLoad && (
-                                <button
-                                  type="button"
-                                  className="link"
-                                  onClick={() => {
-                                    location.reload();
-                                  }}
-                                >
-                                  {t.reload}
-                                </button>
-                              )}{" "}
-                              {/* A stopped step has no other way on than Retry, so its line stays. */}
-                              {error !== null && error !== stopped && (
-                                <button
-                                  type="button"
-                                  className="link"
-                                  onClick={() => {
-                                    setError(null);
-                                  }}
-                                >
-                                  {t.close}
-                                </button>
-                              )}
-                            </p>
-                          )}
+                          {alert}
                         </>
                       }
                     />
@@ -1083,6 +1097,7 @@ export function App() {
                           )}
                           {(sheet === "takeout" || sheet === "send") && common && (
                             <sheetsSet.TakeOutSheet
+                              key={sheet}
                               {...common}
                               scene={scene.current}
                               sendOnly={sheet === "send"}

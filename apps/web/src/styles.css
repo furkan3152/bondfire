@@ -865,7 +865,7 @@ dialog.sheet :focus-visible {
   min-height: 100svh;
   overflow: hidden;
 }
-.page > :not(.night) {
+.page > :not(.night, dialog) {
   position: relative;
   width: 100%;
   max-width: calc(var(--u) * 460);
@@ -1205,6 +1205,17 @@ dialog.sheet :focus-visible {
     white-space: normal;
   }
 }
+.alerts {
+  z-index: 1;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--u) * 3) calc(var(--u) * 4);
+}
+.stale {
+  align-self: flex-start;
+  text-align: left;
+}
 .notes {
   gap: calc(var(--u) * 6);
   /* A long log scrolls here; the sheets' outlines need a pixel around them. */
@@ -1242,6 +1253,11 @@ dialog.sheet :focus-visible {
   font-weight: 700;
   text-align: right;
   text-wrap: balance;
+}
+.note dt small {
+  display: block;
+  font-size: var(--f1);
+  color: var(--ink2);
 }
 .note dd span {
   display: block;
@@ -1839,7 +1855,7 @@ dialog.sheet :focus-visible {
   .desk-page {
     --sp: 2px;
   }
-  .page > :not(.night) {
+  .page > :not(.night, dialog) {
     padding-inline: calc(var(--u) * 5);
   }
   .places {
@@ -1905,7 +1921,7 @@ dialog.sheet :focus-visible {
 
 /* One column: the camp on top, the desk under it. */
 @media (max-width: 639px), (max-width: 899px) and (min-height: 741px) {
-  .page > :not(.night) {
+  .page > :not(.night, dialog) {
     padding-inline: calc(var(--u) * 3);
   }
   .places {

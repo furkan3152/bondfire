@@ -208,6 +208,22 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
     await page.getByRole("button", { name: "Take out" }).click();
     const out = page.getByRole("dialog", { name: "Take out" });
     await axe(page, "take out");
+    // A sheet closed during the hold takes its action back: nothing is signed.
+    await out.getByRole("textbox", { name: "Memo" }).fill("424242");
+    const sign = out.getByRole("button", { name: "Hold to sign" });
+    await expect(sign).toBeEnabled();
+    await sign.scrollIntoViewIfNeeded();
+    const at = await sign.boundingBox();
+    if (at === null) throw new Error("no Hold to sign");
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Escape");
+    await expect(out).toBeHidden();
+    await page.waitForTimeout(1200);
+    await page.mouse.up();
+    await expect(signing).toHaveCount(0);
+    await page.getByRole("button", { name: "Take out" }).click();
     await out.getByRole("textbox", { name: "Memo" }).fill("424242");
     await hold(page, out);
     // The pool is shared: when its price moved since the sheet was read, the app signs
@@ -221,6 +237,11 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
       await expect(again).toBeHidden();
     }
     await expect(goes).toBeVisible();
+    // On a phone on its side too, what is signed is in view.
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(signing.locator("li, .lines > *").first()).toBeInViewport();
+    if (size !== null) await page.setViewportSize(size);
     // Bonds, the sale, fuel (when the camp holds some): the count varies; the send is last,
     // then one line that counts the linked transactions.
     await expect(out.locator(".results li:not(.note)").last()).toContainText("memo 424242", {

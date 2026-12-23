@@ -216,21 +216,64 @@ export function Actions(props: {
 }
 
 /** One line of a sheet: what it is on the left, the value on the right. */
-const Row = (props: { label: ReactNode; children: ReactNode }) => (
-  <div>
+const Row = (props: { label: ReactNode; id?: string; children: ReactNode }) => (
+  <div id={props.id} tabIndex={props.id === undefined ? undefined : -1}>
     <dt>{props.label}</dt>
     <dd>{props.children}</dd>
   </div>
 );
 
+/** What failed or stopped, with the ways on from it. */
+export function AlertLine(props: {
+  t: T;
+  text: string;
+  onRetry: (() => void) | null;
+  onReload: (() => void) | null;
+  onClose: (() => void) | null;
+}) {
+  const { t } = props;
+  const ways: [string, (() => void) | null][] = [
+    [t.retry, props.onRetry],
+    [t.reload, props.onReload],
+    [t.close, props.onClose],
+  ];
+  return (
+    <p className="error-line" role="alert">
+      {props.text}
+      {ways.map(
+        ([label, go]) =>
+          go !== null && (
+            <span key={label}>
+              {" "}
+              <button type="button" className="link" onClick={go}>
+                {label}
+              </button>
+            </span>
+          ),
+      )}
+    </p>
+  );
+}
+
+/** The figures on the page are from an earlier read. */
+export const StaleLine = (props: { t: T; since: number; onRetry: () => void }) => (
+  <button type="button" className="link stale" onClick={props.onRetry}>
+    {props.t.updated(Math.floor((Date.now() - props.since) / 60_000))}
+  </button>
+);
+
 /** The one thing that waits for the owner, if anything does. */
-function waitsFor(view: CampView, t: T): { label: string; part: "wood" | "pass" } | null {
-  if (!view.campExists) return { label: t.addWood, part: "wood" };
+function waitsFor(
+  view: CampView,
+  t: T,
+  moneyComing: boolean,
+): { label: string; part: "wood" | "pass" } | null {
+  const wood = moneyComing ? null : ({ label: t.addWood, part: "wood" } as const);
+  if (!view.campExists) return wood;
   if (view.keeper === null) return { label: t.step2Title, part: "pass" };
   const renew = renewLine(view, t);
   if (renew !== null) return { label: renew, part: "pass" };
-  if (view.fuel < MIN_AMOUNT) return { label: t.addWood, part: "wood" };
-  return null;
+  return view.fuel < MIN_AMOUNT ? wood : null;
 }
 
 /** The newest buys the log shows. */
@@ -243,6 +286,8 @@ export function Overview(
     /** Notices: the step that runs now, a receipt, or what failed. */
     notice: ReactNode;
     busy: boolean;
+    /** The app is moving money in, or is about to. */
+    moneyComing: boolean;
     onOpen: (part: "wood" | "pass" | "send") => void;
     onRetry: () => void;
   },
@@ -274,7 +319,9 @@ export function Overview(
   const date = (ledger: number) => ledgerDate(ledger, view.ledger, view.ledgerAt, view.pace);
   const pass = view.keeper;
   const lasts = woodLasts(view, t);
-  const todo = waitsFor(view, t);
+  const todo = waitsFor(view, t, props.moneyComing);
+  const next = upNext(view, props);
+  const ended = pass?.state === "ended";
   const buys = [...view.planBuys].sort((a, b) => b.ledger - a.ledger).slice(0, LOG_LINES);
   const { entry } = view;
   return (
@@ -282,21 +329,22 @@ export function Overview(
       <section className="paper note" aria-labelledby="my-plan">
         <h3 id="my-plan">{t.myPlan}</h3>
         {props.notice}
-        {props.stale !== null && (
-          <button type="button" className="link" onClick={props.onRetry}>
-            {t.updated(Math.floor((Date.now() - props.stale) / 60_000))}
-          </button>
-        )}
+        {props.stale !== null && <StaleLine t={t} since={props.stale} onRetry={props.onRetry} />}
         {pass === null ? (
           <p>{t.noPlanYet}</p>
         ) : (
           <dl>
-            <Row label={t.botBuys}>{planText(pass, t)}</Row>
-            <Row label={t.highestPrice}>{t.perBond(priceCap(pass.maxPrice))}</Row>
-            <Row label={t.nextBuyRow}>{upNext(view, props).when}</Row>
-            <Row label={t.ends}>
-              {pass.state === "ended" ? t.passEndedShort : fullDate(date(pass.validUntil))}
-            </Row>
+            {!ended && (
+              <>
+                <Row label={t.botBuys}>{planText(pass, t)}</Row>
+                <Row label={t.highestPrice}>{t.perBond(priceCap(pass.maxPrice))}</Row>
+                {/* A run of the bot is not a promised buy: the run may still skip the camp. */}
+                <Row label={next.label === t.nextRun ? t.nextRunRow : t.nextBuyRow}>
+                  {next.when}
+                </Row>
+              </>
+            )}
+            <Row label={ended ? t.endedRow : t.ends}>{fullDate(date(pass.validUntil))}</Row>
           </dl>
         )}
         {lasts !== null && <p className="muted">{lasts}</p>}
@@ -350,14 +398,14 @@ export function Overview(
             <Row label={t.lastBuyLabel}>{t.lastBuy(0)}</Row>
           )}
           <Row
+            id="entry-wallet"
             label={
               <>
                 {t.entryWallet} · {t.notPq}
                 {/* Only the reserve and fee float left: no send is offered that cannot work. */}
-                {entryHasSpare(entry, ENTRY_KEEPS) && (
+                {entryHasSpare(entry, ENTRY_KEEPS) ? (
                   <button
                     type="button"
-                    id="entry-wallet"
                     className="link"
                     disabled={props.busy}
                     onClick={() => {
@@ -366,6 +414,8 @@ export function Overview(
                   >
                     {(entry.ustry ?? 0n) > 0n ? t.sackActions : t.sendToExchange}
                   </button>
+                ) : (
+                  entry.xlm > 0n && <small>{t.nothingToSend}</small>
                 )}
               </>
             }
