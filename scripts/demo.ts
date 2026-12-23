@@ -153,8 +153,13 @@ async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment
   return (await chain.horizon.submitTransaction(tx)).hash;
 }
 
-async function balance(token: string, holder: string): Promise<bigint> {
-  return (await chain.read(token, "balance", [addr(holder)])) as bigint;
+/**
+ * `holder`'s balance as of ledger `since` or later: the public server is
+ * several machines, and one of them can be a ledger behind the transaction
+ * that just changed it.
+ */
+async function balance(token: string, holder: string, since: number): Promise<bigint> {
+  return (await chain.read(token, "balance", [addr(holder)], undefined, since)) as bigint;
 }
 
 const DEMO_USAGE = "usage: npm run demo [-- --words-file <new file>]";
@@ -246,7 +251,7 @@ async function main(): Promise<void> {
   );
   run.camp = vault;
   landed("camp deployed", deployed.hash, vault);
-  const usdcHeld = await balance(camp.usdc, entry.publicKey());
+  const usdcHeld = await balance(camp.usdc, entry.publicKey(), deployed.ledger);
   const sweep = await chain.invoke(entry, camp.usdc, "transfer", [
     addr(entry.publicKey()),
     addr(vault),
@@ -275,7 +280,7 @@ async function main(): Promise<void> {
     grant.hash,
     `up to ${usd(plan.amount)} USDC a week and one more ${usd(plan.amount)} on a dip, ceiling ${usd(maxPrice)}, LMS leaf ${grantLeaf}`,
   );
-  const keeper = (await chain.read(vault, "keeper")) as {
+  const keeper = (await chain.read(vault, "keeper", [], undefined, grant.ledger)) as {
     buy_rule: number;
     pay_rule: number;
     max_price: bigint;
@@ -295,7 +300,7 @@ async function main(): Promise<void> {
     else say("  tried again", `quoted again after: ${causeOf(error)}`);
   });
   run.bought = true;
-  const ustryBought = await balance(camp.ustry, vault);
+  const ustryBought = await balance(camp.ustry, vault, buy.ledger);
   landed(
     "keeper buy",
     buy.hash,
@@ -343,6 +348,7 @@ async function main(): Promise<void> {
     takeOut.hash,
     `${usd(ustryBought)} pUSTRY, LMS leaf ${takeLeaf}`,
   );
+  await balance(camp.ustry, entry.publicKey(), takeOut.ledger);
   const { hash: saleHash, quoted } = await sell(entry, ustryBought);
   landed(
     "sold in the entry wallet",
@@ -404,7 +410,13 @@ async function sell(entry: Keypair, bonds: bigint): Promise<{ hash: string; quot
       ]);
       return { hash: sale.hash, quoted };
     } catch (error) {
-      if (!(error instanceof TransactionFailedError) || attempt >= SALE_TRIES) throw error;
+      if (attempt >= SALE_TRIES) throw error;
+      if (error instanceof Error && error.message.startsWith("simulation failed")) {
+        // Nothing was sent. A server that is a ledger behind does not see the bonds yet.
+        await chain.nextLedger();
+        continue;
+      }
+      if (!(error instanceof TransactionFailedError)) throw error;
       triedAgain(
         error.hash,
         "the sale failed, most likely because the pool price moved between the quote and the sale; quoted again",
