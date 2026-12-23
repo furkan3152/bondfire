@@ -15,4 +15,4 @@ Start with the [main README](../README.md). These files hold the detail behind i
 | How was mainnet deployed, and what does it need?             | [MAINNET.md](MAINNET.md)                        |
 | Why was it built this way?                                   | [DESIGN.md](DESIGN.md), [decisions/](decisions) |
 
-`pre-window/` holds the planning files written before the build. They are kept unchanged as a record and are not needed to understand or check the project; [PRE_WINDOW.md](pre-window/PRE_WINDOW.md) says what they are.
+`pre-window/` holds the planning files written before the build. They are kept unchanged as a record and are not needed to understand or check the project. The specification includes our plan for the hackathon's scoring criteria (section 2, "Scoring map"); it is a plan from before the build, not evidence. [PRE_WINDOW.md](pre-window/PRE_WINDOW.md) says what the files are.

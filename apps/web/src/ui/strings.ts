@@ -276,6 +276,8 @@ export const STRINGS = {
   asBond: (bond: string) => `As ${bond}`,
   leavesAs: "Leaves the camp as",
   reachesAs: "Reaches the exchange as",
+  /** Folded before signing; the signing sheet shows every line again. */
+  whereItGoes: "Where the money goes, line by line",
   toExchange: "To exchange",
   exchangeAddress: "Exchange address",
   memo: "Memo",

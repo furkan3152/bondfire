@@ -1409,11 +1409,23 @@ export function TakeOutSheet(
             </button>
           </div>
           {!asXlm && <p className="muted">{t.usdcOnly}</p>}
-          <ul className="card lines">
-            {sendLines(showTakeOut).map((l) => (
-              <li key={l}>{l}</li>
-            ))}
-          </ul>
+          {showTakeOut ? (
+            // Every one of these lines is on the signing sheet too, before anything moves.
+            <details className="more-info">
+              <summary>{t.whereItGoes}</summary>
+              <ul className="card lines">
+                {sendLines(true).map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+              </ul>
+            </details>
+          ) : (
+            <ul className="card lines">
+              {sendLines(false).map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
       <p className="muted">{t.viaEntry}</p>

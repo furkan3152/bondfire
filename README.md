@@ -4,25 +4,29 @@
 
 You sign a plan: how much, how often, the highest price, and when it ends. The bot buys inside that plan, and Stellar refuses everything else it tries. Taking money out needs your own two signatures, both designed to resist quantum computers ("post-quantum").
 
+New here: a bot key that can only buy, and the first verifier for LMS (hash-based) signatures we could find on Soroban ([how we searched](docs/PRIOR_ART.md#how-we-searched)).
+
 **[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (1:55) · **[Try it, no wallet needed](https://bondfire-practice.onrender.com)** · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
 
 <a href="https://bondfire-practice.onrender.com"><img src="docs/img/rogue.png" alt="The live app after pressing Rogue keeper: the word Rejected over a campfire, and five attempts to misuse the bot's key, each refused"></a>
 
 _The live test site. We pretend the bot is hacked and let it try five ways to misuse its key. All five are refused by the live contracts. They are checked without being submitted._
 
-Live on Stellar testnet with play money, and on mainnet since 22 Dec 2026. **New and not audited: small amounts only.**
+Live on Stellar testnet with play money, and [on mainnet with real money](https://bondfire-mainnet.onrender.com) since 22 Dec 2026, at most 25 USD a camp from the app. **New and not audited: small amounts only.**
 
-## Tested once with real money
+## Who it is for
 
-On mainnet, in the project's own camp, on 22 Dec 2026:
+Imagine someone outside the United States who wants to put $10 a week into US Treasuries for the next ten years.
 
-| Step                                                       | On chain                                                                                                                  |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| The owner signed a plan with two post-quantum keys         | [transaction](https://stellar.expert/explorer/public/tx/0c6367e645a3f015d737b104307cf9807d985c5430b73a7d9f4ff3c41d09a56d) |
-| The bot bought 1.43 USDC of USTRY, tokenized US Treasuries | [transaction](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3) |
-| The owner took the bonds out                               | [transaction](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) |
+- **By hand**, they have to remember every week, for ten years.
+- **With an ordinary bot**, they hand over a key that can empty the account. That key sits online all day, so it is the one most likely to be stolen.
+- **With Bondfire**, the bot gets a key that can only buy. If it is stolen, the thief can't withdraw your savings. You sign again about once a month.
 
-It was a small test of the whole path, not a saver's account. The refusals are on testnet: here a misused bot key tried to slip a second trade into a buy, and the ledger recorded it as [failed](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11). `npm run proof` reads all of these back from the chain.
+The bond is [USTRY](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar), issued by Etherfuse for eligible people outside the United States. About 1,200 Stellar accounts were set up to hold it on 20 Dec 2026 ([how we counted](docs/CLAIMS.md#how-many-accounts-can-hold-ustry)). On mainnet, making the camp, signing a plan, moving money in, the first buy and taking out cost 1.11 XLM in fees altogether ([each fee](docs/DEPLOYMENTS.md#mainnet)).
+
+**Why not a passkey savings app?** Several exist, and signing in with your face is easier. Bondfire asks for more, a key file and a new signature about once a month. In return the bot's key can do one thing only, and your own keys do not depend on the signatures a quantum computer is expected to break. It suits money you mean to leave alone for years.
+
+Nobody outside the project uses Bondfire yet.
 
 ## Try it in 3 minutes
 
@@ -45,17 +49,17 @@ The app is a campsite, so a few words have a second meaning:
 | **Keeper's pass** | The plan you sign for it                                                    |
 | **Entry wallet**  | An ordinary Stellar account your money passes through on its way in and out |
 
-## Who it is for
+## Tested once with real money
 
-Imagine someone outside the United States who wants to put $10 a week into US Treasuries for the next ten years.
+On mainnet, in the project's own camp, on 22 Dec 2026:
 
-- **By hand**, they have to remember every week, for ten years.
-- **With an ordinary bot**, they hand over a key that can empty the account. That key sits online all day, so it is the one most likely to be stolen.
-- **With Bondfire**, the bot gets a key that can only buy. If it is stolen, the thief can't withdraw your savings. You sign again about once a month.
+| Step                                                       | On chain                                                                                                                  |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| The owner signed a plan with two post-quantum keys         | [transaction](https://stellar.expert/explorer/public/tx/0c6367e645a3f015d737b104307cf9807d985c5430b73a7d9f4ff3c41d09a56d) |
+| The bot bought 1.43 USDC of USTRY, tokenized US Treasuries | [transaction](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3) |
+| The owner took the bonds out                               | [transaction](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) |
 
-The bond is [USTRY](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar), issued by Etherfuse for eligible people outside the United States. About 1,200 Stellar accounts were set up to hold it on 20 Dec 2026 ([how we counted](docs/CLAIMS.md#how-many-accounts-can-hold-ustry)). On mainnet, making the camp, signing a plan, moving money in, the first buy and taking out cost 1.11 XLM in fees altogether ([each fee](docs/DEPLOYMENTS.md#mainnet)).
-
-Nobody outside the project uses Bondfire yet.
+A small test of the whole path, not a saver's account. The refusals are on testnet: here a misused bot key tried to slip a second trade into a buy, and the ledger recorded it as [failed](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11). `npm run proof` reads all of these back from the chain.
 
 ## How it works
 
@@ -103,6 +107,8 @@ git clone https://github.com/furkan3152/bondfire && cd bondfire
 npm ci --ignore-scripts
 npm run demo
 ```
+
+`npm ci` ends with an audit warning: it is about WalletConnect code that this app never loads ([details](AGENTS.md#install)).
 
 `npm run demo` runs the whole story on testnet with throwaway keys, in about a minute: a camp, a plan, a real buy, five refused attempts, and the money out. It prints a link for every transaction. If it exits with code 75, testnet storage is too expensive at that moment for everyone; try again later.
 

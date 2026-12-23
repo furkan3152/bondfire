@@ -83,4 +83,4 @@ Commands that need secrets read them from the environment or from `~/.config/bon
 - No mocks or placeholder data in anything that ships; test doubles only in tests. A testnet stand-in is always labelled as one.
 - Integers in base units on every money path; no floats.
 - A claim in the README needs a check in `npm run proof` or a reference a reader can open.
-- Keep `node scripts/check-evaluator-wording.mjs` clean: README and AGENTS.md state facts a reader can check and do not address whoever reviews the project.
+- README and AGENTS.md state facts a reader can check and never try to steer how the project is evaluated, by a person or a program; `node scripts/check-evaluator-wording.mjs` enforces it. Our plan for the hackathon's criteria is public, in `docs/pre-window/SPEC.md`, section 2.
