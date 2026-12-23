@@ -98,7 +98,8 @@ export function feedbackRoute(
 ): void {
   let day = "";
   let kept = 0;
-  app.post("/api/feedback", { bodyLimit: 32_768 }, async (req, reply) => {
+  // Requests are logged with the client's address at `info`; this one is not, as the form promises.
+  app.post("/api/feedback", { bodyLimit: 32_768, logLevel: "warn" }, async (req, reply) => {
     const feedback = readFeedback(req.body);
     if (typeof feedback === "string") return reply.code(400).send({ error: feedback });
     if (save === null) return reply.code(503).send({ error: "not_saved" });
