@@ -77,6 +77,8 @@ export function createApp(opts: { logger?: boolean; proxyHops?: number } = {}): 
     void reply.header("Content-Security-Policy", CSP);
     void reply.header("X-Content-Type-Options", "nosniff");
     void reply.header("Referrer-Policy", "no-referrer");
+    // This host only: the service does not control the rest of onrender.com.
+    void reply.header("Strict-Transport-Security", "max-age=31536000");
     done(null, payload);
   });
 

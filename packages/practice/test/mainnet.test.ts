@@ -7,10 +7,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { toHex } from "@bondfire/core";
+import { LEDGERS_PER_DAY, toHex, type Chain } from "@bondfire/core";
 import { describe, expect, it } from "vitest";
 
-import { FeeGuard, chargedSince, feeState, type FeeReader } from "../src/fee-guard.ts";
+import {
+  FeeGuard,
+  MAX_PAGES,
+  PAGE,
+  chargedReader,
+  feeState,
+  horizonFees,
+  type FeeReader,
+  type FeeRecord,
+} from "../src/fee-guard.ts";
 import { serviceKeys } from "../src/mainnet-keys.ts";
 import { appOpen, notBuying, readDeployment, xlmSetting } from "../src/mainnet-state.ts";
 
@@ -113,21 +122,6 @@ describe("the fee account's limits", () => {
     expect(feeState(limits, null, 0n, 0n)).toBe("no_account");
   });
 
-  it("counts only the account's own fees of the last day, and says when it cannot tell", () => {
-    const at = (h: number) => new Date(Date.UTC(2026, 11, 22, h)).toISOString();
-    const records = [
-      { hash: "a", fee_account: "G1", fee_charged: "300", created_at: at(20) },
-      { hash: "b", fee_account: "G2", fee_charged: "9999", created_at: at(19) },
-      { hash: "c", fee_account: "G1", fee_charged: 200, created_at: at(12) },
-      { hash: "d", fee_account: "G1", fee_charged: "100", created_at: at(1) },
-    ];
-    const since = Date.parse(at(6));
-    const day = { sum: 500n, hashes: new Set(["a", "c"]) };
-    expect(chargedSince(records, "G1", since, false)).toEqual(day);
-    expect(chargedSince(records.slice(0, 3), "G1", since, false)).toBeNull();
-    expect(chargedSince(records.slice(0, 3), "G1", since, true)).toEqual(day);
-  });
-
   const charged = (sum = 0n, ...hashes: string[]) => ({ sum, hashes: new Set(hashes) });
   const reader = (over: Partial<FeeReader> = {}): FeeReader => ({
     balance: () => Promise.resolve(100n * XLM),
@@ -165,5 +159,127 @@ describe("the fee account's limits", () => {
     await expect(down.allow(1n, "a")).rejects.toThrow("unreadable");
     const unknown = new FeeGuard(limits, reader({ chargedSince: () => Promise.resolve(null) }));
     expect((await unknown.status()).state).toBe("unreadable");
+  });
+});
+
+describe("the fees read from the account's transactions", () => {
+  const HOUR = 3600 * 1000;
+  const DAY = 24 * HOUR;
+  const T0 = Date.UTC(2026, 11, 22);
+
+  /** A Horizon that lists `records` in order; `asked` are the places it was read from. */
+  function account() {
+    const records: FeeRecord[] = [];
+    const asked: number[] = [];
+    let failAt = Infinity;
+    const add = (payer: string, at: number, fee = 100) => {
+      const n = String(records.length + 1);
+      const created_at = new Date(at).toISOString();
+      records.push({
+        hash: `h${n}`,
+        paging_token: n,
+        fee_account: payer,
+        fee_charged: fee,
+        created_at,
+      });
+    };
+    const read = chargedReader("own", {
+      start: (since) =>
+        Promise.resolve(String(records.filter((r) => Date.parse(r.created_at) < since).length)),
+      after: (cursor) => {
+        asked.push(Number(cursor));
+        if (asked.length === failAt) return Promise.reject(new Error("fetch failed"));
+        return Promise.resolve(records.slice(Number(cursor), Number(cursor) + PAGE));
+      },
+    });
+    return { records, asked, add, read, failOnRead: (n: number) => (failAt = n) };
+  }
+
+  it("counts the account's own fees of the last day and no one else's", async () => {
+    const a = account();
+    a.add("own", T0 - 1, 1_000);
+    a.add("own", T0, 100);
+    a.add("stranger", T0 + HOUR, 9_999);
+    a.add("own", T0 + 2 * HOUR, 200);
+    expect(await a.read(T0)).toEqual({ sum: 300n, hashes: new Set(["h2", "h4"]) });
+    // An hour later the first one is over a day old.
+    expect(await a.read(T0 + HOUR)).toEqual({ sum: 200n, hashes: new Set(["h4"]) });
+  });
+
+  it("dust_does_not_stop_buying: thousands of strangers' records hide no fee and cost one read", async () => {
+    const a = account();
+    a.add("own", T0, 7);
+    for (let i = 0; i < 3_000; i++) a.add("stranger", T0 + i);
+    a.add("own", T0 + HOUR, 5);
+    const guard = new FeeGuard(
+      { dailyCap: 100n, floor: 0n },
+      { balance: () => Promise.resolve(1_000n), chargedSince: a.read },
+      () => T0 + DAY,
+    );
+    expect(await guard.status()).toEqual({ state: "ok", balance: 1_000n, spent: 12n });
+    // The next status reads only what is new.
+    a.asked.length = 0;
+    a.add("stranger", T0 + 2 * HOUR);
+    a.add("own", T0 + 2 * HOUR, 88);
+    expect((await guard.status()).state).toBe("daily_cap_reached");
+    expect(a.asked).toEqual([3_002]);
+  });
+
+  it("refuses until it has read to the end, and carries on where it stopped", async () => {
+    const a = account();
+    a.add("own", T0, 7);
+    for (let i = 0; i < PAGE * MAX_PAGES; i++) a.add("stranger", T0 + i);
+    a.add("own", T0 + HOUR, 5);
+    expect(await a.read(T0)).toBeNull();
+    expect((await a.read(T0))?.sum).toBe(12n);
+    expect(a.asked).toHaveLength(MAX_PAGES + 1);
+  });
+
+  it("a failed read loses no fee and counts none twice, nor do two reads at once", async () => {
+    const a = account();
+    for (let i = 0; i < 3 * PAGE; i++) a.add("own", T0 + i, 1);
+    a.failOnRead(3);
+    await expect(a.read(T0)).rejects.toThrow("fetch failed");
+    const both = await Promise.all([a.read(T0), a.read(T0)]);
+    expect(both.map((c) => c?.sum)).toEqual([600n, 600n]);
+  });
+
+  it("counts nothing when one of its own transactions cannot be read", async () => {
+    const a = account();
+    a.add("own", T0, 1);
+    a.records.push({ ...(a.records[0] as FeeRecord), paging_token: "2", created_at: "?" });
+    await expect(a.read(0)).rejects.toThrow("no date");
+    await expect(a.read(0)).rejects.toThrow("no date");
+  });
+
+  it("starts at a ledger over a day old, however fast ledgers close", async () => {
+    const now = T0 + DAY;
+    const latest = 60_000_000;
+    // Ledgers of three seconds: LEDGERS_PER_DAY of them are 14.4 hours.
+    const ledger = (sequence: number) => ({
+      sequence,
+      paging_token: (BigInt(sequence) << 32n).toString(),
+      closed_at: new Date(now - (latest - sequence) * 3_000).toISOString(),
+    });
+    let from = "";
+    const query = (answer: (cursor: string | null) => unknown[]) => {
+      let at: string | null = null;
+      const q = {
+        order: () => q,
+        limit: () => q,
+        forAccount: () => q,
+        includeFailed: () => q,
+        cursor: (c: string) => ((at = c), q),
+        call: () => Promise.resolve({ records: answer(at) }),
+      };
+      return q;
+    };
+    const horizon = {
+      ledgers: () => query((c) => [ledger(c === null ? latest : Number(BigInt(c) >> 32n) - 1)]),
+      transactions: () => query((c) => ((from = String(c)), [])),
+    };
+    const fees = horizonFees({ horizon } as unknown as Chain, "own");
+    expect(await fees.chargedSince(T0)).toEqual({ sum: 0n, hashes: new Set() });
+    expect(from).toBe(ledger(latest - 2 * LEDGERS_PER_DAY - 1).paging_token);
   });
 });

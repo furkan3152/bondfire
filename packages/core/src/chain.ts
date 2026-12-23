@@ -170,7 +170,7 @@ export function footprintInstances(data: SorobanDataBuilder): xdr.LedgerKey[] {
   );
 }
 
-/** Tries of one RPC read before its refusal is thrown. */
+/** Tries of one RPC read before its refusal, or its connection failure, is thrown. */
 const RPC_ATTEMPTS = 4;
 /** Wait before the second try; it doubles before each later one (1 s, 2 s, 4 s). */
 const RPC_FIRST_DELAY_MS = 1_000;
@@ -210,9 +210,21 @@ export function isRpcRefusal(error: unknown): boolean {
 }
 
 /**
+ * True when the connection failed and no HTTP answer came (a reset or refused
+ * connection, a failed name lookup, a timeout). The SDK's HTTP client throws
+ * these as an Axios error without a `response`.
+ */
+function isConnectionFailure(error: unknown): boolean {
+  const { isAxiosError, response } = error as { isAxiosError?: unknown; response?: unknown };
+  return isAxiosError === true && response === undefined;
+}
+
+/**
  * Runs `request` and tries it again, with backoff, while the server refuses
- * it ({@link isRpcRefusal}); any other failure is thrown at once. The last
- * refusal is thrown as an {@link RpcRefusedError}, so it reads in words.
+ * it ({@link isRpcRefusal}) or cannot be reached; any other failure is thrown
+ * at once. The last refusal is thrown as an {@link RpcRefusedError}, so it
+ * reads in words; the last connection failure is thrown as it is, because the
+ * callers tell "offline" from "refused" by it.
  * Only for requests that change nothing: a read or a simulation.
  */
 export async function retryRpc<T>(
@@ -225,8 +237,9 @@ export async function retryRpc<T>(
     try {
       return await request();
     } catch (error) {
-      if (!isRpcRefusal(error)) throw error;
-      if (attempt >= attempts) throw new RpcRefusedError(method, error);
+      const refused = isRpcRefusal(error);
+      if (!refused && !isConnectionFailure(error)) throw error;
+      if (attempt >= attempts) throw refused ? new RpcRefusedError(method, error) : error;
       await new Promise((r) => setTimeout(r, firstDelayMs * 2 ** (attempt - 1)));
     }
   }

@@ -3,7 +3,7 @@
  * without the event scan when no model is asked. `buysPerRun: 0` reads and
  * reports every camp and signs nothing (the mainnet service, switched off).
  */
-import { scValToNative } from "@stellar/stellar-sdk";
+import { scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 
 import { runKeeper } from "../src/keeper.ts";
@@ -36,6 +36,50 @@ describe("mapAtOnce", () => {
     });
     expect(out).toEqual([50, 10, 40, 20, 30]);
     expect(most).toBe(2);
+  });
+});
+
+describe("the factory's list of camps", () => {
+  /** A factory that made `made`, whose reads of the indexes in `broken` fail. */
+  function factory(made: string[], broken: Set<number>) {
+    const double = chainDouble(fixtures);
+    const base = double.chain.read.bind(double.chain);
+    const read: number[] = [];
+    Object.assign(double.chain, {
+      read: (contract: string, method: string, args: xdr.ScVal[] = []) => {
+        if (method === "vault_count") return Promise.resolve(made.length);
+        if (method !== "vault_at") return base(contract, method, args);
+        const i = scValToNative(args[0] as xdr.ScVal) as number;
+        read.push(i);
+        return broken.has(i) ? Promise.reject(new Error("fetch failed")) : Promise.resolve(made[i]);
+      },
+    });
+    const run = async () => {
+      read.length = 0;
+      const alerts: unknown[] = [];
+      const outcomes = await runKeeper({
+        ...keeperOptions(double, recordingFeePayer(), null),
+        alert: (event, detail) => alerts.push({ event, ...detail }),
+      });
+      return { read: [...read], alerts, camps: outcomes.map((o) => o.camp).sort() };
+    };
+    return { run };
+  }
+
+  it("serves the other camps when one index cannot be read, and reads only what it does not know", async () => {
+    const made = camps.slice(0, 5);
+    const broken = new Set([2]);
+    const { run } = factory(made, broken);
+    const first = await run();
+    expect(first.camps).toEqual(made.filter((_, i) => i !== 2).sort());
+    expect(first.alerts).toEqual([{ event: "rpc_error", vault_index: 2, error: "Error" }]);
+
+    broken.clear();
+    made.push(camps[5] as string);
+    const second = await run();
+    expect(second.read).toEqual([2, 5]);
+    expect(second.camps).toEqual([...made].sort());
+    expect(second.alerts).toEqual([]);
   });
 });
 

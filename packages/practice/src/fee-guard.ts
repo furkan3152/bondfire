@@ -7,6 +7,7 @@
  * maximum; a restart forgets only those. When either cannot be read, nothing is signed.
  */
 import {
+  LEDGERS_PER_DAY,
   prepareCampCall,
   toHex,
   toUnits,
@@ -17,9 +18,10 @@ import {
 import type { Transaction } from "@stellar/stellar-sdk";
 
 const DAY_MS = 24 * 3600 * 1000;
-const PAGE = 200;
-/** Pages of the account's transactions read for one day; more than this counts as unreadable. */
-const MAX_PAGES = 5;
+/** Records in one Horizon answer, the most it gives. */
+export const PAGE = 200;
+/** Pages read at one go. With more left the day counts as unreadable, and the next status reads on. */
+export const MAX_PAGES = 20;
 /** An allowed transaction not listed by then never landed: it was valid for 30 seconds. */
 const UNLISTED_MS = 3600 * 1000;
 
@@ -58,6 +60,7 @@ export function feeState(
 /** One transaction as Horizon lists it for an account. */
 export interface FeeRecord {
   hash: string;
+  paging_token: string;
   fee_account: string;
   fee_charged: string | number;
   created_at: string;
@@ -67,30 +70,6 @@ export interface FeeRecord {
 export interface Charged {
   sum: bigint;
   hashes: ReadonlySet<string>;
-}
-
-/**
- * The fees `account` was charged since `since` (Unix ms), from records
- * newest first; null when the list ends before reaching back that far
- * (`complete` false). Transactions other accounts paid for are not counted.
- */
-export function chargedSince(
-  records: readonly FeeRecord[],
-  account: string,
-  since: number,
-  complete: boolean,
-): Charged | null {
-  let sum = 0n;
-  const hashes = new Set<string>();
-  for (const r of records) {
-    const at = Date.parse(r.created_at);
-    if (Number.isNaN(at)) return null;
-    if (at < since) return { sum, hashes };
-    if (r.fee_account !== account) continue;
-    sum += BigInt(r.fee_charged);
-    hashes.add(r.hash);
-  }
-  return complete ? { sum, hashes } : null;
 }
 
 export class FeeLimitError extends Error {
@@ -108,11 +87,52 @@ export interface FeeReader {
   chargedSince(since: number): Promise<Charged | null>;
 }
 
+/** The records of the account's transactions, strangers' included; the real one is {@link horizonFees}. */
+export interface FeeSource {
+  /** A paging token from before every record since `since` (Unix ms). */
+  start(since: number): Promise<string>;
+  /** The records after `cursor`, oldest first; fewer than {@link PAGE} when there are no more. */
+  after(cursor: string): Promise<FeeRecord[]>;
+}
+
+/**
+ * {@link FeeReader.chargedSince} for `account`. Anyone can send the account
+ * dust, and each such transaction is one more record here. So a record is
+ * read once: the account's own fees and the place reached are kept, and a
+ * call that stops early (null, or an error) is carried on by the next one.
+ * Overlapping calls read some records twice and count them once.
+ */
+export function chargedReader(account: string, source: FeeSource): FeeReader["chargedSince"] {
+  const own = new Map<string, { at: number; fee: bigint }>();
+  let cursor: string | null = null;
+  return async (since) => {
+    cursor ??= await source.start(since);
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const page = await source.after(cursor);
+      for (const r of page) {
+        if (r.fee_account === account) {
+          const at = Date.parse(r.created_at);
+          if (Number.isNaN(at)) throw new Error("a transaction of the fee account has no date");
+          own.set(r.hash, { at, fee: BigInt(r.fee_charged) });
+        }
+        cursor = r.paging_token;
+      }
+      if (page.length < PAGE) {
+        for (const [hash, { at }] of own) if (at < since) own.delete(hash);
+        const sum = [...own.values()].reduce((n, r) => n + r.fee, 0n);
+        return { sum, hashes: new Set(own.keys()) };
+      }
+    }
+    return null;
+  };
+}
+
 export function horizonFees(chain: Chain, account: string): FeeReader {
+  const { horizon } = chain;
   return {
     async balance() {
       try {
-        const loaded = await chain.horizon.loadAccount(account);
+        const loaded = await horizon.loadAccount(account);
         const native = loaded.balances.find((b) => b.asset_type === "native");
         return native ? toUnits(native.balance) : 0n;
       } catch (error) {
@@ -120,25 +140,32 @@ export function horizonFees(chain: Chain, account: string): FeeReader {
         throw error;
       }
     },
-    async chargedSince(since) {
-      const records: FeeRecord[] = [];
-      let page = await chain.horizon
-        .transactions()
-        .forAccount(account)
-        .includeFailed(true)
-        .order("desc")
-        .limit(PAGE)
-        .call();
-      for (let i = 1; ; i++) {
-        records.push(...page.records);
-        const last = page.records.at(-1);
-        const complete = page.records.length < PAGE;
-        if (complete || i === MAX_PAGES || (last && Date.parse(last.created_at) < since)) {
-          return chargedSince(records, account, since, complete);
+    chargedSince: chargedReader(account, {
+      async start(since) {
+        const latest = (await horizon.ledgers().order("desc").limit(1).call()).records[0];
+        // Ledgers can close faster than LEDGERS_PER_DAY says, so the close time decides.
+        for (let back = LEDGERS_PER_DAY; latest !== undefined; back *= 2) {
+          // A paging token holds the ledger's sequence in its upper 32 bits.
+          const token = (BigInt(latest.sequence - back) << 32n).toString();
+          const page = await horizon.ledgers().order("desc").cursor(token).limit(1).call();
+          const ledger = page.records[0];
+          if (ledger === undefined) break;
+          if (Date.parse(ledger.closed_at) < since) return ledger.paging_token;
         }
-        page = await page.next();
-      }
-    },
+        throw new Error("Horizon has no ledger that old");
+      },
+      async after(cursor) {
+        const page = await horizon
+          .transactions()
+          .forAccount(account)
+          .includeFailed(true)
+          .order("asc")
+          .cursor(cursor)
+          .limit(PAGE)
+          .call();
+        return page.records;
+      },
+    }),
   };
 }
 

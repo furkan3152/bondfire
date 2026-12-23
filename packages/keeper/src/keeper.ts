@@ -133,7 +133,11 @@ export async function runKeeper(o: KeeperOptions): Promise<CampOutcome[]> {
   }
   const alert = o.alert ?? (() => undefined);
   const ledger = await latestLedger(chain);
-  const camps = o.only ?? (await listCamps(chain, cfg));
+  const camps =
+    o.only ??
+    (await listCamps(chain, cfg, (index, error) => {
+      alert("rpc_error", { vault_index: index, error: errorKind(error) });
+    }));
   const outcomes: CampOutcome[] = [];
   const clock = new LedgerClock(chain);
 
@@ -636,7 +640,7 @@ export class PriceAboveNavError extends Error {
  * instance of this keeper bought first (two run for a moment during a
  * redeploy). Seen in simulation or on a transaction that landed and failed.
  * An RPC that omits the diagnostic events of a failed transaction hides the
- * code: before the second try the camp's buys are read again, which finds
+ * code: before a second try the camp's buys are read again, which finds
  * the other instance's buy ({@link NotDueError}).
  */
 function alreadyBought(error: unknown): boolean {
@@ -655,7 +659,10 @@ function alreadyBought(error: unknown): boolean {
  * local fee account's sequence number keep a second instance's buy out
  * (`fee-payer/local.ts`). A second attempt, on
  * a fresh quote and a fresh signature, follows only a failure that proves
- * nothing landed; `onRetry` hears that first failure. An
+ * nothing was bought; `onRetry` hears that first failure. It does not follow
+ * a transaction that landed and failed when the plan has room for two buys:
+ * that signature is public, was not used up and stays valid for about a
+ * minute, so anyone could send it as a second buy beside the new one. An
  * {@link OutcomeUnknownError} is thrown at once: a buy that may have landed
  * is never signed again. So is the guard's `SwapInLedger`: the camp has
  * bought, and a try in the next ledger could buy twice.
@@ -664,7 +671,8 @@ function alreadyBought(error: unknown): boolean {
 export async function submitBuy(
   b: Buyer,
   camp: string,
-  keeper: Pick<KeeperInfo, "buy_rule" | "pay_rule" | "max_price">,
+  keeper: Pick<KeeperInfo, "buy_rule" | "pay_rule" | "max_price"> &
+    Partial<Pick<KeeperInfo, "buys">>,
   amount: bigint,
   onRetry: (error: unknown) => void = () => undefined,
   confirmDue: () => Promise<void> = () => Promise.resolve(),
@@ -690,6 +698,8 @@ export async function submitBuy(
     } catch (error) {
       if (error instanceof OutcomeUnknownError || error instanceof NotDueError) throw error;
       if (alreadyBought(error) || attempt >= 2) throw error;
+      // Without `buys` the plan may have two.
+      if (error instanceof TransactionFailedError && keeper.buys !== 1) throw error;
       onRetry(error);
       // A footprint miss means the pool changed in the simulated ledger: the
       // next simulation waits for a later ledger (Chain.simulateSettled).

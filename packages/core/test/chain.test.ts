@@ -140,6 +140,8 @@ describe("call sites declare the margin", () => {
     const sent: Transaction[] = [];
     const source = Keypair.random();
     Object.assign(chain.rpc, {
+      getLatestLedger: () => Promise.reject(new Error("offline")),
+      getFeeStats: () => Promise.reject(new Error("offline")),
       getAccount: (id: string) => Promise.resolve(new Account(id, "5")),
       simulateTransaction: (): Promise<rpc.Api.SimulateTransactionSuccessResponse> =>
         Promise.resolve({
@@ -322,6 +324,47 @@ describe("refused RPC requests (the public testnet RPC refuses bursts)", () => {
     expect(methods).toEqual(["sendTransaction"]);
   });
 
+  /** A server whose first `drops` connections fail before any answer. */
+  function droppingServer(drops: number, result: unknown) {
+    const methods = rpcServer(0, result);
+    const answer = fetch;
+    let calls = 0;
+    vi.stubGlobal("fetch", (url: string, init: { body: string }) => {
+      if (++calls > drops) return answer(url, init);
+      methods.push("dropped");
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    return methods;
+  }
+
+  it("a read or a simulation whose connection failed is tried again", async () => {
+    vi.useFakeTimers();
+    const chain = new Chain(local, { allowHttp: true });
+    const reads = droppingServer(2, { status: "healthy", latestLedger: 42 });
+    expect((await withoutWaits(chain.rpc.getHealth())).latestLedger).toBe(42);
+    expect(reads).toEqual(["dropped", "dropped", "getHealth"]);
+    const sims = droppingServer(1, { latestLedger: 7, error: "HostError" });
+    await withoutWaits(chain.rpc.simulateTransaction(bumpTx()));
+    expect(sims).toEqual(["dropped", "simulateTransaction"]);
+  });
+
+  it("a server that stays out of reach is still told from one that refuses", async () => {
+    vi.useFakeTimers();
+    const methods = droppingServer(Infinity, null);
+    const chain = new Chain(local, { allowHttp: true });
+    const error = await withoutWaits(chain.rpc.getHealth()).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(RpcRefusedError);
+    expect((error as Error).message).toBe("fetch failed");
+    expect(methods).toHaveLength(4);
+  });
+
+  it("a send whose connection failed is not tried again: it may have landed", async () => {
+    const methods = droppingServer(1, null);
+    const chain = new Chain(local, { allowHttp: true });
+    await expect(chain.rpc.sendTransaction(bumpTx())).rejects.toThrow("fetch failed");
+    expect(methods).toEqual(["dropped"]);
+  });
+
   it("an Error that is not a refusal is thrown at once; HTTP 503 is a refusal", async () => {
     let calls = 0;
     const notFound = new Error("Account not found");
@@ -406,6 +449,7 @@ describe("time bounds from the network, not the device clock", () => {
         return q;
       },
     });
+    Object.assign(chain.rpc, { getLatestLedger: () => Promise.reject(new Error("offline")) });
     expect(await chain.networkNow()).toBe(network / 1000);
     expect(await chain.timeBounds()).toEqual({
       minTime: 0,

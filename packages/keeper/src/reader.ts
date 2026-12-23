@@ -132,14 +132,37 @@ export async function mapAtOnce<A, B>(
   return results;
 }
 
-export async function listCamps(chain: Chain, cfg: NetworkConfig): Promise<string[]> {
+/** The camps already read, by factory and index. The factory never changes or removes one. */
+const knownCamps = new WeakMap<Chain, Map<string, string>>();
+
+/**
+ * Every camp of the factory, in its order. Anyone can add camps, so only new
+ * ones are read, and one that cannot be read is left out of this run and
+ * told to `onError`; the next run reads it again.
+ */
+export async function listCamps(
+  chain: Chain,
+  cfg: Pick<NetworkConfig, "factory">,
+  onError: (index: number, error: unknown) => void,
+): Promise<string[]> {
   const count = Number(await chain.read(cfg.factory, "vault_count"));
+  const known = knownCamps.get(chain) ?? new Map<string, string>();
+  knownCamps.set(chain, known);
   const indexes = Array.from({ length: count }, (_, i) => i);
-  return mapAtOnce(
-    indexes,
-    READS_AT_ONCE,
-    async (i) => (await chain.read(cfg.factory, "vault_at", [u32(i)])) as string,
-  );
+  const camps = await mapAtOnce(indexes, READS_AT_ONCE, async (i) => {
+    const key = `${cfg.factory} ${String(i)}`;
+    const seen = known.get(key);
+    if (seen !== undefined) return [seen];
+    try {
+      const camp = (await chain.read(cfg.factory, "vault_at", [u32(i)])) as string;
+      known.set(key, camp);
+      return [camp];
+    } catch (error) {
+      onError(i, error);
+      return [];
+    }
+  });
+  return camps.flat();
 }
 
 export async function latestLedger(chain: Chain): Promise<number> {

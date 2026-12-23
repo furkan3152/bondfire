@@ -6,7 +6,13 @@ import {
   PluginTransportError,
   type ChannelsFuncAuthRequest,
 } from "@openzeppelin/relayer-plugin-channels";
-import type { Chain, ContractCall, EntrySigner, SorobanResult } from "@bondfire/core";
+import {
+  TransactionFailedError,
+  type Chain,
+  type ContractCall,
+  type EntrySigner,
+  type SorobanResult,
+} from "@bondfire/core";
 import {
   Account,
   Address,
@@ -162,7 +168,7 @@ describe("ChannelsFeePayer", () => {
         CAMP,
         signCamp,
       ),
-    ).rejects.toThrow(/ended FAILED/);
+    ).rejects.toBeInstanceOf(TransactionFailedError);
     await expect(
       submit(null).submit(pollingChain(rpc.Api.GetTransactionStatus.SUCCESS), call, CAMP, signCamp),
     ).rejects.toThrow(/no transaction hash/);
@@ -424,7 +430,7 @@ describe("keeper buy after an unknown outcome", () => {
 
 describe("submitBuy (the hosted keeper's buy, also used by npm run demo)", () => {
   const CAMP_A = contractId("camp-a");
-  const pass = { buy_rule: 1, pay_rule: 2, max_price: MAX_PRICE };
+  const pass = { buy_rule: 1, pay_rule: 2, max_price: MAX_PRICE, buys: 1 };
 
   /** A payer that fails its first `failures.length` submissions with those errors. */
   function payer(failures: Error[]) {
@@ -447,8 +453,8 @@ describe("submitBuy (the hosted keeper's buy, also used by npm run demo)", () =>
     agent,
   });
 
-  it("quotes again and signs once more after a failure that proves nothing landed", async () => {
-    const { p, outMins } = payer([new Error("transaction ab ended FAILED")]);
+  it("with one buy a period, quotes again and signs once more after a failure that bought nothing", async () => {
+    const { p, outMins } = payer([new TransactionFailedError("ab")]);
     const heard: unknown[] = [];
     const result = await submitBuy(buyer(p), CAMP_A, pass, 10n * UNIT, (e) => heard.push(e));
     expect(result.hash).toBe("buy");
@@ -457,6 +463,18 @@ describe("submitBuy (the hosted keeper's buy, also used by npm run demo)", () =>
     const quoted = (poolOut(10n * UNIT) * 9_950n) / 10_000n;
     expect(outMins).toEqual([quoted, quoted]);
     expect(result.outMin).toBe(quoted);
+  });
+
+  it("with room for two buys, does not sign again after a buy that landed and failed", async () => {
+    // The failed buy's signature is public and still valid: beside a new one it could buy twice.
+    const failed = new TransactionFailedError("ab", true);
+    const landed = payer([failed]);
+    const twoBuys = { ...pass, buys: 2 };
+    await expect(submitBuy(buyer(landed.p), CAMP_A, twoBuys, 10n * UNIT)).rejects.toBe(failed);
+    expect(landed.outMins).toHaveLength(1);
+    // A send that never reached the ledger published nothing.
+    const unsent = payer([new Error("send failed (TRY_AGAIN_LATER)")]);
+    expect((await submitBuy(buyer(unsent.p), CAMP_A, twoBuys, 10n * UNIT)).hash).toBe("buy");
   });
 
   it("does not try again once the buy was found made, whatever a later read says", async () => {

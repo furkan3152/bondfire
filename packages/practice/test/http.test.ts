@@ -44,5 +44,6 @@ describe("http shell", () => {
     expect(CSP).toContain("img-src 'self' data: blob: https://stellar.creit.tech;");
     expect(CSP).not.toMatch(/script-src[^;]*'unsafe-inline'/);
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["strict-transport-security"]).toBe("max-age=31536000");
   });
 });

@@ -9,11 +9,12 @@
  *
  * Failures are sorted by what they prove: a refusal before submission is
  * rethrown as the service's `PluginExecutionError`; a transaction that
- * landed and failed is a plain error; anything else (a timeout, a transport
+ * landed and failed is a `TransactionFailedError`; anything else (a timeout, a transport
  * error, an answer with a submission id but no confirmation) is an
  * {@link OutcomeUnknownError}.
  */
 import {
+  TransactionFailedError,
   prepareCampCall,
   type Chain,
   type ContractCall,
@@ -81,7 +82,7 @@ export class ChannelsFeePayer implements FeePayer {
       if (error instanceof PluginExecutionError) {
         const { code, submitted } = channelsErrorInfo(error);
         if (code === "ONCHAIN_FAILED") {
-          throw new Error(`transaction ${submitted ?? "?"} ended FAILED`, { cause: error });
+          throw new TransactionFailedError(submitted ?? "?");
         }
         throw new OutcomeUnknownError(`Channels ${code ?? "error"}`, submitted);
       }
@@ -96,7 +97,7 @@ export class ChannelsFeePayer implements FeePayer {
       throw new OutcomeUnknownError("RPC error while confirming", sent.hash);
     }
     if (final.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new Error(`transaction ${sent.hash} ended ${final.status}`);
+      throw new TransactionFailedError(sent.hash);
     }
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       throw new OutcomeUnknownError(`transaction ${final.status}`, sent.hash);
