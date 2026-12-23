@@ -23,6 +23,9 @@ services:
     # A record that is not complete stops the build, and the last good deploy keeps serving.
     buildCommand: npm ci --include=dev --ignore-scripts && { [ ! -f config/mainnet.json ] || npm --workspace @bondfire/web run build:mainnet; }
     startCommand: npm --workspace @bondfire/practice run start:mainnet
+    # The onrender.com address keeps working too.
+    domains:
+      - usebondfire.app # Render adds www. and redirects it here
     healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION

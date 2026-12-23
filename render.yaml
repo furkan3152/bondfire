@@ -25,6 +25,9 @@ services:
     # Dev dependencies are needed for the Vite build; install scripts stay off.
     buildCommand: npm ci --include=dev --ignore-scripts && npm --workspace @bondfire/web run build:testnet
     startCommand: npm --workspace @bondfire/practice run start
+    # The onrender.com address keeps working too.
+    domains:
+      - practice.usebondfire.app
     healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
