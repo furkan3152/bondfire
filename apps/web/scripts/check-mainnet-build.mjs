@@ -50,13 +50,18 @@ try {
   if (build.status !== 0) throw new Error("the mainnet build failed");
 
   const forbidden =
-    /play money|practice camp|test wood|test site|rogue keeper|pUSTRY|\/api\/practice|friendbot is|friendbot plays|friendbot did/i;
+    /play money|practice camp|test wood|on this practice site|rogue keeper|pUSTRY|\/api\/practice|friendbot is|friendbot plays|friendbot did/i;
+  // The landing links to the practice site; these two texts are the link and its description.
+  const link = [/(?<=otherSite:.)Play money/, /Try the same app on testnet, with play money/];
   const walletKit =
     /StellarWalletsKit|stellar-wallets-kit|creit\.tech|swk-|albedo|xbull|metamask|connect a wallet/i;
   const problems = [];
   const files = readdirSync(dist, { recursive: true }).filter((f) => /\.(js|html|css)$/.test(f));
   for (const file of files) {
-    const text = readFileSync(new URL(file, dist), "utf8");
+    const text = link.reduce(
+      (t, allowed) => t.replace(allowed, ""),
+      readFileSync(new URL(file, dist), "utf8"),
+    );
     for (const found of [forbidden.exec(text), walletKit.exec(text)]) {
       if (!found) continue;
       problems.push(`${file}: ${text.slice(Math.max(0, found.index - 60), found.index + 60)}`);
