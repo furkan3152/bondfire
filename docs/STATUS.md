@@ -1,6 +1,6 @@
 # What is real, what is a stand-in, what is not done
 
-As of 22 Dec 2026. Each limit has its test or reason in the [threat model](THREAT_MODEL.md).
+As of 23 Dec 2026. Each limit has its test or reason in the [threat model](THREAT_MODEL.md).
 
 ## Real
 
@@ -41,9 +41,13 @@ These still use ordinary Ed25519 keys:
 - It makes 1,024 signatures and cannot be changed. Monthly renewals use about 12 a year; a restore on a new device or an `npm run exit` run skips 4 to 15. The last 32 are kept for taking out and for stopping the keeper.
 - Use the key file on one device at a time. Open on two at once, it can sign one LMS leaf twice, which weakens that half; the ML-DSA-65 signature is still required.
 
+## What an owner pays
+
+About 5 XLM stay in the entry wallet: 2 that Stellar requires and 3 kept for fees. Every renewal of the pass, about once a month, has a network fee. The first pass on mainnet cost 0.5753 XLM; **a renewal has not been measured there**. On a camp of a few dollars the fees can be more than the bonds earn ([figures](MAINNET.md#what-an-owner-pays)).
+
 ## Upkeep
 
-Stellar archives contract code that nobody pays to keep. On testnet `npm run extend:testnet` runs daily. On mainnet it costs an estimated 100 XLM per 120 days, first due around 21 Apr 2027, and more if the network's stored state grows past 2.0 GB. Nobody is assigned to do it or pay it yet ([MAINNET.md](MAINNET.md#upkeep)). The project pays the mainnet keeper's network fees for now, with a cap of 10 XLM a day.
+Stellar archives contract code that nobody pays to keep. On testnet `npm run extend:testnet` runs daily. On mainnet it costs an estimated 100 XLM per 120 days, first due around 21 Apr 2027, and more if the network's stored state grows past 2.0 GB. Nobody is assigned to do it or pay it yet. If nobody does, the first owner to take everything out after that date can pay about 66 XLM, or more if storage prices rise; that is arithmetic, not a measured restore. A daily read-only check fails when an entry has under 60 days left or the state passes 1.9 GB ([MAINNET.md](MAINNET.md#upkeep)). The project pays the mainnet keeper's network fees for now, with a cap of 10 XLM a day.
 
 ## Not done
 
@@ -53,4 +57,4 @@ Stellar archives contract code that nobody pays to keep. On testnet `npm run ext
 - The keeper's decision records are signed, but not published.
 - A deposit from a real exchange with a memo, and a restore of an archived entry, have not been tried.
 
-`npm run exit`, which empties a camp with no Bondfire service, has three recorded testnet runs ([EXIT.md](EXIT.md#tested)).
+`npm run exit`, which empties a camp with no Bondfire service, has three recorded testnet runs. On mainnet it has only been run dry, for words that have no camp ([EXIT.md](EXIT.md#tested)).

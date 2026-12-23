@@ -6,7 +6,7 @@ Run from the repository root; the `npm run` names are in `package.json`. Results
 - **Run with throwaway keys:** [`demo.ts`](demo.ts) (`npm run demo`, testnet), [`quickstart.ts`](quickstart.ts) (`npm run demo:local`, a local network).
 - **Rehearse mainnet on testnet, throwaway keys:** [`rehearsal.ts`](rehearsal.ts) (the mainnet pool's code, a classic bond, the deploy steps, a camp, the keeper, an issuer freeze; see [MAINNET.md](../docs/MAINNET.md#rehearsal)).
 - **Your own camp:** [`exit.ts`](exit.ts) (`npm run exit`, take everything out from the 24 words; see [EXIT.md](../docs/EXIT.md)).
-- **Upkeep:** [`extend-ttl.ts`](extend-ttl.ts) (`npm run extend:testnet`, keeps the shared contracts' code and instances alive; mainnet only with `--confirm`).
+- **Upkeep:** [`extend-ttl.ts`](extend-ttl.ts) (`npm run extend:testnet`, keeps the shared contracts' code and instances alive; mainnet only with `--confirm`), [`check-upkeep.ts`](check-upkeep.ts) (read-only, no key: fails when a mainnet entry has under 60 days left or rent is about to rise; the `upkeep` workflow runs it daily).
 - **Deploy:** [`deploy.ts`](deploy.ts), [`deploy-mainnet.ts`](deploy-mainnet.ts), [`deploy-steps.ts`](deploy-steps.ts), [`mainnet-estimate.ts`](mainnet-estimate.ts), [`build-contracts.sh`](build-contracts.sh), [`testnet-exchange.ts`](testnet-exchange.ts).
 - **CI checks:** `check-*.mjs`, [`check-contract-wasm.sh`](check-contract-wasm.sh), [`wasm-sums.ts`](wasm-sums.ts).
 

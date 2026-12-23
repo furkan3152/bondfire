@@ -4,12 +4,17 @@
  */
 import { describe, expect, it } from "vitest";
 
+import type { Chain } from "../packages/core/src/chain.ts";
 import { ExitUsageError } from "../packages/core/src/entry/exit.ts";
 import { isTransportError, txLink, unreachable } from "./cli.ts";
 import {
   bondName,
   directTransferProblem,
   dryRunSend,
+  exitNav,
+  exitPaysFee,
+  exitSaleMinimum,
+  readExitArgs,
   recoveryFileOrigin,
   wordsFromFile,
 } from "./exit-input.ts";
@@ -75,6 +80,115 @@ describe("directTransferProblem", () => {
       directTransferProblem(DEST, [], [{ name: "pUSTRY", amount: 5n, asset: null }]),
     ).toBeNull();
     expect(directTransferProblem(DEST, null, [{ ...usdc25, amount: 0n }])).toBeNull();
+  });
+});
+
+describe("readExitArgs", () => {
+  const send = ["--to", DEST, "--memo", "123456"];
+  const refusal = (...argv: string[]) => {
+    try {
+      readExitArgs(argv);
+    } catch (error) {
+      if (error instanceof ExitUsageError) return error.message;
+      throw error;
+    }
+    throw new Error("expected an ExitUsageError");
+  };
+
+  it("takes --sell-at-least as USDC and leaves the other options alone", () => {
+    for (const own of [["--sell-at-least", "24.5"], ["--sell-at-least=24.5"]]) {
+      const o = readExitArgs(["--entry-only", ...own, ...send]);
+      expect(o).toMatchObject({ sellAtLeast: 245_000_000n, to: DEST, entryOnly: true });
+    }
+  });
+
+  it("has no minimum of the owner's unless one is given", () => {
+    expect(readExitArgs(send).sellAtLeast).toBeNull();
+  });
+
+  it("refuses it without --to, twice, or without an amount above zero", () => {
+    expect(refusal("--sell-at-least", "24.5")).toMatch(/needs --to/);
+    expect(refusal(...send, "--sell-at-least", "1", "--sell-at-least=2")).toMatch(/twice/);
+    for (const bad of ["0", "-1", "1,5", "abc", "1.23456789"]) {
+      expect(refusal(...send, "--sell-at-least", bad)).toMatch(/amount of USDC above zero/);
+    }
+    expect(refusal(...send, "--sell-at-least")).toMatch(/amount of USDC above zero/);
+  });
+});
+
+describe("exitPaysFee", () => {
+  const xlm = (n: number) => BigInt(n) * 10_000_000n;
+  const maxFee = (...argv: string[]) => readExitArgs(["--to", DEST, "--no-memo", ...argv]).maxFee;
+
+  it("pays a high mainnet fee only up to --max-fee", () => {
+    expect(maxFee()).toBeNull();
+    expect(exitPaysFee("mainnet", xlm(2), maxFee())).toBe(true);
+    expect(exitPaysFee("mainnet", xlm(2) + 1n, maxFee())).toBe(false);
+    expect(exitPaysFee("mainnet", xlm(66), maxFee("--max-fee", "66"))).toBe(true);
+    expect(exitPaysFee("mainnet", xlm(67), maxFee("--max-fee=66"))).toBe(false);
+    expect(() => maxFee("--max-fee", "0")).toThrow(/amount of XLM above zero/);
+  });
+
+  it("does not stop on testnet unless it is told to", () => {
+    expect(exitPaysFee("testnet", xlm(50), null)).toBe(true);
+    expect(exitPaysFee("testnet", xlm(50), xlm(10))).toBe(false);
+  });
+});
+
+describe("exitNav", () => {
+  const answering = (timestamp: number) => {
+    const asked: string[] = [];
+    const chain = {
+      read: (_contract: string, method: string) => {
+        asked.push(method);
+        return Promise.resolve(
+          method === "decimals" ? 8 : { price: 108_446_000n, timestamp: BigInt(timestamp) },
+        );
+      },
+    };
+    return { asked, chain: chain as unknown as Chain };
+  };
+
+  it("reads the feed through the chain it is given, the one --rpc names", async () => {
+    const { asked, chain } = answering(Math.floor(Date.now() / 1000) - 60);
+    expect(await exitNav(chain)).toBe(10_844_600n);
+    expect(asked).toEqual(["decimals", "lastprice"]);
+  });
+
+  it("is null when the reading is old or the server does not answer", async () => {
+    expect(await exitNav(answering(1_797_300_530 - 864_000).chain)).toBeNull();
+    const down = { read: () => Promise.reject(new TypeError("fetch failed")) };
+    expect(await exitNav(down as unknown as Chain)).toBeNull();
+  });
+});
+
+describe("exitSaleMinimum", () => {
+  // 23 USTRY as quoted on 23 Dec 2026: 0.07% above the usual minimum.
+  const bonds = 230_000_000n;
+  const quote = 248_353_000n;
+  const nav = 10_844_600n;
+
+  it("keeps the usual minimum when the owner names none", () => {
+    expect(exitSaleMinimum("mainnet", bonds, quote, nav, null)).toEqual({ atLeast: 248_178_671n });
+    expect(exitSaleMinimum("mainnet", bonds, quote, null, null)).toEqual({
+      atLeast: null,
+      why: "NAV unavailable",
+    });
+  });
+
+  it("sells at the owner's minimum without a NAV, or under the usual minimum", () => {
+    expect(exitSaleMinimum("mainnet", bonds, null, null, 240_000_000n)).toEqual({
+      atLeast: 240_000_000n,
+    });
+    expect(exitSaleMinimum("mainnet", bonds, 241_000_000n, nav, 240_500_000n)).toEqual({
+      atLeast: 240_500_000n,
+    });
+  });
+
+  it("never sells under the pool's quote less 0.5%, whatever the owner accepts", () => {
+    expect(exitSaleMinimum("mainnet", bonds, quote, null, 10_000_000n)).toEqual({
+      atLeast: 247_111_235n,
+    });
   });
 });
 

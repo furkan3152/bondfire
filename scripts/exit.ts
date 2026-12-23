@@ -10,7 +10,8 @@
  * command line. Every camp balance (USTRY, USDC, native XLM) moves to the
  * user's own entry account under rule 0 (ML-DSA-65 + LMS), paid by the
  * entry account, after the pre-flight of SPEC 3.5. With `--to` the entry
- * wallet then sells the USTRY at or above max(NAV, quote) less 0.5% and sends
+ * wallet then sells the USTRY at or above max(NAV, quote) less 0.5% (or the
+ * owner's own `--sell-at-least`) and sends
  * on to the exchange as one classic transaction with the required memo; the
  * JS SDK's SEP-29 check stays on. With `--to` every bond in the entry wallet
  * is offered for sale, also bonds an earlier run left there. See
@@ -37,16 +38,12 @@ import {
   calls,
   entryKeypair,
   exitNetwork,
-  freshNav,
   keypairSigner,
   memoRequiredFromData,
   mlDsaSigData,
   ownerLms,
   ownerMlDsa,
-  parseExitArgs,
   predictCamp,
-  readMainnetNav,
-  saleMinimum,
   splitSecretInput,
   toDecimal,
   wordsToSeed,
@@ -64,6 +61,10 @@ import {
   bondName,
   directTransferProblem,
   dryRunSend,
+  exitNav,
+  exitPaysFee,
+  exitSaleMinimum,
+  readExitArgs,
   recoveryFileOrigin,
   wordsFromFile,
   type ClassicAsset,
@@ -85,6 +86,7 @@ interface DeploymentRecord {
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const amount = (units: bigint) => toDecimal(units);
+const OWN_MINIMUM = "To sell at a minimum you choose, add --sell-at-least <USDC>.";
 
 function loadDeployment(network: string, record: string | null): DeploymentRecord {
   const file = record ?? new URL(`../config/${network}.json`, import.meta.url);
@@ -136,7 +138,7 @@ async function main(): Promise<void> {
     out(EXIT_USAGE);
     return;
   }
-  const o = parseExitArgs(argv);
+  const o = readExitArgs(argv);
   if (
     o.to !== null &&
     !StrKey.isValidEd25519PublicKey(o.to) &&
@@ -231,6 +233,13 @@ async function main(): Promise<void> {
       usdc,
       ustry,
       ...(o.feeSource === null ? {} : { feePayer }),
+      confirmFee: (fee) => {
+        const pays = exitPaysFee(network, fee, o.maxFee);
+        out(`network fee    up to ${amount(fee)} XLM for the next transaction`);
+        if (!pays)
+          out(`That is high, so nothing was sent. To pay it, add --max-fee ${amount(fee)}.`);
+        return Promise.resolve(pays);
+      },
     },
     keypairSigner(entry),
     {
@@ -285,15 +294,12 @@ async function main(): Promise<void> {
   // The sale a dry run plans, so its send line counts the USDC it would bring.
   let plannedSale: bigint | null = null;
   if (bonds > 0n) {
-    const nav =
-      network === "mainnet"
-        ? await readMainnetNav()
-            .then((n) => freshNav(n, Math.floor(Date.now() / 1000)))
-            .catch(() => null)
-        : null;
-    const min = saleMinimum(network, bonds, await poolQuote(chain, campConfig, bonds), nav);
+    const nav = network === "mainnet" ? await exitNav(chain) : null;
+    const quote = await poolQuote(chain, campConfig, bonds);
+    if (quote !== null) out(`pool pays now  ${amount(quote)} USDC for ${amount(bonds)} ${bond}`);
+    const min = exitSaleMinimum(network, bonds, quote, nav, o.sellAtLeast);
     if (min.atLeast === null) {
-      out(`Kept as ${bond}: ${min.reason === "navUnavailable" ? "NAV unavailable" : "no quote"}.`);
+      out(`Kept as ${bond}: ${min.why}. ${OWN_MINIMUM}`);
     } else {
       out(`sale minimum   ${amount(min.atLeast)} USDC for ${amount(bonds)} ${bond}`);
       if (o.dryRun) plannedSale = min.atLeast;
@@ -311,6 +317,7 @@ async function main(): Promise<void> {
           }[sale.reason];
           if (sale.reason === "unknown") keptBonds = 0n;
           out(`Not sold: ${why}. Kept as ${bond} in the entry wallet.`);
+          if (sale.reason === "price") out(OWN_MINIMUM);
         }
       }
     }

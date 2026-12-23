@@ -18,6 +18,8 @@ services:
     plan: starter # a paid instance type that does not spin down
     region: frankfurt
     branch: main
+    # Not `commit`, the default: a commit that fails CI must not reach real money.
+    autoDeployTrigger: checksPass
     # A record that is not complete stops the build, and the last good deploy keeps serving.
     buildCommand: npm ci --include=dev --ignore-scripts && { [ ! -f config/mainnet.json ] || npm --workspace @bondfire/web run build:mainnet; }
     startCommand: npm --workspace @bondfire/practice run start:mainnet

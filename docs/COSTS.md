@@ -71,7 +71,7 @@ The [rehearsal](MAINNET.md#rehearsal) of 21 Dec 2026 ran a camp on testnet again
 
 ## Keeping the shared contracts alive
 
-`npm run extend:testnet` (`scripts/extend-ttl.ts`) extends the code and instance of every shared contract; the `testnet` workflow runs it daily. Its first run, 21 Dec 2026, extended 7 code entries and 6 instances by about 1,000,000 ledgers for 302.45 testnet XLM in total, paid by a fresh friendbot account (for example the swap guard's code, [`1c1017dc…`](https://stellar.expert/explorer/testnet/tx/1c1017dcc9c073f59c2338fbbc6c82ddcb9702d414cbf8a68cb3fc4f8f2e0a6a), 83.21 XLM). Testnet rent prices differ from mainnet's; the mainnet figure is in [MAINNET.md](MAINNET.md#upkeep). The script's restore step and its mainnet mode have not been run yet.
+`npm run extend:testnet` (`scripts/extend-ttl.ts`) extends the code and instance of every shared contract; the `testnet` workflow runs it daily. Its first run, 21 Dec 2026, extended 7 code entries and 6 instances by about 1,000,000 ledgers for 302.45 testnet XLM in total, paid by a fresh friendbot account (for example the swap guard's code, [`1c1017dc…`](https://stellar.expert/explorer/testnet/tx/1c1017dcc9c073f59c2338fbbc6c82ddcb9702d414cbf8a68cb3fc4f8f2e0a6a), 83.21 XLM). Testnet rent prices differ from mainnet's; the mainnet figure is in [MAINNET.md](MAINNET.md#upkeep). On mainnet only its dry run has been made; its restore step has not been run anywhere yet.
 
 ## Reproducing
 

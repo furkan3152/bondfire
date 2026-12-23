@@ -1,0 +1,34 @@
+name: upkeep
+
+# Read-only: how long the mainnet contracts' code and instances still live,
+# and whether the network's rent price is about to rise. No secret, nothing is
+# sent. Not run on a push: the mainnet service deploys only when a commit's
+# checks pass, and a rent warning must not hold back a fix.
+on:
+  schedule:
+    - cron: "43 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upkeep
+  cancel-in-progress: false
+
+jobs:
+  mainnet:
+    name: mainnet entries have 60 days left
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      # Tried once more after a minute: a short RPC outage is not a warning.
+      - name: Time left of every entry, and the network's state size
+        run: npx tsx scripts/check-upkeep.ts || (sleep 60 && npx tsx scripts/check-upkeep.ts)

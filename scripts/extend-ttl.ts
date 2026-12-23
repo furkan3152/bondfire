@@ -99,7 +99,7 @@ export interface Target {
   key: xdr.LedgerKey;
 }
 
-interface DeploymentRecord {
+export interface DeploymentRecord {
   wasm: Record<string, string>;
   contracts: Record<string, string>;
   assets?: { ustry?: string };
@@ -151,12 +151,13 @@ export function plan(liveUntil: number | null, latest: number, ledgers: number):
 const out = (line: string) => process.stdout.write(`${line}\n`);
 
 /** The date ledger `ledger` is reached, counted from `latest` at 5 s a ledger. */
-function dateOf(ledger: number, latest: number, nowSeconds: number): string {
+export function dateOf(ledger: number, latest: number, nowSeconds: number): string {
   const ms = (nowSeconds + (ledger - latest) * LEDGER_SECONDS) * 1000;
   return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 }
 
-async function liveUntils(chain: Chain, keys: xdr.LedgerKey[]): Promise<(number | null)[]> {
+/** The last ledger each entry lives to; null when the RPC has no such entry. */
+export async function liveUntils(chain: Chain, keys: xdr.LedgerKey[]): Promise<(number | null)[]> {
   const { entries } = await chain.rpc.getLedgerEntries(...keys);
   return keys.map((key) => {
     const found = entries.find((e) => e.key.toXdr("base64") === key.toXdr("base64"));
@@ -197,7 +198,7 @@ async function sourceAccount(chain: Chain, address: string): Promise<Account> {
   }
 }
 
-function readRecord(network: string): DeploymentRecord {
+export function readRecord(network: string): DeploymentRecord {
   const file = new URL(`../config/${network}.json`, import.meta.url);
   try {
     return JSON.parse(readFileSync(file, "utf8")) as DeploymentRecord;

@@ -2,19 +2,51 @@
 
 How to get your money out of a Bondfire camp without the app and without any
 Bondfire server. All you need is the recovery file the app saved (it holds
-your 24 camp words), Node.js 22 and this repository. It targets testnet and,
-once `config/mainnet.json` exists, mainnet (`--network mainnet`). Three recorded
-testnet runs, from camp to exchange with a bond sale on the way, are under
-[Tested](#tested).
+your 24 camp words), Node.js 22.12 or later and this repository. The same
+steps work for a mainnet camp (real money) and a testnet camp (play money).
+
+**`npm run exit` has moved money on testnet only**, in the three runs under
+[Tested](#tested). On mainnet it has only been run with `--dry-run`, for words
+that have no camp. The one mainnet take-out so far was made in the app
+([transactions](DEPLOYMENTS.md#mainnet)).
 
 On testnet the bonds are pUSTRY, a stand-in for USTRY, and the script names
 them so.
 
+## From a fresh clone
+
+```sh
+git clone https://github.com/furkan3152/bondfire
+cd bondfire
+npm ci --ignore-scripts
+npm run exit -- --words-file ~/bondfire-camp-mainnet-GABCDE.json --dry-run
+```
+
+The app names the recovery file after the network and your entry wallet:
+`bondfire-camp-mainnet-GABCDE.json`, or `bondfire-camp-testnet-…` from the
+practice site. Put your own file's path in the commands on this page. The dry
+run prints what is in the camp and sends nothing.
+
+The script needs no Bondfire server. On mainnet it uses two public ones,
+`https://mainnet.sorobanrpc.com` (RPC) and `https://horizon.stellar.org`
+(Horizon). If the first does not answer, name another:
+
+```sh
+npm run exit -- --words-file ~/bondfire-camp-mainnet-GABCDE.json --dry-run \
+  --rpc https://soroban-rpc.mainnet.stellar.gateway.fm
+```
+
+Every read then goes to that server, the bond's NAV included. `--horizon <url>`
+does the same for Horizon.
+
 There are two ways out, in order of ease:
 
-1. In the app: `Take out`. Your entry wallet pays the fee. The static app can
-   be built with `npm --workspace @bondfire/web run build:testnet`; serving it
-   without the practice service has not been tested.
+1. In the app, <https://bondfire-mainnet.onrender.com> for a mainnet camp:
+   `Take out`. Your entry wallet pays the fee. If the site is gone, build the
+   app yourself with `npm --workspace @bondfire/web run build:mainnet` (or
+   `build:testnet`), serve it with `npm --workspace @bondfire/web run preview`
+   on <http://localhost:4173>, and open your recovery file there. A take-out
+   from such a copy has not been tested.
 2. `npm run exit`, described here; it takes `--rpc <url>` for any RPC server.
 
 ## What `npm run exit` does
@@ -22,8 +54,7 @@ There are two ways out, in order of ease:
 The usual command takes everything out and on to your exchange in one run:
 
 ```sh
-npm ci --ignore-scripts
-npm run exit -- --words-file ./bondfire-camp-testnet.json --to GEXCHANGE... --memo 123456
+npm run exit -- --words-file ~/bondfire-camp-mainnet-GABCDE.json --to GEXCHANGE... --memo 123456
 ```
 
 Without `--to` it stops after step 4, with the money in your entry wallet.
@@ -66,6 +97,27 @@ sent, or a dry run found something to move.
    unlanded run signed unlikely (1 in 12 per earlier run at the same mark),
    not impossible; each owner action still needs the ML-DSA-65 signature too.
    Every transaction is printed with an explorer link.
+
+### If it needs more XLM
+
+On mainnet a take-out of one asset was charged 0.0035 XLM on 22 Dec 2026.
+**From about 21 Apr 2027 it can cost far more.** The contracts' shared code is
+paid for until then, and nobody is assigned to pay for it after that
+([Upkeep](MAINNET.md#upkeep)). If nobody has paid, the first transaction that
+needs the code pays to restore it: about 66 XLM for a whole exit at the price
+of 22 Dec 2026, more if the network's storage price has risen. That figure is
+arithmetic; no restore has been run. Later exits do not pay it again while the
+code stays alive.
+
+The fee comes from the entry wallet, which keeps about 3 XLM for fees. With too
+little, nothing is sent and the message says how much XLM to add. Send that to
+the entry wallet's address (the script prints it), or let another account pay
+with `--fee-source`. On mainnet the script stops before it signs a transaction
+whose fee is over 2 XLM and prints the fee. To pay it, run the command again
+with `--max-fee <XLM>`, the most you accept for one transaction. Allow a little
+more than the printed fee, because it is worked out again.
+
+### If an asset is frozen
 
 If an issuer has frozen one of the assets, that asset stays in the camp (the
 script prints `stays in camp`) and the others still leave. Run the command
@@ -116,17 +168,36 @@ does this with `--to` and `--memo`:
   tell, it prints the link to look at before you run anything again.
 - Every bond in the entry wallet is first sold there: the ones just taken out
   and any an earlier run or the app left there. The script prints what the
-  entry wallet holds (`entry holds`) and sells only at or above max(NAV,
-  quote) less 0.5% (on testnet: the quote less 0.5%). Below that, or without
-  a NAV on mainnet, the bonds stay in the entry wallet and the last line says
-  how many; run the same command again later.
+  entry wallet holds (`entry holds`) and what the pool pays for it
+  (`pool pays now`), and sells only at or above max(NAV, quote) less 0.5% (on
+  testnet: the quote less 0.5%). Below that, or without a NAV on mainnet, the
+  bonds stay in the entry wallet and the last line says how many; run the same
+  command again later, or choose your own minimum, below.
 
 `--entry-only` skips the camp and only sells and sends what already waits in
 the entry wallet:
 
 ```sh
-npm run exit -- --words-file ./bondfire-camp-testnet.json --to GEXCHANGE... --memo 123456 --entry-only
+npm run exit -- --words-file ~/bondfire-camp-mainnet-GABCDE.json --to GEXCHANGE... --memo 123456 --entry-only
 ```
+
+### Selling below the usual minimum
+
+The usual minimum leaves little room: on 22 Dec 2026 the pool's price for 23
+USTRY was 0.07% above it. If the script keeps the bonds because the price is
+lower or the NAV cannot be read, you can name the least you accept:
+
+```sh
+npm run exit -- --words-file ~/bondfire-camp-mainnet-GABCDE.json --to GEXCHANGE... --memo 123456 \
+  --entry-only --sell-at-least 24.5
+```
+
+`--sell-at-least <USDC>` is for all the bonds in the entry wallet together, not
+for each. It replaces the NAV check, so look at the price first: add
+`--dry-run` and read `pool pays now`. The bonds are never sold for less than
+your figure, nor for less than the pool pays at that moment less 0.5%. Without
+the option nothing is ever sold below the usual minimum. The option is
+unit-tested; no sale has been made with it yet.
 
 ## When the entry key is not usable
 
@@ -150,21 +221,31 @@ Horizon server.
 These calls use Stellar CLI 30 (`stellar --version`). Set the network once:
 
 ```sh
-export STELLAR_NETWORK=testnet          # or mainnet
+# mainnet: the CLI has no RPC server of its own for it
+export STELLAR_RPC_URL=https://mainnet.sorobanrpc.com
+export STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+HORIZON=https://horizon.stellar.org
+USDC_ISSUER=GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN
+USTRY_ISSUER=GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC
+
 CAMP=C...                               # printed by npm run exit -- --dry-run
 ENTRY=G...                              # your entry wallet, printed the same way
-USDC=$(stellar contract id asset --asset USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5)
+USDC=$(stellar contract id asset --asset "USDC:$USDC_ISSUER")
+USTRY=$(stellar contract id asset --asset "USTRY:$USTRY_ISSUER")
 XLM=$(stellar contract id asset --asset native)
 ```
 
-(The USDC issuer above is testnet's; on mainnet use the issuer in
-`config/mainnet.json`.)
+On testnet, instead of the first five values: `export STELLAR_NETWORK=testnet`,
+`HORIZON=https://horizon-testnet.stellar.org`,
+`USDC_ISSUER=GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`, and
+`USTRY` is the contract at `assets.ustry` in `config/testnet.json`.
 
 Read the camp (no signature, nothing sent):
 
 ```sh
 stellar contract invoke --id "$CAMP" --source-account "$ENTRY" --send=no -- lms_next_leaf
 stellar contract invoke --id "$USDC" --source-account "$ENTRY" --send=no -- balance --id "$CAMP"
+stellar contract invoke --id "$USTRY" --source-account "$ENTRY" --send=no -- balance --id "$CAMP"
 stellar contract invoke --id "$XLM"  --source-account "$ENTRY" --send=no -- balance --id "$CAMP"
 ```
 
@@ -184,14 +265,14 @@ wallet's secret key to a new file that only you can read (nothing moves, and
 the key is not printed):
 
 ```sh
-npm run exit -- --write-entry-key ./entry.key --words-file ./bondfire-camp-testnet.json
+npm run exit -- --write-entry-key ./entry.key --words-file ~/bondfire-camp-mainnet-GABCDE.json
 ```
 
 Check that the exchange requires a memo (SEP-29; `MQ==` means yes). The
 `stellar` CLI does not run this check, so do it yourself:
 
 ```sh
-curl -s https://horizon-testnet.stellar.org/accounts/GEXCHANGE... | jq -r '.data["config.memo_required"]'
+curl -s "$HORIZON/accounts/GEXCHANGE..." | jq -r '.data["config.memo_required"]'
 ```
 
 Then build the payment, add the memo, sign and send it (amounts in stroops; 1
@@ -277,3 +358,9 @@ Other checks:
 signed.` (testnet, 21 Dec 2026). Unit tests: `scripts/exit-input.test.ts`.
 - The camp transfers, the SEP-29 refusal and the send with a memo, and the raw
   CLI payment above, were run on testnet with throwaway keys.
+- On mainnet, 23 Dec 2026, read-only: `npm run exit` with `--dry-run` and a
+  recovery file of throwaway words said `No camp is deployed for these words on
+mainnet.` through the default server and through the second one with `--rpc`,
+  and with a server that does not answer it said so instead. The NAV was read
+  through the second server too. The raw CLI reads above answered for the
+  project's own camp, which is empty.
