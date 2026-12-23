@@ -1,0 +1,55 @@
+# Where to check what
+
+A short map for anyone reviewing Bondfire for Stellar Hacks: Full Orbit. It follows the four questions on the hackathon page and says where the answer can be checked, including where the answer is weak. It adds no claim that the [README](README.md) does not make.
+
+## In about five minutes
+
+1. **Watch** the [demo](https://bondfire-practice.onrender.com/demo.mp4) (1:52): one unbroken recording of the practice site, with the waits sped up.
+2. **Use it** at <https://bondfire-practice.onrender.com>: play money, no wallet. The [six steps](README.md#try-it-in-3-minutes-with-play-money) end with pretending the bot is hacked, and with taking everything out. The [mainnet app](https://bondfire-mainnet.onrender.com) is the same app with real money.
+3. **Run it.** Node.js 22.12 or later, no environment variables, no keys:
+
+   ```sh
+   git clone https://github.com/furkan3152/bondfire && cd bondfire
+   npm ci --ignore-scripts
+   npm run demo    # the whole story on testnet, about a minute
+   npm run proof   # compares our claims with testnet and mainnet, read-only
+   ```
+
+## Does it build, run and do what the README says?
+
+| Claim                                        | Where to check                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It runs on mainnet                           | In our own camp on 22 Dec 2026: [plan signed](https://stellar.expert/explorer/public/tx/0c6367e645a3f015d737b104307cf9807d985c5430b73a7d9f4ff3c41d09a56d), [1.43 USDC of USTRY bought](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3), [bonds taken out](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) |
+| The bot's key can only buy                   | **Rogue keeper** on the practice site, or `npm run demo`: five misuses refused by the live contracts, checked and not submitted. One that was submitted [failed on the ledger](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11)                                                                                                                                       |
+| The deployed contracts come from this source | `npm run proof` compares both networks with [`wasm/`](wasm); CI rebuilds it from [`contracts/`](contracts)                                                                                                                                                                                                                                                                                                                        |
+
+Every claim with its own command: [docs/CLAIMS.md](docs/CLAIMS.md).
+
+**Weak here:** the refusals are on testnet, not mainnet. The mainnet run was one small test by us. The hosted bot follows a fixed rule; the version that asks an AI model is written and tested but not switched on.
+
+## Is it new for Stellar?
+
+Three things we found nowhere else on Stellar in this form: a bot key that can only buy one bond, a contract that verifies LMS signatures, and two unrelated post-quantum signatures on every owner action. [docs/PRIOR_ART.md](docs/PRIOR_ART.md) names the closest projects, says what each does that Bondfire does not, and shows how we searched.
+
+**Weak here:** the search was by keyword over about 800 public repositories, so it can have missed one. Savings vaults, capped keepers and post-quantum accounts each existed before; the combination and the LMS verifier are what is new.
+
+## Who is it for, and would they use it?
+
+People outside the United States who want to buy US Treasuries a little at a time and leave them for years: [who it is for, and what it costs](README.md#who-it-is-for).
+
+**Weak here:** nobody outside the project uses it yet. With only a few dollars in a camp, fees can be more than the bonds earn. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
+
+## Would another developer trust it and build on it?
+
+| What                                   | Where                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Tests                                  | `npm run test:ts` (about 760, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
+| CI on every push                       | [Actions](https://github.com/furkan3152/bondfire/actions): tests, contract rebuild, coverage of at least 90% of the contract code |
+| Each limit and the test that covers it | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), with a [gap we found and closed](docs/THREAT_MODEL.md#a-gap-found-before-mainnet)   |
+| A part to reuse                        | [The LMS verifier](contracts/core/verifier-lms), usable by any Soroban contract                                                   |
+
+**Weak here:** nobody outside the project has audited it. The upkeep of the mainnet contracts is paid until about 21 Apr 2027 and nobody is assigned to pay it after that ([details](docs/MAINNET.md#upkeep)).
+
+## What was made when
+
+The first commit is `336f926`, 15 Dec 2026. The plan came before the window opened, and no code from before it was copied: [Built during the window](README.md#built-during-the-window). The full list of what is real, a stand-in or unfinished is in [docs/STATUS.md](docs/STATUS.md).

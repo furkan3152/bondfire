@@ -1,6 +1,6 @@
 # Documentation
 
-Start with the [main README](../README.md). These files hold the detail behind it.
+Start with the [main README](../README.md). These files hold the detail behind it. [JUDGES.md](../JUDGES.md) is a short map for reviewing the project.
 
 | Question                                                     | File                                            |
 | ------------------------------------------------------------ | ----------------------------------------------- |
