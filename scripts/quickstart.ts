@@ -63,7 +63,7 @@ import {
   type EntrySigner,
   type OwnerKeys,
 } from "../packages/core/src/camp.ts";
-import { Chain } from "../packages/core/src/chain.ts";
+import { Chain, retryRpc } from "../packages/core/src/chain.ts";
 import {
   campSalt,
   entryKeypair,
@@ -127,7 +127,9 @@ function sums(): Map<string, string> {
 }
 
 async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment>[]) {
-  const account = await chain.horizon.loadAccount(source.publicKey());
+  const account = await retryRpc("loadAccount", () =>
+    chain.horizon.loadAccount(source.publicKey()),
+  );
   const builder = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: chain.network.passphrase,
@@ -135,7 +137,8 @@ async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment
   for (const op of ops) builder.addOperation(op);
   const tx = builder.build();
   tx.sign(source);
-  return (await chain.horizon.submitTransaction(tx)).hash;
+  // The same signed transaction lands once at most, so a busy Horizon is asked again.
+  return (await retryRpc("submitTransaction", () => chain.horizon.submitTransaction(tx))).hash;
 }
 
 async function balance(token: string, holder: string): Promise<bigint> {

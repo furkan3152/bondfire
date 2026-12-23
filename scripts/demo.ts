@@ -46,7 +46,7 @@ import {
   submitCampCall,
   type CampConfig,
 } from "../packages/core/src/camp.ts";
-import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { Chain, NETWORKS, retryRpc } from "../packages/core/src/chain.ts";
 import { toHex } from "../packages/core/src/hex.ts";
 import {
   campSalt,
@@ -145,7 +145,7 @@ function triedAgain(hash: string, why: string): void {
 }
 
 async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment>[], memo?: Memo) {
-  const loaded = await chain.horizon.loadAccount(source.publicKey());
+  const loaded = await retryRpc("loadAccount", () => chain.horizon.loadAccount(source.publicKey()));
   const account = new Account(loaded.accountId(), loaded.sequenceNumber());
   // The classic fee and time bounds from the network's clock, as the app uses.
   const builder = await chain.builder(account, "classic");
@@ -154,7 +154,8 @@ async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment
   const tx = builder.build();
   tx.sign(source);
   // Horizon's submitTransaction runs the SEP-29 memo-required check.
-  return (await chain.horizon.submitTransaction(tx)).hash;
+  // The same signed transaction lands once at most, so a busy Horizon is asked again.
+  return (await retryRpc("submitTransaction", () => chain.horizon.submitTransaction(tx))).hash;
 }
 
 /**
