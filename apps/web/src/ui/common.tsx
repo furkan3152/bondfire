@@ -163,7 +163,7 @@ export function Sheet(props: {
 }
 
 /**
- * Hold for 0.8 s to sign (SPEC 5.2). A bright bar grows from left to right
+ * Hold for 0.8 s to sign. A bright bar grows from left to right
  * along the bottom while it is held; Enter or Space confirms without a hold.
  */
 export function HoldButton(props: {
@@ -383,7 +383,7 @@ export const dayOfMonth = (ms: number): string =>
 export const fullDate = (ms: number): string =>
   new Date(ms).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
 
-/** The one-line error of SPEC 5.2 for a failure; a network failure reads `Can't reach Stellar.` */
+/** The one-line error the app shows for a failure; a network failure reads `Can't reach Stellar.` */
 export function oneLine(e: unknown, cantReach: string): string {
   if (isNetworkFailure(e)) return cantReach;
   // The RPC client throws a JSON-RPC error as a plain `{ code, message }` object.

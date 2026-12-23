@@ -1,6 +1,6 @@
 /**
  * Everything the owner app reads from and sends to Stellar. Owner actions
- * are paid by the entry wallet (decision 14); camp actions are signed under
+ * are paid by the entry wallet; camp actions are signed under
  * rule 0 with both post-quantum keys from the key worker.
  */
 import {
@@ -192,9 +192,9 @@ export class CampChain {
       // Unreadable: the camp still shows, and the pass sheet signs nothing.
       history = await this.buyHistory(camp, k).catch(() => null);
     }
-    // The exit hold: a held sack is never swept (decision 27). Unknown counts as held.
+    // The exit hold: a held sack is never swept. Unknown counts as held.
     const held = campExists ? await this.wallet.held(camp).catch(() => true) : false;
-    // Shown as "NAV unavailable" when the read fails or is stale, never as 0 (decision 20).
+    // Shown as "NAV unavailable" when the read fails or is stale, never as 0.
     const nav: CampView["nav"] = await this.readNav().then(
       (n) => (freshNav(n, Math.floor(Date.now() / 1000)) === null ? null : n),
       () => null,
@@ -443,7 +443,7 @@ export class CampChain {
   }
 
   /**
-   * Convert and sweep under the camp cap (decision 27); `confirmed` is the
+   * Convert and sweep under the camp cap; `confirmed` is the
    * $X of the user's explicit `Move $X into camp`, which ends the exit hold.
    * `onMove` runs before each transaction that moves money: often there is none.
    */
@@ -455,7 +455,7 @@ export class CampChain {
     return this.wallet.convertAndSweep(camp, confirmed, onMove);
   }
 
-  /** The `Take out` sheet's plan, with the sale minimum it shows (decision 28). */
+  /** The `Take out` sheet's plan, with the sale minimum it shows. */
   async quoteTakeOut(camp: string, asUsdc: boolean): Promise<TakeOutPlan> {
     return this.wallet.quoteTakeOut(camp, asUsdc);
   }

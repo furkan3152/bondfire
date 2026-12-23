@@ -1,5 +1,5 @@
 {
-  "note": "Gift-page wallets (SPEC decision 26). `tested` is true only when an automated testnet funding test for that wallet is green in CI; none is yet.",
+  "note": "Gift-page wallets. `tested` is true only when an automated testnet funding test for that wallet is green in CI; none is yet.",
   "wallets": [
     { "id": "albedo", "name": "Albedo", "kind": "web popup", "tested": false },
     { "id": "xbull", "name": "xBull", "kind": "web popup or extension", "tested": false },

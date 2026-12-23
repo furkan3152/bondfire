@@ -1,5 +1,5 @@
 /**
- * The camp's pixel art (SPEC 5.1): palette, dither and the static objects,
+ * The camp's pixel art: palette, dither and the static objects,
  * drawn with `fillRect` on one low-resolution grid. No image files; every
  * shape is code.
  */

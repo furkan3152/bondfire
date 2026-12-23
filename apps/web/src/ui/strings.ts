@@ -1,4 +1,4 @@
-/** UI strings (SPEC 5.2), English only. The scene carries most of the meaning. */
+/** UI strings, English only. The scene carries most of the meaning. */
 import type { KeeperMode } from "./practice.ts";
 
 declare const __NETWORK__: "testnet" | "mainnet";
@@ -10,12 +10,12 @@ const PRACTICE_STRINGS = {
   practice: "Practice camp",
   /** Testnet: what the app really carries in, once (packages/core TESTNET_CONVERT_MAX). */
   aboveFirstTest: (n: string, max: string) =>
-    `On this test site, up to $${max} of the XLM above ${n} becomes USDC in camp, once; the rest waits in your entry wallet.`,
+    `On this practice site, up to $${max} of the XLM above ${n} becomes USDC in camp, once; the rest waits in your entry wallet.`,
   /** Testnet's rent price is its own and can be hundreds of times mainnet's (docs/COSTS.md). */
   testFees: "Fees on the test network can be much higher than that; test wood brings plenty.",
   /** Testnet, once the camp exists: nothing more is carried in automatically. */
   laterXlmTest:
-    "On this test site wood is carried into camp once; XLM you add now waits in your entry wallet.",
+    "On this practice site wood is carried into camp once; XLM you add now waits in your entry wallet.",
   testFuel: "Get test wood",
   friendbot: "Free play money from Stellar's test faucet, instead of an exchange.",
   /** The funding details, folded away on the practice site, where the button above is enough. */
@@ -78,9 +78,9 @@ const PRACTICE_STRINGS = {
   practiceUnreadable:
     "The practice service sent a reply this page can't read. Check the camp before trying again.",
   step1Test: (max: string) =>
-    `Send XLM from your exchange to your entry wallet. On this test site up to $${max} of it becomes USDC and moves into your camp, once. The entry wallet is not post-quantum: money waits there on its way in and out.`,
+    `Send XLM from your exchange to your entry wallet. On this practice site up to $${max} of it becomes USDC and moves into your camp, once. The entry wallet is not post-quantum: money waits there on its way in and out.`,
   fineTestnet:
-    "On this test site the bond is pUSTRY, a practice stand-in made by this project; USTRY is the mainnet asset.",
+    "On this practice site the bond is pUSTRY, a practice stand-in made by this project; USTRY is the mainnet asset.",
   dipPractice: "Here its worth is the practice pool's target price.",
   notRefused: "Not refused",
   /** Not-run requests are counted apart: they never reached the pass, so they are not passes. */
@@ -95,7 +95,7 @@ const PRACTICE_STRINGS = {
   standInsLine: (ustry: string) =>
     `${ustry}, made by this project, and a labelled testnet Aquarius pool. USTRY is the mainnet asset.`,
   noMainnetIds:
-    "The mainnet contracts are listed in docs/DEPLOYMENTS.md; this site is the test one.",
+    "The mainnet contracts are listed in docs/DEPLOYMENTS.md; this is the practice site.",
   networkTest: "Stellar testnet. Play money: nothing here has value.",
   /** The gift page's wallet kit is only on the practice site: the origin of a mainnet build holds owner keys. */
   connect: "Connect a wallet",
@@ -136,6 +136,10 @@ export const STRINGS = {
   saveAgain: "Save the key file again",
   savedAgain: "Look for the file in your downloads and keep it somewhere safe.",
   /** `navigator.storage.persist()` said no. */
+  otherSite: PRACTICE_SITE ? "Real money" : "Play money",
+  otherSiteHint: PRACTICE_SITE
+    ? "Go to the app on Stellar mainnet, with real money"
+    : "Try the same app on testnet, with play money",
   notKept: "This browser may delete its copy of your key. Keep the key file safe.",
   openKey: "Open your saved key",
   openKeyHint: "Choose the file you just saved. This checks it really opens your camp.",
@@ -475,7 +479,7 @@ export const STRINGS = {
   fine: "USTRY is issued by Etherfuse. They can freeze or take back tokens. Its price can change. This is not a bank account. New and not audited.",
   /** What a saver earns, with no figure and no promise. */
   earns:
-    "What you earn is the change in a bond's price, which follows the Treasury bills behind it; it can rise or fall. Bondfire adds no return of its own.",
+    "What you earn is the change in a bond's price, which follows the US Treasuries behind it; it can rise or fall. Bondfire adds no return of its own.",
   source: "Source and proof:",
   /** The hosted keeper's decider, from /healthz; nothing is said when the reply does not say. */
   keeperHere: (m: KeeperMode) =>

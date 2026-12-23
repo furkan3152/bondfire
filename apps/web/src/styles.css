@@ -1,5 +1,5 @@
 /*
- * Bondfire: a camp on Christmas Eve, drawn in pixels (SPEC 5). The scene
+ * Bondfire: a camp on Christmas Eve, drawn in pixels. The scene
  * class writes the grid on the root element: --u is one scene pixel and
  * --t one text pixel (11 per em in Pixelify Sans), both in CSS px; one
  * scene pixel is a whole number of text pixels. Every size below is a
@@ -191,6 +191,19 @@ button:disabled {
 }
 :root.land .badge.top {
   left: calc(var(--u) * 8);
+}
+/* The way to the other site, in the corner the menu button takes once a camp is open. */
+.badge.top.other {
+  left: auto;
+  right: calc(var(--u) * 4);
+  text-decoration: none;
+}
+:root.land .badge.top.other {
+  left: auto;
+  right: calc(var(--u) * 8);
+}
+.badge.top.other:hover {
+  border-color: var(--snL);
 }
 .badge.in-sheet {
   grid-area: b;

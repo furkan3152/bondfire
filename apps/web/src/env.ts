@@ -40,6 +40,10 @@ export const DEPLOYMENT = __DEPLOYMENT__;
  */
 export const PRACTICE = IS_TESTNET && DEPLOYMENT.assets.ustryIssuer === undefined;
 
+declare const __SITES__: { mainnet: string; practice: string };
+/** The other hosted site: play money from the real-money one, and the other way round. */
+export const OTHER_SITE = IS_TESTNET ? __SITES__.mainnet : __SITES__.practice;
+
 /** The badge on every screen. */
 export const NETWORK_LABEL = PRACTICE
   ? "TEST · play money"

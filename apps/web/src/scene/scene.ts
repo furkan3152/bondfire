@@ -1,5 +1,5 @@
 /**
- * The night campsite (SPEC 5.1, 5.3): one low-resolution canvas scaled by
+ * The night campsite: one low-resolution canvas scaled by
  * an integer number of device pixels, so every sprite sits on the same
  * grid. The scene fills the whole screen, sky to the top edge and snow to
  * the bottom edge. Phone: sheets rise from below while the camera lifts the
@@ -600,6 +600,9 @@ export class Scene {
       if (L.W - 14 - mr - 4 >= ex.x + ex.w) [mx, my] = [L.W - 14, ex.y + 10];
       else if (below + mr < L.treeBase - L.treeH - 3) [mx, my] = [L.W - 22, below];
       else [mx, my] = [14, below];
+    } else if (this.mode === "landing") {
+      // Under the link to the other site in the top right corner.
+      my += 11;
     } else if (mx + mr >= L.W - 22) {
       // A narrow wide screen: not behind the menu button (22 pixels from the right edge, down
       // to row 14). Left of it when the text leaves room, else under it.

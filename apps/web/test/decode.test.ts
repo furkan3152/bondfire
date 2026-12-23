@@ -1,5 +1,5 @@
 /**
- * The sign sheet refuses what it cannot read (SPEC 5.2): a request that is
+ * The sign sheet refuses what it cannot read: a request that is
  * not a known camp call, or carries a value it cannot show, decodes to null
  * and nothing is signed.
  */

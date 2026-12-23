@@ -1,5 +1,5 @@
 /**
- * The owner app (SPEC 5): one scene, three numbers, three actions. First
+ * The owner app: one scene, three numbers, three actions. First
  * run is the only sequence of screens, each a parchment over the fire;
  * everything else is a sheet.
  */
@@ -18,6 +18,7 @@ import {
 import {
   CampAddressError,
   FeeHighError,
+  LMS_LOW_LEAF_WARNING,
   fundingProgress,
   sweepWorthTrying,
   type SweepAttempt,
@@ -25,7 +26,16 @@ import {
 
 import type { CampChain } from "./chain/camp.ts";
 import { CARRY_MAX, ENTRY_KEEPS, FUNDING_MIN, UNIT, type CampView } from "./chain/constants.ts";
-import { BOND, BOND_NAME, DEPLOYMENT, EXPLORER, NETWORK, PRACTICE, REPOSITORY } from "./env.ts";
+import {
+  BOND,
+  BOND_NAME,
+  DEPLOYMENT,
+  EXPLORER,
+  NETWORK,
+  OTHER_SITE,
+  PRACTICE,
+  REPOSITORY,
+} from "./env.ts";
 import { ICONS, P, SACK, SACK_MAP, type IconName } from "./scene/art.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
 import { CampExistsError, loadCamp, saveCamp, storedSeedIs, unlock } from "./store/secure.ts";
@@ -77,7 +87,7 @@ import type { OwnerPublicInfo } from "./worker/protocol.ts";
 type Phase = "loading" | "welcome" | "risk" | "save" | "open" | "pin" | "locked" | "home";
 type SheetName = "wood" | "pass" | "takeout" | "send" | "menu" | null;
 
-// The sheets and the Stellar SDK load after the first paint (SPEC 5.3 budget). A failed
+// The sheets and the Stellar SDK load after the first paint. A failed
 // chunk load is not cached: the next attempt fetches it again.
 let sheetsLoad: Promise<typeof import("./ui/sheets.tsx")> | null = null;
 const sheets = () =>
@@ -258,7 +268,7 @@ export function App() {
     }
   }, [camp, receipts]);
 
-  // One poll every 10 s while visible (SPEC 5.3 budget).
+  // One poll every 10 s while visible.
   const refresh = useCallback(async () => {
     if (!chain) return;
     try {
@@ -346,7 +356,7 @@ export function App() {
     };
   }, [phase, refresh]);
 
-  // Automatic steps (SPEC 5.2, first run 6-7): deploy at N XLM, then convert and
+  // Automatic steps: deploy at N XLM, then convert and
   // sweep top-ups under the camp cap, never while money is held for a take-out.
   // After a failure the next attempt waits (autoBackoff), so a step that keeps failing
   // (a wrong device clock, an outage) never repeats in a tight loop.
@@ -370,7 +380,7 @@ export function App() {
   }, [autoRetryAt]);
   const auto = useRef(false);
   const lastNoop = useRef<SweepAttempt | null>(null);
-  // An interrupted take-out sale runs once per unlock, before any sweep (decision 27).
+  // An interrupted take-out sale runs once per unlock, before any sweep.
   const resumed = useRef(false);
   // Each camp is deployed once: an RPC read that lags behind the deploy never offers it again.
   // Keyed by address, so a camp restored later in the same session is still deployed.
@@ -443,7 +453,7 @@ export function App() {
       });
     } else if (
       !tookOut.current &&
-      // Testnet converts once per friendbot funding (SPEC 5.4 step 3: at most 25 USDC; the
+      // Testnet converts once per friendbot funding (at most 25 USDC; the
       // rest of friendbot's XLM stays in the entry wallet): never once the camp holds anything
       // or has been swept on this device.
       !(PRACTICE && (view.bonds > 0n || view.fuel > 0n || stored(`bondfire:swept:${camp}`) > 0)) &&
@@ -570,7 +580,7 @@ export function App() {
     if (!(await alone(auto, () => readKeyFile(file, restore)))) setError(t.restoreWait);
   }
 
-  /** Re-derives both addresses from the file and compares (SPEC 5.2, step 4). */
+  /** Re-derives both addresses from the file and compares. */
   async function readKeyFile(file: File, restore: boolean) {
     setError(null);
     let parsed: RecoveryFile;
@@ -723,7 +733,7 @@ export function App() {
       sack: view.entry.xlm > 0n || (view.entry.usdc ?? 0n) > 0n || (view.entry.ustry ?? 0n) > 0n,
       keeper: view.keeper !== null,
       presents,
-      cracked: view.nextLeaf >= 900,
+      cracked: view.nextLeaf >= LMS_LOW_LEAF_WARNING,
     };
   }, [phase, view, presents]);
 
@@ -1217,6 +1227,9 @@ function Landing(props: {
   return (
     <>
       <NetworkBadge className="top" />
+      <a className="badge top other" href={OTHER_SITE} aria-label={t.otherSiteHint}>
+        {t.otherSite} <span aria-hidden="true">›</span>
+      </a>
       <div className="hero">
         <h1>Bondfire</h1>
         <p>{t.tagline}</p>
@@ -1275,7 +1288,7 @@ const LANTERNS = [
 const LANTERN_MAP = { d: P.wdD, a: P.snH, b: P.ice };
 
 /**
- * The three steps of the landing; the words only restate SPEC 5.2 facts. On
+ * The three steps of the landing; the words only restate what the app does. On
  * testnet the fine print names the stand-in and, from /healthz, who decides
  * on the hosted keeper's runs.
  */

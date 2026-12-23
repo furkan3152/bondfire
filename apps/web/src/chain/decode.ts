@@ -1,5 +1,5 @@
 /**
- * The sign sheet's reading of a request (SPEC 5.2).
+ * The sign sheet's reading of a request.
  *
  * A pass request is read back from the XDR of the call that is signed: the
  * `ContractCall` object decoded here is the same object handed to the

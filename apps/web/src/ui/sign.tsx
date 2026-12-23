@@ -1,5 +1,5 @@
 /**
- * The sign sheet (SPEC 5.2): an overlay on every owner signature, built
+ * The sign sheet: an overlay on every owner signature, built
  * from the decoded request (chain/decode.ts: a pass from the call that is
  * signed, a take-out from its plan, and it says so). It shows the two
  * lanterns (the ML-DSA lattice and the LMS chain) and ticks them as the

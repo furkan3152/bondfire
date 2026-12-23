@@ -11,7 +11,7 @@ import { dayDate } from "./common.tsx";
 import type { T } from "./strings.ts";
 
 /**
- * The recovery file (SPEC 3.8): the words, the network and the factory, and
+ * The recovery file: the words, the network and the factory, and
  * the camp's entry address (public) so two files can be told apart.
  */
 export interface RecoveryFile {

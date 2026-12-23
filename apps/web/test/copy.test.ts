@@ -30,7 +30,7 @@ describe("Add wood: what the first XLM pay for", () => {
     expect(t.firstXlm("6", "4.50")).toContain("The first 6 XLM set up the camp: 4.50 XLM stay");
   });
 
-  it("names what the test site really carries in: $25, once, not the $100 camp limit", () => {
+  it("names what the practice site really carries in: $25, once, not the $100 camp limit", () => {
     expect(CAMP_LIMIT).toBe(100n * UNIT);
     expect(CARRY_MAX).toBe(TESTNET_CONVERT_MAX);
     expect(CARRY_MAX).toBe(25n * UNIT);
@@ -44,7 +44,7 @@ describe("Add wood: what the first XLM pay for", () => {
     expect(lines).toEqual([
       "Send at least 6 XLM from your exchange. No memo needed.",
       `${t.firstXlm("6", "4.50")} ${t.testFees}`,
-      "On this test site, up to $25 of the XLM above 6 becomes USDC in camp, once; the rest waits in your entry wallet.",
+      "On this practice site, up to $25 of the XLM above 6 becomes USDC in camp, once; the rest waits in your entry wallet.",
     ]);
     expect(lines.join(" ")).not.toContain("$100");
     expect(t.step1Test("25")).toContain(

@@ -1,10 +1,11 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 import { DeploymentRecordError, loadDeployment } from "./deployment.ts";
 
-// One build per network (SPEC 3.7): VITE_NETWORK=testnet|mainnet. The
+// One build per network: VITE_NETWORK=testnet|mainnet. The
 // testnet build carries the practice routes; the mainnet build does not.
 const network = process.env["VITE_NETWORK"] ?? "testnet";
 if (network !== "testnet" && network !== "mainnet") throw new Error(`VITE_NETWORK=${network}`);
@@ -25,15 +26,15 @@ function deployment(): unknown {
   }
 }
 
-/**
- * Link previews need absolute addresses: the hosted testnet site's. A
- * mainnet build has no published address yet, so it gets no image tags.
- */
-const SITE = network === "testnet" ? "https://bondfire-practice.onrender.com" : null;
+/** Where the two hosted sites live; the landing of each links to the other. */
+const SITES = JSON.parse(
+  readFileSync(new URL("../../config/sites.json", import.meta.url), "utf8"),
+) as { mainnet: string; practice: string };
+/** Link previews need absolute addresses. */
+const SITE = network === "testnet" ? SITES.practice : SITES.mainnet;
 const previewTags = (): Plugin => ({
   name: "preview-tags",
   transformIndexHtml: (_html, ctx) => {
-    if (SITE === null) return [];
     const meta = (attrs: Record<string, string>) => ({
       tag: "meta",
       attrs,
@@ -45,7 +46,10 @@ const previewTags = (): Plugin => ({
         content: `${SITE}${ctx.path === "/gift.html" ? "/gift.html" : "/"}`,
       }),
       meta({ property: "og:image", content: `${SITE}/og.png` }),
-      meta({ property: "og:image:alt", content: "A practice camp in the live testnet app" }),
+      meta({
+        property: "og:image:alt",
+        content: "The Bondfire app: a snowy camp at night with a cabin and a fire",
+      }),
       meta({ name: "twitter:card", content: "summary_large_image" }),
     ];
   },
@@ -53,7 +57,11 @@ const previewTags = (): Plugin => ({
 
 export default defineConfig({
   plugins: [react(), previewTags()],
-  define: { __NETWORK__: JSON.stringify(network), __DEPLOYMENT__: JSON.stringify(deployment()) },
+  define: {
+    __NETWORK__: JSON.stringify(network),
+    __DEPLOYMENT__: JSON.stringify(deployment()),
+    __SITES__: JSON.stringify(SITES),
+  },
   build: {
     outDir: "dist",
     target: "es2023",

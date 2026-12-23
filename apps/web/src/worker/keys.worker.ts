@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /**
- * The key worker (SPEC 3.8): the camp seed, the two post-quantum keys and
+ * The key worker: the camp seed, the two post-quantum keys and
  * the entry key live here. The app asks for public keys and signatures over
  * digests it shows on the sign sheet; it never receives a secret, except the
  * seed itself for encrypted storage and the 24 words for the recovery file.

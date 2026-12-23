@@ -1,11 +1,11 @@
 /**
- * The gift page (SPEC 5.2, decision 26): `/c/<camp>`. It is served from the
+ * The gift page: `/c/<camp>`. It is served from the
  * owner app's origin, whose storage holds owner keys, so a mainnet build
  * gives only the camp's address, its QR code and a copy button, and carries
  * no wallet code. On the practice site a friend can also add USDC from their
  * own wallet through Stellar Wallets Kit, loaded only when they tap `Connect
  * a wallet`. A gift is a plain USDC transfer to the camp address; it cannot
- * be undone and is not attributed to an invite link (decision 22).
+ * be undone and is not attributed to an invite link.
  *
  * The form shows only for an address whose checksum is right and that this
  * network's factory confirms as a camp (`is_vault`); a link to anything

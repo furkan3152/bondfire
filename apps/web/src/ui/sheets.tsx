@@ -1,4 +1,4 @@
-/** The sheets: Add wood, Keeper's pass, Take out, and the menu (SPEC 5.2). */
+/** The sheets: Add wood, Keeper's pass, Take out, and the menu. */
 import type { ContractCall, ExchangeSendPreview } from "@bondfire/core";
 import {
   AlreadyLandedError,
@@ -150,7 +150,7 @@ const whenOf =
   };
 
 /**
- * Runs an action with the pending line of SPEC 5.2 and a one-line error. The
+ * Runs an action with a pending line and a one-line error. The
  * line names what is going on (`label`); the task moves it on with `step`,
  * so a wait after the receipt (re-reading the camp) is not shown as a send.
  */
@@ -349,7 +349,7 @@ export function AddWoodSheet(p: Common) {
                 disabled={busy}
                 onClick={() =>
                   void act.run(t.sending, async (step) => {
-                    // The user's explicit confirmation ends the exit hold (decision 27).
+                    // The user's explicit confirmation ends the exit hold.
                     const r = await p.chain.convertAndSweep(p.camp, view.entry.usdc ?? 0n);
                     if (r.sweep) p.onToast({ text: t.swept, link: tx(r.sweep) });
                     else if (r.skipped === "feeFloat") p.onToast({ text: t.addXlm });
@@ -970,7 +970,7 @@ export function TakeOutSheet(
   const [noMemo, setNoMemo] = useState(false);
   const [asXlm, setAsXlm] = useState(true);
   const [asUsdc, setAsUsdc] = useState(true);
-  // The plan the sheet shows is the plan that is signed (decision 28).
+  // The plan the sheet shows is the plan that is signed.
   const [plan, setPlan] = useState<TakeOutPlan | null>(null);
   // Why there is no plan; a refusal (`final`) is the camp's state, not the network's.
   const [noPlan, setNoPlan] = useState<QuoteFailure | null>(null);

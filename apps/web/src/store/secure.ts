@@ -1,5 +1,5 @@
 /**
- * Key storage at rest (SPEC 3.8): the seed is encrypted with a
+ * Key storage at rest: the seed is encrypted with a
  * non-extractable AES-GCM key kept in IndexedDB, and opened only after the
  * 6-digit PIN. The PIN is a screen lock, not strong encryption: it stops a
  * borrowed phone, not malware or a copied browser profile.
@@ -57,7 +57,7 @@ export interface StoredCamp {
   pinHash: Uint8Array;
   /**
    * Highest LMS leaf handed to a signature, persisted before it leaves;
-   * null after a restore, until the first signature (restore gap, SPEC 3.8).
+   * null after a restore, until the first signature (the restore gap).
    */
   lmsCounter: number | null;
   camp: string | null;
@@ -66,7 +66,7 @@ export interface StoredCamp {
   createdAt: number;
   /** The owner entry signed but not yet seen to land, and the expired-unlanded count. */
   pending?: PendingState;
-  /** The exit hold (decision 27). */
+  /** The exit hold. */
   hold?: ExitHold | null;
   /** Last fresh NAV, 7 decimals, as a decimal string. */
   lastNav?: string | null;
@@ -260,8 +260,8 @@ async function update<T>(
 }
 
 /**
- * The entry wallet's device state on IndexedDB. The LMS leaf rule (SPEC
- * 3.8): the leaf is chosen from the stored counter and the counter is
+ * The entry wallet's device state on IndexedDB. The LMS leaf
+ * rule: the leaf is chosen from the stored counter and the counter is
  * stored, under a Web Lock, before the signature leaves the worker. A leaf
  * is never handed out twice. Only the record of the entry wallet `entry` is
  * read or written ({@link ownRecord}).
