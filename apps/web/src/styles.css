@@ -324,12 +324,15 @@ button:disabled {
   text-decoration: underline;
   min-height: 48px;
 }
-/* With a side sheet open the numbers also stay left of it. */
+/*
+ * With a side sheet open the numbers also stay left of it. Their width follows the place the
+ * camera moves to, not the way there, so no line wraps for a moment.
+ */
 :root.land .stage.sheet-open .numbers {
   max-width: min(
     calc(100vw - 2 * var(--fr, 0px) - 32px),
-    calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cx))) - 32px),
-    calc(2 * var(--u) * (var(--px) - var(--nx) + var(--cx)) - 16px)
+    calc(2 * (var(--ox) + var(--u) * (var(--nx) - var(--cam))) - 32px),
+    calc(2 * var(--u) * (var(--px) - var(--nx) + var(--cam)) - 16px)
   );
 }
 /* On a phone the numbers wait until the camera is home again, so they never cross the badge. */

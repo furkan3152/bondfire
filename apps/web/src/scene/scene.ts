@@ -521,8 +521,9 @@ export class Scene {
     const L = computeLayout(vw, vh, dpr, this.mode, this.textSize);
     this.layout = L;
     const left = Math.floor((vw * L.dpr - L.W * L.sd) / 2) / L.dpr;
-    this.canvas.width = L.W;
-    this.canvas.height = L.H;
+    // Setting a canvas's size clears it: with the same size the last picture stays until the next one.
+    if (this.canvas.width !== L.W) this.canvas.width = L.W;
+    if (this.canvas.height !== L.H) this.canvas.height = L.H;
     this.canvas.style.width = `${String(L.W * L.u)}px`;
     this.canvas.style.height = `${String(L.H * L.u)}px`;
     this.canvas.style.left = `${String(left)}px`;
@@ -547,6 +548,8 @@ export class Scene {
       "--rx": L.fx,
       "--ry": L.port ? L.fb - 33 : Math.max(L.fb - 33, L.text.y + L.text.h + 12),
       "--px": L.panel.x,
+      // Where the camera ends beside an open sheet.
+      "--cam": L.cam.x,
       "--py": L.panel.y,
       "--pw": L.panel.w,
       "--ph": L.panel.h,
