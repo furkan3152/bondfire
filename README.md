@@ -6,21 +6,31 @@ You sign a plan: how much, how often, the highest price, and when it ends. The b
 
 New here: a bot key that can only buy, and the first verifier for LMS (hash-based) signatures we could find on Soroban ([how we searched](docs/PRIOR_ART.md#how-we-searched)).
 
-**[Open the app](https://bondfire-mainnet.onrender.com)** (Stellar mainnet, real money) · **[Try it with play money](https://bondfire-practice.onrender.com)** (no wallet needed) · **[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (1:52) · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
+|                |                                                                                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **App**        | [bondfire-mainnet.onrender.com](https://bondfire-mainnet.onrender.com): Stellar mainnet, real money, at most 25 USD a camp                                                                    |
+| **Play money** | [bondfire-practice.onrender.com](https://bondfire-practice.onrender.com): the same app on testnet, no wallet needed                                                                           |
+| **Video**      | [Watch the demo](https://bondfire-practice.onrender.com/demo.mp4) (1:52)                                                                                                                      |
+| **On chain**   | [The factory on mainnet](https://stellar.expert/explorer/public/contract/CDT7THCHU4PVXTZ4MZMA7TIATV53YJ77IKVOKO3ERG43NBSVJNVNBDVX) and [three real transactions](#on-mainnet-with-real-money) |
+| **Check it**   | `npm run proof` compares the claims here with both networks ([how to run](#how-to-run))                                                                                                       |
+
+[![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml) **New and not audited: small amounts only.** Live on mainnet since 22 Dec 2026.
 
 <a href="https://bondfire-practice.onrender.com"><img src="docs/img/rogue.png" alt="The live app after pressing Rogue keeper: the word Rejected over a campfire, and five attempts to misuse the bot's key, each refused"></a>
 
 _The practice site. We pretend the bot is hacked and let it try five ways to misuse its key. All five are refused by the live contracts. They are checked without being submitted._
 
-Live on Stellar mainnet since 22 Dec 2026, at most 25 USD a camp from the app. The practice site runs the same app on testnet. **New and not audited: small amounts only.**
-
 ## Who it is for
 
 Imagine someone outside the United States who wants to put $10 a week into US Treasuries for the next ten years.
 
-- **By hand**, they have to remember every week, for ten years.
-- **With an ordinary bot**, they hand over a key that can empty the account. That key sits online all day, so it is the one most likely to be stolen.
-- **With Bondfire**, the bot gets a key that can only buy. If it is stolen, the thief can't withdraw your savings. You sign again about once a month.
+|                      | By hand               | An ordinary bot                      | Bondfire                                             |
+| -------------------- | --------------------- | ------------------------------------ | ---------------------------------------------------- |
+| Who remembers to buy | You, every week       | The bot                              | The bot, on the plan you signed                      |
+| What its key can do  | There is no bot       | Often everything, withdrawals too    | Buy one bond, inside your limits                     |
+| If the key is stolen | Nothing to steal      | Then the thief can empty the account | The thief can overpay inside your plan, not withdraw |
+| Taking money out     | You                   | You, or anyone with the key          | Only you, with two post-quantum signatures           |
+| Your work            | A purchase every week | Watching the bot                     | A new signature about once a month                   |
 
 The bond is [USTRY](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar), issued by Etherfuse for eligible people outside the United States. About 1,200 Stellar accounts were set up to hold it on 20 Dec 2026 ([how we counted](docs/CLAIMS.md#how-many-accounts-can-hold-ustry)).
 
@@ -132,7 +142,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 | [`scripts/`](scripts)     | Demo, proof, deployment and exit                                                   |
 | [`docs/`](docs)           | Everything longer than this page                                                   |
 
-- 200 Rust tests and about 700 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
+- 200 Rust tests and about 760 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
 - CI rebuilds the contracts and compares them with [`wasm/`](wasm); `npm run proof` compares that with both networks.
 - Built on OpenZeppelin `stellar-accounts` 0.8 and its spending-limit example, unmodified. The camp has no upgrade function.
 - [Threat model](docs/THREAT_MODEL.md): each limit, with the test that covers it.
