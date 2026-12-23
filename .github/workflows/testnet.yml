@@ -42,7 +42,7 @@ jobs:
         run: npm run check:testnet
       - name: Stellar Registry names and versions equal wasm/SHA256SUMS
         run: npm run check:registry
-      - name: Every README claim checked against testnet and mainnet (read-only)
+      - name: The on-chain claims checked against testnet and mainnet (read-only)
         run: npm run proof
       # Exit code 75 (scripts/testnet-rent.ts) is testnet's rent price, confirmed
       # from its settings, not a failure of the code: the next step reports it.

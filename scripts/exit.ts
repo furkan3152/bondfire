@@ -1,5 +1,5 @@
 /**
- * Emergency exit from the 24 camp words (SPEC 4.5), with no app, no
+ * Emergency exit from the 24 camp words, with no app, no
  * Bondfire server and no other wallet:
  *
  *   npm run exit -- --words-file ./words.txt
@@ -9,7 +9,7 @@
  * The words are read from `--words-file` or standard input, never from the
  * command line. Every camp balance (USTRY, USDC, native XLM) moves to the
  * user's own entry account under rule 0 (ML-DSA-65 + LMS), paid by the
- * entry account, after the pre-flight of SPEC 3.5. With `--to` the entry
+ * entry account, after the pre-flight. With `--to` the entry
  * wallet then sells the USTRY at or above max(NAV, quote) less 0.5% (or the
  * owner's own `--sell-at-least`) and sends
  * on to the exchange as one classic transaction with the required memo; the

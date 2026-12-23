@@ -1,5 +1,5 @@
 // Fails if two `#[contracterror]` variants in Bondfire's contracts share a
-// code, or if a code falls outside its crate's range (SPEC 3.3).
+// code, or if a code falls outside its crate's range.
 //
 // Usage: node scripts/check-error-codes.mjs [root]
 

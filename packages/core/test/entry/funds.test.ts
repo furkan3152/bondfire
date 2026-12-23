@@ -57,7 +57,7 @@ describe("integer amounts", () => {
   });
 });
 
-describe("funding minimum N (decision 27)", () => {
+describe("funding minimum N", () => {
   it("funding_minimum_n_counts_reserve_trustlines_float_and_rent", () => {
     for (const network of ["testnet", "mainnet"] as const) {
       const rent = OWNER_RENT[network];
@@ -107,7 +107,7 @@ describe("funding minimum N (decision 27)", () => {
   });
 });
 
-describe("entry account reserve (decision 27)", () => {
+describe("entry account reserve", () => {
   it("reads the account from a Horizon record", () => {
     const acc = entryAccountFromHorizon({
       subentry_count: 2,
@@ -157,7 +157,7 @@ describe("entry account reserve (decision 27)", () => {
   });
 });
 
-describe("owner pre-flight (SPEC 3.5 step 4)", () => {
+describe("owner pre-flight", () => {
   it("fee_float_low_shows_add_xlm", () => {
     const min = minimumBalance(account());
     const refusal = ownerPreflight(account({ xlm: min + 100n }), 1000n, 0, []);

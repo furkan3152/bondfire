@@ -1,6 +1,6 @@
 /**
- * One owner (rule 0) transaction from the entry wallet, in the order of
- * SPEC 3.5 and 3.8:
+ * One owner (rule 0) transaction from the entry wallet, in this
+ * order:
  *
  * 1. A pending signed entry that did not land is resubmitted unchanged
  *    until its expiration ledger, before any new leaf is used, but only
@@ -38,7 +38,7 @@ export type EncodedCall = PendingEntry["call"];
 export interface OwnerPorts<Recorded, Result> {
   /** Recording-mode simulation; throws when the contracts reject the call. */
   record(call: EncodedCall): Promise<{ fee: bigint; recorded: Recorded }>;
-  /** The pre-flight of SPEC 3.5 step 4 for a transaction with this fee. */
+  /** The pre-flight for a transaction with this fee. */
   preflight(fee: bigint): Promise<PreflightError | null>;
   /** The camp's on-chain `lms_next_leaf`. */
   mark(): Promise<number>;
@@ -156,7 +156,7 @@ export class OwnerAuthError extends Error {
  *   `footprintMiss: false`, and the failure is not retried.
  * - The failed transaction published the LMS signature. If the entry then
  *   expires without landing, {@link PendingEntry.published} keeps the band's
- *   last-resort reuse (SPEC 3.8) from reusing that leaf.
+ *   last-resort reuse from reusing that leaf.
  *
  * Covers the entry wallet's owner calls ({@link runOwnerCall}). The script
  * pipeline (`submitCampCall` in camp.ts: `grant-local`, `npm run demo`) has

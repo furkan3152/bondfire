@@ -1,6 +1,6 @@
 /**
  * Network settings and the transaction pipeline shared by the scripts, the
- * keeper and the web app (SPEC 3.5): build, simulate in enforce mode,
+ * keeper and the web app: build, simulate in enforce mode,
  * assemble, sign the envelope, submit to RPC and wait for the result.
  */
 import {

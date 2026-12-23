@@ -32,7 +32,7 @@ import { u32 } from "../../src/scval.ts";
 
 const fixed = (r: number) => () => r;
 
-describe("LMS leaf choice (SPEC 3.8, I11)", () => {
+describe("LMS leaf choice", () => {
   it("restore_gap_within_jump_bound", () => {
     for (let mark = 0; mark < LMS_BAND_START; mark++) {
       for (let r = 0; r < RESTORE_GAP_SPREAD; r++) {
@@ -216,7 +216,7 @@ function ports(
   return { p, state };
 }
 
-describe("owner call order (SPEC 3.5, 3.8, I20)", () => {
+describe("owner call order", () => {
   it("lms_counter_persist_before_sign and leaf_read_from_chain_before_sign", async () => {
     const log: string[] = [];
     const store = new TestStore(log);
@@ -713,7 +713,7 @@ describe("a signature published by a failed transaction is never reused", () => 
     expect(store.pending).toEqual({ entry: null, expiredUnlanded: 2, publishedLeaf: 1000 });
     expect(log.filter((l) => l.startsWith("sign"))).toEqual([]);
 
-    // The same history without the failed transaction allows the reuse (SPEC 3.8).
+    // The same history without the failed transaction allows the reuse.
     const log2: string[] = [];
     const store2 = new TestStore(log2);
     store2.local = 1000;

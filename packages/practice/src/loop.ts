@@ -1,5 +1,5 @@
 /**
- * The keeper loop of the testnet service (SPEC 3.3 and 3.7), used without
+ * The keeper loop of the testnet service, used without
  * the rebalancer by the mainnet service (mainnet.ts): every 15 minutes
  * the keeper runs over every camp of the factory. Before each camp's turn
  * the rebalancer moves a practice pool that is above its target back to it,

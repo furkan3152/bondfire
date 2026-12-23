@@ -23,7 +23,7 @@ import {
 const NOW = 1_797_164_470;
 const NAV = 10_834_580n;
 
-describe("freshNav (decision 20)", () => {
+describe("freshNav", () => {
   it("accepts a reading up to NAV_MAX_AGE old", () => {
     expect(freshNav({ nav7: NAV, timestamp: NOW }, NOW)).toBe(NAV);
     expect(freshNav({ nav7: NAV, timestamp: NOW - NAV_MAX_AGE }, NOW)).toBe(NAV);

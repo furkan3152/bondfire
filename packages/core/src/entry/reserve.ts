@@ -1,5 +1,5 @@
 /**
- * The entry wallet's classic account and what it may spend (decision 27):
+ * The entry wallet's classic account and what it may spend:
  * a conversion, a sweep or a plain XLM send never takes the account below
  * its minimum balance, `(2 + subentries) x 0.5 XLM` read from the loaded
  * account, plus `FEE_FLOAT`.
@@ -8,7 +8,7 @@ import { UNIT, maxBig, toUnits } from "./units.ts";
 
 /** The network's base reserve, 0.5 XLM. */
 export const BASE_RESERVE = UNIT / 2n;
-/** XLM the entry wallet keeps for owner fees (SPEC conventions). */
+/** XLM the entry wallet keeps for owner fees. */
 export const FEE_FLOAT = 3n * UNIT;
 /**
  * XLM above `FEE_FLOAT` that a sweep (`USDC.transfer` entry -> camp, a

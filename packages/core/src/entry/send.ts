@@ -1,5 +1,5 @@
 /**
- * `Send to exchange` (decision 28, I19): one classic transaction from the
+ * `Send to exchange`: one classic transaction from the
  * entry wallet to an exchange, offered in every state (before deploy,
  * before the pass, over the cap, held). It sends the entry wallet's USDC
  * and the XLM above what the account must keep: a plain XLM payment never

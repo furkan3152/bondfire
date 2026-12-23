@@ -1,4 +1,4 @@
-/** The service's HTTP shell (SPEC 3.7 "per-IP limit", 6.4 `csp_headers_present`). */
+/** The service's HTTP shell. */
 import { afterEach, describe, expect, it } from "vitest";
 
 import { API_LIMIT, CSP, createApp } from "../src/http.ts";

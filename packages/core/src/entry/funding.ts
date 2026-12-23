@@ -1,5 +1,5 @@
 /**
- * The funding minimum `N` of `Add wood` (decision 27), computed per network:
+ * The funding minimum `N` of `Add wood`, computed per network:
  * 1 XLM base reserve + 0.5 XLM per entry trustline + `FEE_FLOAT` + the
  * measured camp deploy cost + the measured keeper-pass grant cost, rounded
  * up to a whole XLM.

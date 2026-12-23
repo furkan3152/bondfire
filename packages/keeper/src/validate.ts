@@ -1,5 +1,5 @@
 /**
- * Validation of the model's final answer (SPEC 3.7, step 6). Any failure
+ * Validation of the model's final answer. Any failure
  * rejects the whole answer; nothing is clamped or repaired. The contracts
  * are the boundary; this check only keeps a bad answer from reaching them.
  */

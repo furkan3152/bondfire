@@ -1,5 +1,5 @@
 /**
- * One keeper run over every camp of the factory (SPEC 3.7). Code decides
+ * One keeper run over every camp of the factory. Code decides
  * eligibility, which of the plan's buys is due (`due.ts`), hard stops, the
  * clock and the route; the model (or the fixed rule) decides only whether to
  * make that buy now and how much; the contracts bound whatever is submitted.
@@ -82,7 +82,7 @@ export interface KeeperOptions {
   chain: Chain;
   cfg: NetworkConfig & { mldsaVerifier: string; lmsVerifier: string };
   agent: MlDsaKeyPair;
-  /** Pays keeper buys (SPEC decision 14). */
+  /** Pays keeper buys. */
   feePayer: FeePayer;
   /** `null` runs the fixed rule only (no model configured on this network). */
   anthropic: Anthropic | null;

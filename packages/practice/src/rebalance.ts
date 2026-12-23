@@ -1,5 +1,5 @@
 /**
- * The practice pool's rebalancer (SPEC 3.7, testnet only). Keeper buys push
+ * The practice pool's rebalancer. Keeper buys push
  * the pUSTRY price up, sales by visitors push it down; the rebalancer trades
  * the pool back to the target, which is the USTRY NAV read from mainnet. It
  * trades with its own testnet inventory (play money) and only on the

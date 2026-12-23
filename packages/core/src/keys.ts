@@ -2,7 +2,7 @@
  * Camp keys. One 32-byte seed per camp, shown to the user as 24 words
  * (BIP-39 English wordlist, used only as an encoding of the 32 bytes).
  * Every key comes from the seed with HKDF-SHA256 and a domain-separated
- * label (SPEC 3.8, decision 27):
+ * label:
  *
  *   HKDF(seed, "bondfire/v1/" || network || "/ml-dsa")        owner ML-DSA-65 key seed
  *   HKDF(seed, "bondfire/v1/" || network || "/lms")           LMS I (16) || SEED (32)

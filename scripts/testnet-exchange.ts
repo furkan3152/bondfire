@@ -1,6 +1,6 @@
 /**
- * Creates the labelled testnet "exchange" that receives a take-out (SPEC 5.4,
- * step 6): a friendbot-funded account that sets SEP-29
+ * Creates the labelled testnet "exchange" that receives a take-out:
+ * a friendbot-funded account that sets SEP-29
  * `config.memo_required`, so a send without a memo is refused by wallets
  * and Horizon's memo check. Records it in config/testnet.json.
  *

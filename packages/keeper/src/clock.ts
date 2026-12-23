@@ -1,5 +1,5 @@
 /**
- * The keeper's clock, from chain data only (SPEC 3.7, step 3).
+ * The keeper's clock, from chain data only.
  *
  * `waiting = now - max(T_fuel, T_allow)`: how long a buy of at least
  * `MIN_BUY` has been both funded and allowed. A term that cannot be found

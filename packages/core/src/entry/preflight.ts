@@ -1,5 +1,5 @@
 /**
- * The owner pre-flight of SPEC 3.5 step 4 (I20): before any LMS leaf is
+ * The owner pre-flight: before any LMS leaf is
  * used, the recording-mode simulation must have passed, the entry
  * account's available XLM must cover the fee and any new reserve, and every
  * destination trustline must exist and be authorized. If any check fails,
@@ -21,7 +21,7 @@ const xlmUp = (stroops: bigint): string =>
   toDecimal(ceilDiv(stroops, 100_000n) * 100_000n).slice(0, -5);
 
 /**
- * The pre-flight refused. `message` is the one-line error of SPEC 5.2; nothing was signed.
+ * The pre-flight refused. `message` is the one-line error the app shows; nothing was signed.
  * For a `fee` refusal, `missing` is how much XLM the entry account lacks and
  * `needed` what it must have above its reserve, in stroops.
  */

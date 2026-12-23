@@ -1,5 +1,5 @@
 /**
- * Keeper constants (SPEC, conventions and section 3.7). Amounts are USDC
+ * Keeper constants. Amounts are USDC
  * base units (7 decimals); times are seconds.
  */
 import { LEDGER_SECONDS } from "@bondfire/core/entry";
@@ -36,12 +36,12 @@ export const SWAP_IN_LEDGER = 5214;
 export const QUOTE_SLIPPAGE_BPS = 50n;
 /**
  * The model when neither `KEEPER_MODEL` nor `keeper.model` in
- * `config/<network>.json` names one; one model only (SPEC 3.7).
+ * `config/<network>.json` names one; one model only.
  */
 export const DEFAULT_MODEL = "claude-haiku-5-5";
 /** Tool rounds per decision. */
 export const MAX_TOOL_ROUNDS = 4;
 /** Tool calls answered per round; there are four tools. */
 export const MAX_TOOL_CALLS_PER_ROUND = 4;
-/** Planning value until the first measured call (SPEC 3.7). */
+/** Planning value until the first measured call. */
 export const MODEL_TIMEOUT_MS = 30_000;

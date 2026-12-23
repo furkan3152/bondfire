@@ -1,5 +1,5 @@
 /**
- * NAV freshness (SPEC decision 20, threat row 29): a RedStone reading that
+ * NAV freshness: a RedStone reading that
  * is older than `NAV_MAX_AGE`, zero, negative or ahead of the clock counts
  * as unavailable. The entry wallet then values the camp at
  * max(pool quote, last good NAV) and runs no sale without a tap; only a

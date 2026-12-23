@@ -79,7 +79,7 @@ import { checkedWasm, readWasmSums } from "./wasm-sums.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 
-// Pinned testnet and mainnet identifiers (SPEC 3.9, docs/DESIGN.md "Verified on day 0").
+// Pinned testnet and mainnet identifiers (docs/DESIGN.md "Verified on day 0").
 const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 const TESTNET_USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const TESTNET_AQUA_ISSUER = "GAHPYWLK6YRN7CVYZOO4H3VDRZ7PVF5UJGLZCSPAEIKJE2XSWF5LAGER";
@@ -88,7 +88,7 @@ const TESTNET_AQUARIUS_ROUTER = "CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3AD
 const UNIT = 10_000_000n; // 7 decimals
 const PUSTRY_SUPPLY = 1_000_000n * UNIT;
 const POOL_FEE_FRACTION = 30; // 0.30%, as the mainnet pool
-const MAX_WEEKLY_LIMIT = 100n * UNIT; // SPEC decision 12
+const MAX_WEEKLY_LIMIT = 100n * UNIT;
 const USDC_TARGET = 2_000n; // USDC per pool side, bought on the testnet DEX
 
 function deployerKey(): Keypair {

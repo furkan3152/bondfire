@@ -1,8 +1,8 @@
-# Render blueprint (SPEC decision 29). Secrets are declared with `sync: false`:
+# Render blueprint. Secrets are declared with `sync: false`:
 # their names live here, their values only in Render's secret store.
 # The mainnet service has its own blueprint, render.mainnet.yaml.
 #
-# One testnet web service (SPEC 3.7, "Testnet service"): it serves the
+# One testnet web service: it serves the
 # testnet build of the web app, the practice routes and /healthz, and runs
 # the testnet keeper loop (every 15 minutes, rebalancing the practice pool
 # before each camp's turn) in
@@ -11,7 +11,7 @@
 # CHANNELS_API_KEY keeper buys are paid by the local fee account.
 #
 # Not finished: the testnet decision records are not published from here.
-# SPEC 3.7 has this service commit them to the testnet log repository with
+# The plan was to commit them to a testnet log repository with
 # DATA_DEPLOY_KEY; that checkout is not wired, so LOG_DIR is unset and the
 # records stay on the instance's disk, are lost on each deploy or restart,
 # and /healthz reports `records: "local"`.

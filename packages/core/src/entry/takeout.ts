@@ -1,5 +1,5 @@
 /**
- * Take out (decision 28, I15, I19) as pure planning steps.
+ * Take out as pure planning steps.
  *
  * `Take out` always moves money from the camp to the user's own entry
  * account: USTRY with one rule-0 signature, USDC fuel with another (a

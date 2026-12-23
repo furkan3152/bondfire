@@ -244,11 +244,11 @@ export function keeperOptions(
 }
 
 /**
- * Invariant I14 for what the fee payer was asked to sign: at most one swap
+ * What the fee payer was asked to sign: at most one swap
  * per camp, on the configured pool, from the camp, USDC to USTRY, with
  * MIN_BUY <= amount <= cap and out_min = max(guard floor, quote less 0.5%).
  */
-export function expectI14(calls: ContractCall[], caps: Record<string, bigint>): void {
+export function expectOneSwapInPlan(calls: ContractCall[], caps: Record<string, bigint>): void {
   const seen = new Set<string>();
   for (const call of calls) {
     expect(call.contract).toBe(cfg.pool);

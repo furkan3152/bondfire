@@ -1,5 +1,5 @@
 /**
- * The exit hold (decision 27, I18): conversion and sweep stay off while money
+ * The exit hold: conversion and sweep stay off while money
  * taken out of the camp waits in the entry wallet, so take-out proceeds are
  * never moved back into the camp or re-converted.
  *

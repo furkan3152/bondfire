@@ -1,5 +1,5 @@
 /**
- * Who pays for a keeper buy (SPEC decision 14, part b). The keeper hands a
+ * Who pays for a keeper buy. The keeper hands a
  * prepared camp call to a `FeePayer`; the payer never changes the call or
  * its signed auth entries, it only gets the transaction on chain.
  *
@@ -67,7 +67,7 @@ export class FallbackFeePayer implements FeePayer {
   }
 }
 
-/** The hosted Channels endpoints (SPEC decision 14). API keys are made by hand on the Channels site; this code never requests one. */
+/** The hosted Channels endpoints. API keys are made by hand on the Channels site; this code never requests one. */
 export const CHANNELS_URL = {
   testnet: "https://channels.openzeppelin.com/testnet",
   mainnet: "https://channels.openzeppelin.com",

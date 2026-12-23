@@ -1,6 +1,6 @@
 /**
  * Who decides for a camp this run, and what the fixed rule does
- * (SPEC 3.7, step 4 and "Rule path").
+ *.
  */
 import { MAX_MODEL_CALLS, MODEL_MIN_CAP } from "./constants.ts";
 

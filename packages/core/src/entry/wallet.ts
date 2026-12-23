@@ -1,5 +1,5 @@
 /**
- * The entry wallet's chain I/O (decisions 14, 27, 28): trustlines,
+ * The entry wallet's chain I/O: trustlines,
  * convert-and-sweep, owner calls under rule 0 paid by the entry account,
  * take-out into the entry account and sends to an exchange. Every decision
  * is taken by the pure rules of this folder; this class only reads the
@@ -650,7 +650,7 @@ export class EntryWallet {
   }
 
   /**
-   * The NAV when the feed answers with a fresh reading (decision 20), which
+   * The NAV when the feed answers with a fresh reading, which
    * is then kept as the last good NAV; null when it is unavailable.
    */
   private async currentNav(): Promise<bigint | null> {
@@ -864,7 +864,7 @@ export class EntryWallet {
 
   /**
    * An owner call under rule 0, paid by the entry account, with the
-   * pre-flight before any leaf and the pending-entry resubmission of SPEC 3.8.
+   * pre-flight before any leaf and the pending-entry resubmission.
    * @param needs trustlines the call's output needs in the entry account
    */
   async ownerCall(
@@ -1066,7 +1066,7 @@ export class EntryWallet {
     return c.method === "transfer" && c.args[1] === addr(this.owner.entry).toXdr("base64");
   }
 
-  /** NAV for the sale minimum: the RedStone feed on mainnet; none on testnet (SPEC 3.2, 28). */
+  /** NAV for the sale minimum: the RedStone feed on mainnet; none on testnet. */
   private async saleNav(): Promise<bigint | null> {
     if (this.config.network === "testnet") return null;
     return this.currentNav();
@@ -1182,7 +1182,7 @@ export class EntryWallet {
   }
 
   /**
-   * Take out what `plan` shows (decision 28): USTRY and USDC fuel from the
+   * Take out what `plan` shows: USTRY and USDC fuel from the
    * camp to the entry account, one rule-0 signature each, then with
    * `As USDC` the sale at or above the minimum the sheet showed. The exit
    * hold is set after each signature and before its submit, so the money
@@ -1521,8 +1521,8 @@ export class EntryWallet {
   }
 
   /**
-   * One classic transaction from the entry wallet to an exchange (decision
-   * 28, I19), available in every state. The memo is required unless
+   * One classic transaction from the entry wallet to an
+   * exchange, available in every state. The memo is required unless
    * `noMemo` was ticked or the destination is an M address; it is never
    * truncated, and Horizon's SEP-29 check refuses a memo-less send to an
    * account that requires one. Everything the entry wallet may send goes:

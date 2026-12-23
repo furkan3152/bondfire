@@ -1,5 +1,5 @@
 /**
- * The model decider (SPEC 3.7, step 5): one Claude conversation with four
+ * The model decider: one Claude conversation with four
  * read-only tools and a structured final answer. Every input the model sees
  * is a number, an enum or a ledger integer produced by our code; there is
  * no buy tool. The answer is validated by `validateAnswer` before anything
@@ -125,7 +125,7 @@ const TOOLS: Anthropic.Tool[] = [
 /**
  * What a failed tool call tells the model: one of these codes and nothing
  * else. RPC error text, exception messages and inputs never reach the
- * prompt (SPEC 3.7, prompt-injection surface).
+ * prompt.
  */
 export const TOOL_ERRORS = [
   "invalid_amount",

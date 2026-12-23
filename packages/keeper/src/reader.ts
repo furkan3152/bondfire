@@ -1,5 +1,5 @@
 /**
- * What the keeper reads from chain for one run (SPEC 3.7, steps 1-3). All
+ * What the keeper reads from chain for one run. All
  * reads are simulations or RPC queries; nothing here signs.
  */
 import { createHash } from "node:crypto";
@@ -42,13 +42,13 @@ export interface NetworkConfig {
   spendingLimit: string;
   swapGuard: string;
   pool: string;
-  /** sha256 of the pool wasm(s) the keeper trusts (threat row 14). */
+  /** sha256 of the pool wasm(s) the keeper trusts. */
   poolWasmHashes: string[];
   usdc: string;
   ustry: string;
   usdcIdx: number;
   ustryIdx: number;
-  /** sha256 of the published agent public key, hex (decision 13). */
+  /** sha256 of the published agent public key, hex. */
   agentKeyHash: string;
 }
 

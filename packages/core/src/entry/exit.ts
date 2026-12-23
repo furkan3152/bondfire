@@ -1,5 +1,5 @@
 /**
- * The options of `npm run exit` (SPEC 4.5, I19) as a pure parser, so every
+ * The options of `npm run exit` as a pure parser, so every
  * refusal is decided before the camp words are read or anything is signed.
  *
  *   npm run exit -- [--network testnet|mainnet] [--words-file <path>]
@@ -15,7 +15,7 @@
  *   testnet when neither names one ({@link exitNetwork}).
  * - By default every camp balance (USTRY, USDC, native XLM) goes to the
  *   user's own entry account under rule 0, paid by the entry account.
- * - `--to` continues as the classic send of decision 28: a memo is required
+ * - `--to` continues as a classic payment: a memo is required
  *   unless `--no-memo` is passed on purpose, an M address carries its own
  *   ID, and an account that sets SEP-29 `config.memo_required` refuses a
  *   memo-less send. `As XLM` is the default; `--as-usdc` sends USDC.

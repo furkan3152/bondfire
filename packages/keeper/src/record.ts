@@ -1,5 +1,5 @@
 /**
- * Decision records (SPEC 3.7 and decision 21): canonical JSON signed with
+ * Decision records: canonical JSON signed with
  * the network's ML-DSA-65 agent key. A record proves that the keeper key
  * signed these inputs and this decision; `decider` and `model_response` are
  * the operator's statement.
@@ -119,7 +119,7 @@ export function verifyRecord(signed: SignedRecord, agentPublicKey: Uint8Array): 
   );
 }
 
-/** The hash a published record is known by (check (c) of decision 21). */
+/** The hash a published record is known by. */
 export function recordHash(signed: SignedRecord): string {
   return toHex(sha256(new TextEncoder().encode(canonical(signed))));
 }

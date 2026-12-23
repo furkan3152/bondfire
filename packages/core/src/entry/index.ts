@@ -1,5 +1,5 @@
 /**
- * The entry wallet's rules (decisions 27 and 28) as pure functions, with no
+ * The entry wallet's rules as pure functions, with no
  * Stellar SDK import, so the web app can load them before the SDK. The
  * chain I/O that follows these rules is `EntryWallet` in `./wallet.ts`.
  */

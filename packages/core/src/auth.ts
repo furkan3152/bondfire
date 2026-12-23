@@ -1,5 +1,5 @@
 /**
- * Signing a camp's Soroban authorization entry (SPEC 3.5).
+ * Signing a camp's Soroban authorization entry.
  *
  * The host gives an account's `__check_auth` a 32-byte `signature_payload`,
  * the hash of the authorization entry. OpenZeppelin smart accounts then ask

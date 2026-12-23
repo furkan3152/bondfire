@@ -1,5 +1,5 @@
 /**
- * The testnet service (SPEC 3.7, `practice.<domain>`): the practice routes,
+ * The testnet service: the practice routes,
  * an in-process keeper loop (first a minute after start, then every 15
  * minutes) over every camp, with the rebalancer before each camp's turn and
  * after the run (loop.ts; there is no separate hourly rebalance).

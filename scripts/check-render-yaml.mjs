@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // render_yaml_secrets_not_synced: every secret in the Render blueprints is
-// declared by name only (SPEC 3.7, "Secrets"): `sync: false` for a secret a
+// declared by name only: `sync: false` for a secret a
 // person enters, `generateValue: true` for one Render makes and nobody sees.
 // The mainnet service also deploys a commit only when its checks pass.
 import { readFileSync } from "node:fs";

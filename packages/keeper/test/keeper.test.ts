@@ -294,7 +294,7 @@ describe("decision records", () => {
     expect(verifyRecord(tampered, agent.publicKey)).toBe(false);
   });
 
-  it("the log applies checks (b)-(d) of decision 21", () => {
+  it("the log checks each record before it is kept", () => {
     const log = new DecisionLog(mkdtempSync(join(tmpdir(), "bondfire-log-")), "testnet");
     const first = signRecord(sampleRecord(10), agent);
     expect(log.accepts(first, agent.publicKey, 20)).toBeNull();

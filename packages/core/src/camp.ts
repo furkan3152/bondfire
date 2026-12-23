@@ -3,7 +3,7 @@
  * deploying a camp, owner actions under rule 0 (ML-DSA-65 + LMS) and keeper
  * buys under the agent rules.
  *
- * Every Soroban call follows SPEC 3.5: simulate in recording mode, compare
+ * Every Soroban call follows the same steps: simulate in recording mode, compare
  * the camp's recorded authorization with the call and sign an entry built
  * here ({@link campAuthEntry}), simulate again in enforce mode with the
  * signed entry (so `__check_auth` is metered), assemble, sign the envelope
@@ -48,7 +48,7 @@ import { mlDsaKeyHash, mlDsaSigData, type MlDsaKeyPair } from "./keys.ts";
 import { signatureLeaf, type LmsKey } from "./lms.ts";
 import { addr, bytes, i128, u128, u32, vec } from "./scval.ts";
 
-/** Ledgers an owner's signed entry stays valid (SPEC 3.5). */
+/** Ledgers an owner's signed entry stays valid. */
 export const OWNER_AUTH_LEDGERS = 36;
 /** Domain of the proof-of-possession message (vault `POP_DOMAIN`). */
 const POP_DOMAIN = new TextEncoder().encode("bondfire/v1/pop");

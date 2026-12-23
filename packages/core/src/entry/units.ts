@@ -1,5 +1,5 @@
 /**
- * Integer amounts of the entry wallet (SPEC conventions): every amount is a
+ * Integer amounts of the entry wallet: every amount is a
  * bigint in base units with 7 decimals (XLM, USDC and USTRY alike). No
  * floats on any money path.
  */

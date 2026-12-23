@@ -1,5 +1,5 @@
 /**
- * Convert and sweep (decision 27, I18), as pure planning steps:
+ * Convert and sweep, as pure planning steps:
  *
  * 1. A classic `PathPaymentStrictSend` XLM -> USDC to the entry account
  *    itself, with `destMin` = the fresh strict-send quote less 1%, for only
@@ -17,8 +17,9 @@ import type { EntryNetwork } from "./funding.ts";
 import { UNIT, maxBig, minBig, percentOf } from "./units.ts";
 
 /**
- * The camp cap of the hackathon period (SPEC 4.3): 25 USD on mainnet until
- * one complete user cycle has been seen there, then 100. Testnet uses 100.
+ * The most the app moves into a camp: 25 USD on mainnet, where the
+ * contracts are new and not audited, and 100 on testnet. The app enforces
+ * it, not the contracts.
  */
 export const CAMP_CAP: Record<EntryNetwork, bigint> = {
   mainnet: 25n * UNIT,
@@ -153,9 +154,9 @@ export function planSweep(
 }
 
 /**
- * The explicit `Move $X into camp` (decision 27): moves at most the $X the
+ * The explicit `Move $X into camp`: moves at most the $X the
  * button showed, with no conversion before it, so XLM taken out of the camp
- * is never re-converted (I18).
+ * is never re-converted.
  */
 export function planConfirmedSweep(
   i: SweepInputs,

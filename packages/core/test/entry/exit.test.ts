@@ -88,7 +88,7 @@ describe("the network of an exit", () => {
   });
 });
 
-describe("npm run exit options (SPEC 4.5, I19)", () => {
+describe("npm run exit options", () => {
   it("exit_script_exchange_send_requires_memo", () => {
     expect(PRACTICE_EXCHANGE.label).toMatch(/memo required/);
     // No memo and no --no-memo: refused before the words are read.

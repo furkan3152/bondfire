@@ -1,5 +1,5 @@
 /**
- * The memo of a send to an exchange (decision 28, I19). A memo is required
+ * The memo of a send to an exchange. A memo is required
  * unless the user ticked `My exchange gives no memo` on purpose, or the
  * destination is a muxed M address that carries its own ID. Digits that fit
  * a uint64 become an ID memo; anything else is a text memo of at most 28
@@ -15,7 +15,7 @@ export type ExchangeMemo =
 
 export type MemoRefusal = "missing" | "tooLong" | "muxedHasId" | "required";
 
-/** A refused memo. `message` is the one-line error of SPEC 5.2; nothing was sent. */
+/** A refused memo. `message` is the one-line error the app shows; nothing was sent. */
 export class MemoError extends Error {
   constructor(
     readonly reason: MemoRefusal,
@@ -76,7 +76,7 @@ export function memoRequiredFromData(data: Readonly<Record<string, string>> | un
 
 /**
  * Refuses a memo-less send to an account that requires a memo, even when
- * `My exchange gives no memo` was ticked (I19). An M address carries its own
+ * `My exchange gives no memo` was ticked. An M address carries its own
  * ID and passes.
  */
 export function checkMemoRequired(memo: ExchangeMemo, muxed: boolean, required: boolean): void {

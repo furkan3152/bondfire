@@ -48,7 +48,7 @@ const sweepIn = (token: number) =>
   op(token, { asset_balance_changes: [{ type: "transfer", from: ENTRY, to: CAMP }] });
 const sendOut = (token: number) => op(token, { type: "payment", from: ENTRY, to: "GEXCHANGE" });
 
-describe("conversion (decision 27, step 1)", () => {
+describe("conversion", () => {
   it("conversion_refuses_quote_below_dest_min", () => {
     // destMin is the quote less 1%, in integers, rounded down.
     expect(destMinFromQuote(250_000_000n)).toBe(247_500_000n);
@@ -95,7 +95,7 @@ describe("conversion (decision 27, step 1)", () => {
   });
 });
 
-describe("sweep (decision 27, step 2; I18)", () => {
+describe("sweep", () => {
   it("sweep_respects_cap", () => {
     expect(sweep(ok({ campValue: 20n * UNIT, entryUsdc: 30n * UNIT }))).toEqual({
       asset: "usdc",
@@ -172,7 +172,7 @@ describe("sweep (decision 27, step 2; I18)", () => {
   });
 });
 
-describe("exit hold (decision 27, I18)", () => {
+describe("exit hold", () => {
   it("sweep_never_returns_takeout_proceeds", () => {
     // Swept in at 10, taken out at 20: held until a send or an explicit move.
     const ev = holdEvidenceFromOperations([sweepIn(10), campOut(20)], ENTRY, CAMP);

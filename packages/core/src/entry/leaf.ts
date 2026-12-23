@@ -1,5 +1,5 @@
 /**
- * The LMS leaf rule of the owner app (SPEC 3.8, I11, I20, threat row 9),
+ * The LMS leaf rule of the owner app,
  * as pure functions over the on-chain mark (`lms_next_leaf`), the local
  * counter (the highest leaf handed to a signature, persisted before the
  * signature leaves the key worker) and the pending signed entry.
@@ -55,7 +55,7 @@ export const LMS_MAX_JUMP = 16;
 /** The restore gap: `4 + random(0..RESTORE_GAP_SPREAD - 1)`. */
 export const RESTORE_GAP_BASE = 4;
 export const RESTORE_GAP_SPREAD = 12;
-/** From this leaf the shield shows cracks and Take out warns (SPEC 3.8). */
+/** From this leaf the shield in the app shows cracks: the key is close to its last signatures. */
 export const LMS_LOW_LEAF_WARNING = 900;
 
 /** The highest leaf the vault accepts for the mark `mark` (vault `check_lms_leaf`). */

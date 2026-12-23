@@ -19,7 +19,7 @@ const refusal = (fn: () => unknown): MemoError => {
   throw new Error("expected a MemoError");
 };
 
-describe("exchange memo (decision 28, I19)", () => {
+describe("exchange memo", () => {
   it("exchange_send_without_memo_needs_explicit_box", () => {
     const missing = refusal(() => parseExchangeMemo("", false, false));
     expect(missing.reason).toBe("missing");

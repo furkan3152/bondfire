@@ -38,7 +38,7 @@ const account = (over: Partial<EntryAccount> = {}): EntryAccount => ({
   ...over,
 });
 
-describe("take-out sale minimum (decision 28, I15)", () => {
+describe("take-out sale minimum", () => {
   it("is max(NAV x 0.995, quote x 0.995) on mainnet, in integers rounded down", () => {
     expect(saleFloor(1_000_000n)).toBe(995_000n);
     expect(saleFloor(1_999n)).toBe(1_989n);
@@ -112,7 +112,7 @@ describe("take-out sale minimum (decision 28, I15)", () => {
   });
 });
 
-describe("take-out plan (decision 28)", () => {
+describe("take-out plan", () => {
   const minimum = saleMinimum("testnet", 5n * UNIT, 5n * UNIT, null);
 
   it("takeout_usdc_uses_one_leaf", () => {
@@ -190,7 +190,7 @@ describe("pre-flight with a separate fee source (npm run exit --fee-source)", ()
   });
 });
 
-describe("send to exchange (decision 28)", () => {
+describe("send to exchange", () => {
   it("entry_funds_sendable_to_exchange_before_grant: XLM above reserve and float, in every state", () => {
     // Before deploy: no trustline yet, only XLM from the exchange.
     const fresh = account({ xlm: 9n * UNIT, subentries: 0, trustlines: [] });

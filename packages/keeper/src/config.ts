@@ -115,7 +115,7 @@ export function agentFromSecret(secretHex: string, cfg: KeeperConfig): MlDsaKeyP
 }
 
 /**
- * The reference price (SPEC 3.7, `get_nav`). Mainnet: the RedStone NAV and
+ * The reference price. Mainnet: the RedStone NAV and
  * its age. Testnet: no USTRY feed exists, so the reference is the practice
  * pool's rebalancer target, which is the mainnet NAV, and `nav` is null.
  */

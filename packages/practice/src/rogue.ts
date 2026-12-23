@@ -1,5 +1,5 @@
 /**
- * Rogue keeper (SPEC 5.4 and 6.5): five requests outside the keeper's pass,
+ * Rogue keeper: five requests outside the keeper's pass,
  * signed with the keeper's own key. Each must be refused by the contracts;
  * the result names the contract error. The requests are simulated in
  * enforce mode, so the camp's `__check_auth` runs exactly as it would on

@@ -1,6 +1,6 @@
 /**
  * The decision log on disk: one JSONL file per camp under
- * `<dir>/<network>/<camp>.jsonl` (decision 21). The directory is a checkout
+ * `<dir>/<network>/<camp>.jsonl`. The directory is a checkout
  * of the network's log branch; `publish` commits the run's records in one
  * commit and pushes. A failed push is retried on the next run and never
  * blocks or repeats a buy.
@@ -62,8 +62,8 @@ export class DecisionLog {
   }
 
   /**
-   * Checks (b)-(d) of decision 21 for one new record; (a), the on-chain
-   * key hash, is checked by the caller before it signs.
+   * The off-chain checks for one new record; the on-chain
+   * key hash is checked by the caller before it signs.
    */
   accepts(signed: SignedRecord, agentPublicKey: Uint8Array, currentLedger: number): string | null {
     if (!verifyRecord(signed, agentPublicKey)) return "signature";

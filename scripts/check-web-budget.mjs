@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // owner_app_shell_under_150kb: the first-load JavaScript and CSS of the owner
 // app (the entry chunk, its static imports and the stylesheet) stay under
-// 150 KB gzip (SPEC 5.3). The SDK, the sheets and the key worker load later.
+// 150 KB gzip. The SDK, the sheets and the key worker load later.
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
@@ -21,7 +21,7 @@ while (queue.length > 0) {
     queue.push(`assets/${m[1]}`);
 }
 // owner_bundle_has_no_wallets_kit: nothing the owner app can load (static or
-// dynamic imports, workers) contains Stellar Wallets Kit (SPEC 3.7).
+// dynamic imports, workers) contains Stellar Wallets Kit.
 const reachable = new Set();
 const todo = [...first];
 while (todo.length > 0) {

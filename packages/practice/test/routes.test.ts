@@ -1,5 +1,5 @@
 /**
- * The keeper routes' shared path (`Buy by rule now`, SPEC 5.4 step 4):
+ * The keeper routes' shared path (`Buy by rule now`):
  * `is_vault`, the per-IP limit, the one serial queue and the reply shape
  * the web app reads. The chain and the keeper run are test doubles here;
  * the keeper's rule path itself is tested in packages/keeper.

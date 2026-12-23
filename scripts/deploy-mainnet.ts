@@ -30,7 +30,7 @@ const SECRET_FILE = join(homedir(), ".config", "bondfire", "mainnet-deployer.sec
 const STROOPS = 10_000_000n;
 /** XLM the deployer account must keep: its minimum balance (2 x 0.5 XLM). */
 const DEPLOYER_MIN_BALANCE = STROOPS;
-/** The weekly-limit ceiling every camp's factory enforces (SPEC decision 12): 100 USDC. */
+/** The weekly-limit ceiling every camp's factory enforces: 100 USDC. */
 const MAX_WEEKLY_LIMIT = 100n * STROOPS;
 /** ML-DSA-65 public key length in bytes. */
 const MLDSA65_PUBLIC_KEY_BYTES = 1952;

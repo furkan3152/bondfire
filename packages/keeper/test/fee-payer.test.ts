@@ -1,4 +1,4 @@
-/** Fee payers for keeper buys (SPEC decision 14, 6.4 "Fee payer"). No live service is called. */
+/** Fee payers for keeper buys. No live service is called. */
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
