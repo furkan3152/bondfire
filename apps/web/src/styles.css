@@ -353,6 +353,7 @@ button:disabled {
   font-size: var(--f1);
   /* A narrow phone wraps it inside the 16px gutter instead of running off the screen. */
   white-space: normal;
+  text-wrap: balance;
   max-width: calc(100vw - 32px);
   margin-inline: auto;
 }

@@ -3,9 +3,8 @@
  * an integer number of device pixels, so every sprite sits on the same
  * grid. The scene fills the whole screen, sky to the top edge and snow to
  * the bottom edge. Phone: sheets rise from below while the camera lifts the
- * fire and both lanterns above them. Desktop: dark foreground pines stand
- * flush with the left and right edges; sheets open in a side panel and the
- * camera moves the fire clear of it.
+ * fire and both lanterns above them. Desktop: sheets open in a side
+ * panel and the camera moves the fire clear of it.
  *
  * The page's text sits on a text grid that divides the scene grid exactly
  * (one scene pixel is `m` x `m` text pixels), set by the CSS variables this
@@ -16,8 +15,6 @@
 import {
   P,
   R,
-  bigPine,
-  bigPineHalf,
   cabin,
   dz,
   ease,
@@ -133,38 +130,6 @@ function estimateText(mode: Mode, port: boolean): { w: number; h: number; gap: n
   return { w: 130, h: 73, gap: 1 };
 }
 
-interface Pine {
-  cx: number;
-  b: number;
-  h: number;
-  s: number;
-}
-
-/**
- * The two foreground pines of a wide screen: trunk x, base row, height and
- * width scale. Under 214 pixels wide (narrower than 1280 x 720) they slim
- * down so the camp keeps its room; on a short screen (a phone on its side)
- * their trunks also stand 14 pixels further out, past the screen edges.
- */
-function pines(W: number, H: number): readonly [Pine, Pine] {
-  const s = Math.min(1, W / 214);
-  const out = H < 100 ? 14 : 0;
-  return [
-    { cx: 4 - out, b: H + 6, h: Math.round(H * 1.5), s },
-    { cx: W - 5 + out, b: H + 6, h: Math.round(H * 1.4), s },
-  ];
-}
-
-/** The widest half-width of a pine over rows y0..y1. */
-function pineReach(p: Pine, y0: number, y1: number): number {
-  let r = 0;
-  for (let y = y0; y <= y1; y++) {
-    const k = y - (p.b - p.h);
-    if (k >= 0 && k < p.h) r = Math.max(r, bigPineHalf(p.h, k, p.s));
-  }
-  return r;
-}
-
 export function computeLayout(
   vw: number,
   vh: number,
@@ -244,23 +209,21 @@ export function computeLayout(
   L.cabinBase = L.hz + (port ? 16 : 15);
   L.treeBase = L.hz + (port ? 25 : 24);
   if (!port) {
-    // On a narrower wide screen the foreground pines reach into the camp: the
-    // cabin (its roof eave 4 pixels left of the wall) and the tree (half-width
-    // 0.3 of its height) move inward to stay clear of them by 2 pixels. The
-    // cabin and its woodshed (59 pixels) still end 12 pixels left of the fire.
-    // On a short screen the cabin stands as low as the fire, so the woodshed
-    // ends 28 pixels left of it, clear of the lantern, the keeper and the
-    // glow. Under 180 pixels wide (a small phone on its side) the lanterns
-    // stand 22 pixels out, as on a phone, and the woodshed ends 26 pixels
-    // left of the fire; the cabin's left end may then leave the screen.
-    const [pl, pr] = pines(W, H);
-    const clear = pl.cx + pineReach(pl, L.cabinBase - 34, L.cabinBase + 1) + 7;
+    // On a narrower wide screen the cabin (its roof eave 4 pixels left of the
+    // wall) and the tree (half-width 0.3 of its height) move inward to stay on
+    // the screen. The cabin and its woodshed (59 pixels) still end 12 pixels
+    // left of the fire. On a short screen the cabin stands as low as the fire,
+    // so the woodshed ends 28 pixels left of it, clear of the lantern, the
+    // keeper and the glow. Under 180 pixels wide (a small phone on its side)
+    // the lanterns stand 22 pixels out, as on a phone, and the woodshed ends
+    // 26 pixels left of the fire; the cabin's left end may then leave the screen.
+    const clear = 7;
     const narrow = L.short && W < 180;
     if (narrow) L.lanDx = 22;
     const near = narrow ? fx - 85 : L.short ? fx - 87 : fx - 71;
     L.cabinX = Math.max(L.cabinX, Math.min(clear, near));
     const tw = Math.round(L.treeH * 0.3);
-    L.treeX = Math.min(L.treeX, pr.cx - pineReach(pr, L.treeBase - L.treeH, L.treeBase) - tw - 3);
+    L.treeX = Math.min(L.treeX, W - tw - 4);
   }
   L.lanBase = L.fb + 15;
   L.sack = { x: fx + (port ? 31 : 38), b: L.fb + (port ? 20 : 17) };
@@ -380,7 +343,6 @@ export class Scene {
     sky: HTMLCanvasElement;
     mtn: HTMLCanvasElement;
     gr: HTMLCanvasElement;
-    fg: HTMLCanvasElement;
     ob: HTMLCanvasElement;
   } | null = null;
   private lights: Light[] = [];
@@ -575,9 +537,9 @@ export class Scene {
       "--plh": L.plank.h,
       "--skx": L.sack.x - 8,
       "--sky": L.sack.b - 12,
-      // `Rejected`: above the tallest flame, clear of the foreground pines and the side panel.
+      // `Rejected`: above the tallest flame, and under the numbers a wide screen keeps showing.
       "--rx": L.fx,
-      "--ry": L.fb - 33,
+      "--ry": L.port ? L.fb - 33 : Math.max(L.fb - 33, L.text.y + L.text.h + 12),
       "--px": L.panel.x,
       "--py": L.panel.y,
       "--pw": L.panel.w,
@@ -723,15 +685,8 @@ export class Scene {
       if (y % 6 === 0) R(q, P.mtn, cx + ((y / 6) % 2 ? 2 : -2), y);
     }
 
-    const [fg, f] = layer(LW, LH);
-    if (!L.port) {
-      // Taller than the screen, so only their lower, wider tiers show: every
-      // row of each pine is wider than its distance from the edge, so the
-      // pines cover both edges from the top of the screen to the bottom.
-      for (const p of pines(L.W, L.H)) bigPine(f, p.cx, p.b, p.h, p.s);
-    }
     const [ob] = layer(LW, LH);
-    this.layers = { sky, mtn, gr, fg, ob };
+    this.layers = { sky, mtn, gr, ob };
     this.buildObjects();
   }
 
@@ -741,6 +696,17 @@ export class Scene {
     const o = this.layers.ob.getContext("2d");
     if (!o) return;
     o.clearRect(0, 0, this.layers.ob.width, this.layers.ob.height);
+    if (!L.port) {
+      // The wood starts at both edges of a wide screen, behind the cabin and the tree.
+      for (const [x, down, size] of [
+        [L.W + 15, 8, 0.6],
+        [L.W - 3, 8, 0.62],
+        [L.W + 7, 19, 0.86],
+        [8, 7, 0.58],
+        [-3, 17, 0.84],
+      ] as const)
+        tree(o, x, L.hz + down, Math.round(L.treeH * size));
+    }
     cabin(o, L.cabinX, L.cabinBase);
     const tr = tree(o, L.treeX, L.treeBase, L.treeH);
     this.lights = tr.lights;
@@ -837,8 +803,6 @@ export class Scene {
     this.rogue(t);
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.snow(t, true);
-    // The foreground pines frame the screen edges and stay put while the camera moves.
-    this.blit(layers.fg, 0, 1);
     g.setTransform(1, 0, 0, 1, 0, 0);
     if (home && this.icons.length > 0) this.drawPlank();
   }
