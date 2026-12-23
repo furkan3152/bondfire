@@ -18,7 +18,7 @@ export default defineConfig({
     trace: "off",
     acceptDownloads: true,
   },
-  // The phone layout and the full-bleed desktop scene (side-panel sheets).
+  // One column on a phone; the camp and the desk side by side on a desktop.
   projects: [
     { name: "pixel-7", use: { ...devices["Pixel 7"] } },
     { name: "desktop", use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },

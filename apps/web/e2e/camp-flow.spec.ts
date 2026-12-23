@@ -50,10 +50,12 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
 
   await page.goto("/");
   await expect(page.getByText("A little into US Treasuries, every week.")).toBeVisible();
-  // The story in one line, and the fine print names the stand-in and who decides.
+  // The story in two lines, and the terms name the stand-in and who decides.
+  await expect(page.getByText("A bot buys for you.", { exact: true })).toBeVisible();
   await expect(
-    page.getByText("A bot buys for you. Only you can take money out, with two post-quantum keys."),
+    page.getByText("Only you can take money out, with two post-quantum keys."),
   ).toBeVisible();
+  await expect(page.getByText("New and not audited.")).toBeVisible();
   await expect(page.getByText(/the bond is pUSTRY, a practice stand-in/)).toBeAttached();
   if (practice)
     await expect(page.getByText(/Here the bot (asks|runs its fixed rule)/)).toBeAttached();
@@ -151,7 +153,7 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   ).toBeVisible();
 
   // The gift page for this camp: its own page, no keys, wallets labelled honestly.
-  const campHref = await page.locator(".numbers .big").getAttribute("href");
+  const campHref = await page.locator(".numbers a.big").getAttribute("href");
   const camp = /C[A-Z2-7]{55}/.exec(campHref ?? "")?.[0];
   expect(camp).toBeTruthy();
   const gift = await page.context().newPage();

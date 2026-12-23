@@ -1012,7 +1012,7 @@ dialog.sheet :focus-visible {
 /* The game screen. */
 .window {
   position: relative;
-  height: clamp(var(--u) * 174, 100svh - var(--u) * 94, var(--u) * 216);
+  height: clamp(var(--u) * 150, 100svh - var(--u) * 94, var(--u) * 216);
   background: var(--bar);
 }
 .view {
@@ -1119,6 +1119,12 @@ dialog.sheet :focus-visible {
   color: var(--cream);
   text-decoration: none;
 }
+/* The whole plate opens the account on the explorer. */
+.plate a.big::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
 .plate a.big:hover {
   color: var(--gold);
 }
@@ -1133,7 +1139,7 @@ dialog.sheet :focus-visible {
 /* The desk: a beam over sheets of parchment, and the three actions under them. */
 .desk {
   position: relative;
-  min-height: calc(var(--u) * 170);
+  container-type: inline-size;
 }
 .desk-in {
   position: absolute;
@@ -1158,6 +1164,7 @@ dialog.sheet :focus-visible {
 }
 .beam h2 {
   flex: 1;
+  min-width: 0;
   font-size: var(--fh);
   line-height: 1.1;
   text-shadow: 0 var(--t) 0 var(--line);
@@ -1177,6 +1184,7 @@ dialog.sheet :focus-visible {
     inset 0 0 0 var(--u) var(--gold);
 }
 .menu-button {
+  flex: none;
   display: grid;
   place-items: center;
   width: 48px;
@@ -1185,6 +1193,17 @@ dialog.sheet :focus-visible {
 .menu-button:hover .pix,
 .menu-button[aria-expanded="true"] .pix {
   filter: brightness(1.25);
+}
+/* A narrow desk: the head's words take two lines before the menu leaves the beam. */
+@container (max-width: 350px) {
+  .beam {
+    gap: calc(var(--u) * 2);
+    padding-left: calc(var(--u) * 5);
+  }
+  .desk-page .beam h2 {
+    font-size: var(--f1);
+    white-space: normal;
+  }
 }
 .notes {
   gap: calc(var(--u) * 6);
@@ -1315,6 +1334,11 @@ dialog.sheet :focus-visible {
 .desk-page dialog :focus-visible {
   outline-color: #1f3f9e;
 }
+/* On a wooden head the blue would not show. */
+.desk-page .first-run .sheet-head :focus-visible,
+.desk-page dialog.signsheet .sheet-head :focus-visible {
+  outline-color: var(--gold);
+}
 .place {
   flex: 1;
   min-height: 0;
@@ -1412,6 +1436,7 @@ dialog.sheet :focus-visible {
   top: var(--dy);
   width: var(--dw);
   height: var(--dh);
+  max-height: max(100svh - max(var(--dy), 0px) - var(--u) * 2, 240px);
   border: 0;
   background: var(--parch) var(--tx-paper) 0 0 / calc(var(--u) * 64) calc(var(--u) * 64);
   image-rendering: pixelated;
@@ -1515,6 +1540,9 @@ dialog.sheet :focus-visible {
   padding: calc(var(--u) * 4) calc(var(--u) * 5);
   background: var(--field);
   box-shadow: inset 0 0 0 var(--u) var(--parchS);
+}
+.desk-page .card.risk {
+  padding-left: calc(var(--u) * 11);
 }
 .desk-page .chips,
 .desk-page .choice .chips,
@@ -1792,6 +1820,74 @@ dialog.sheet :focus-visible {
   color: var(--snL);
 }
 
+/* Two columns with little room for them: the plates give their pictures to the words. */
+@media (min-width: 640px) and (max-width: 1099px) {
+  .plate {
+    justify-content: center;
+    padding-inline: var(--u);
+    text-align: center;
+  }
+  .plate > .pix {
+    display: none;
+  }
+  .plate .big {
+    font-size: var(--f1);
+  }
+}
+/* A low window, such as a small laptop's or a phone on its side: less wall, more camp. */
+@media (min-width: 640px) and (max-height: 740px) {
+  .desk-page {
+    --sp: 2px;
+  }
+  .page > :not(.night) {
+    padding-inline: calc(var(--u) * 5);
+  }
+  .places {
+    gap: calc(var(--u) * 8);
+    padding-top: calc(var(--u) * 14);
+  }
+  .sign {
+    top: calc(var(--u) * -14);
+  }
+  .window {
+    height: clamp(var(--u) * 66, 100svh - var(--u) * 53, var(--u) * 216);
+  }
+  .plates,
+  .actions {
+    margin-top: calc(var(--u) * 9);
+  }
+  .plate,
+  .actions button {
+    height: calc(var(--u) * 26);
+  }
+  .note {
+    padding: calc(var(--u) * 6) calc(var(--u) * 8) calc(var(--u) * 5);
+  }
+  .note h3 {
+    margin-bottom: calc(var(--u) * 1);
+  }
+  .pitch {
+    padding: calc(var(--u) * 5) calc(var(--u) * 7) calc(var(--u) * 6);
+  }
+  .pitch h2 {
+    font-size: calc(var(--t) * 13);
+  }
+  .welcome .paper {
+    gap: calc(var(--u) * 5);
+    padding: calc(var(--u) * 6) calc(var(--u) * 8) calc(var(--u) * 5);
+  }
+  /* The first screen and the first steps are as high as their words. */
+  .first-run .desk-in {
+    position: static;
+    min-height: 100%;
+  }
+}
+@media (min-width: 640px) and (max-width: 899px) and (max-height: 740px) {
+  .places {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 /* Room for wider lines in the two notes. */
 @media (min-width: 900px) and (min-height: 860px) {
   .note dl > div {
@@ -1808,7 +1904,7 @@ dialog.sheet :focus-visible {
 }
 
 /* One column: the camp on top, the desk under it. */
-@media (max-width: 899px) {
+@media (max-width: 639px), (max-width: 899px) and (min-height: 741px) {
   .page > :not(.night) {
     padding-inline: calc(var(--u) * 3);
   }
@@ -1824,7 +1920,7 @@ dialog.sheet :focus-visible {
     top: calc(var(--u) * -14);
   }
   .window {
-    height: clamp(230px, 66vw, 460px);
+    height: clamp(170px, min(66vw, 36svh), 460px);
   }
   .plates {
     gap: calc(var(--u) * 4);
@@ -1874,7 +1970,6 @@ dialog.sheet :focus-visible {
   .actions {
     gap: calc(var(--u) * 4);
     margin-top: 0;
-    order: -1;
     margin-bottom: calc(var(--u) * 9);
   }
   .desk-page .sheet-head {
@@ -1887,7 +1982,10 @@ dialog.sheet :focus-visible {
     padding-inline: calc(var(--u) * 5);
   }
   .pitch {
-    padding: calc(var(--u) * 7) calc(var(--u) * 6) calc(var(--u) * 8);
+    padding: calc(var(--u) * 6) calc(var(--u) * 6) calc(var(--u) * 7);
+  }
+  .pitch h2 {
+    font-size: calc(var(--t) * 13);
   }
   .welcome .paper {
     gap: calc(var(--u) * 6);
@@ -1934,8 +2032,24 @@ dialog.sheet :focus-visible {
     bottom: 0;
     width: auto;
     height: auto;
-    max-height: calc(100svh - 66vw - var(--u) * 20);
+    /* Never less than what a short sheet needs: what is signed is always in view. */
+    max-height: max(100svh - min(66vw, 460px) - var(--u) * 20, min(100svh - var(--u) * 4, 400px));
     animation: rise 0.4s steps(8) both;
+  }
+}
+/* The smallest phones: the boards give way to their words. */
+@media (max-width: 345px) {
+  .plates,
+  .actions {
+    gap: calc(var(--u) * 3);
+  }
+  .plate .big.date {
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .actions button {
+    height: auto;
+    min-height: calc(var(--u) * 28);
   }
 }
 

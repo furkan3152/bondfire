@@ -29,6 +29,7 @@ import { FUNDING_MIN, type CampView } from "./chain/constants.ts";
 import { BOND, DEPLOYMENT, EXPLORER, NETWORK, OTHER_SITE, PRACTICE } from "./env.ts";
 import type { Scene, SceneState } from "./scene/scene.ts";
 import { CampExistsError, loadCamp, saveCamp, storedSeedIs, unlock } from "./store/secure.ts";
+import { isOneColumn, useOneColumn } from "./ui/columns.ts";
 import {
   CopyButton,
   DeskContext,
@@ -498,8 +499,27 @@ export function App() {
   // On a phone the desk is under the camp: an action that opens goes to the top of the screen.
   useEffect(() => {
     if (phase !== "home" || sheet === null) return;
-    if (window.matchMedia("(max-width: 899px)").matches) desk.current?.scrollIntoView();
+    if (isOneColumn()) desk.current?.scrollIntoView();
   }, [phase, sheet]);
+
+  // What opened a sheet from the desk's own paper is gone when the sheet closes (the paper was
+  // redrawn): the focus then goes to the board of that action, or on the first screen to its button.
+  const shown = phase === "risk" ? "risk" : sheet;
+  const lastShown = useRef(shown);
+  useEffect(() => {
+    const was = lastShown.current;
+    lastShown.current = shown;
+    if (was === null || shown !== null) return;
+    const back =
+      was === "risk" ? ".start" : was === "send" ? "#entry-wallet" : `[data-part="${was}"]`;
+    const timer = window.setTimeout(() => {
+      if (document.activeElement === document.body)
+        desk.current?.querySelector<HTMLElement>(back)?.focus({ preventScroll: true });
+    }, 50);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [shown]);
 
   /** Opens a sheet; a tap after a failed load tries again, so its error line goes. */
   function openSheet(name: SheetName) {
@@ -807,9 +827,23 @@ export function App() {
     sweepEnded !== camp &&
     !tookOut.current &&
     stored(`bondfire:swept:${camp}`) === 0;
+  const oneColumn = useOneColumn();
   /** The action or the menu that is open on the desk. */
   const open: DeskPart | null =
     !sheetOpen || sheet === null ? null : sheet === "send" ? "takeout" : sheet;
+  // Under the number plates on a phone, under the desk's sheets beside the camp.
+  const actions = home && (
+    <Actions
+      t={t}
+      open={open}
+      disabled={{
+        wood: !view || sheetBusy,
+        pass: !view?.campExists || sheetBusy,
+        takeout: !view || sheetBusy,
+      }}
+      onOpen={openSheet}
+    />
+  );
   const common =
     chain && camp && view
       ? {
@@ -892,6 +926,7 @@ export function App() {
                   onOpen={(f) => void openFile(f, true)}
                 />
               )}
+              {oneColumn && actions}
               {home && (
                 <DeskHead
                   t={t}
@@ -1076,18 +1111,7 @@ export function App() {
                   </DeskContext>
                 </div>
               )}
-              {home && (
-                <Actions
-                  t={t}
-                  open={open}
-                  disabled={{
-                    wood: !view || sheetBusy,
-                    pass: !view?.campExists || sheetBusy,
-                    takeout: !view || sheetBusy,
-                  }}
-                  onOpen={openSheet}
-                />
-              )}
+              {!oneColumn && actions}
             </div>
           </div>
         </div>

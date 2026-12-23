@@ -13,6 +13,7 @@ import { ledgerDate } from "@bondfire/core/entry";
 import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/decode.ts";
 import { P } from "../scene/art.ts";
 import type { KeyWorker } from "../worker/client.ts";
+import { isOneColumn } from "./columns.ts";
 import { PixelIcon, WithAddresses, fullDate, priceCap, short, usd } from "./common.tsx";
 import { planText } from "./plan.ts";
 import type { T } from "./strings.ts";
@@ -81,7 +82,7 @@ function SignSheet(props: {
     const d = ref.current;
     if (d && !d.open) d.showModal();
     // On a phone the lanterns show above the signing sheet, so the page goes up to the camp.
-    if (window.matchMedia("(max-width: 899px)").matches) window.scrollTo(0, 0);
+    if (isOneColumn()) window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {

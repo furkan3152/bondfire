@@ -167,6 +167,7 @@ export function DeskHead(props: {
       <button
         type="button"
         className="menu-button"
+        data-part="menu"
         aria-label={t.menu}
         aria-expanded={props.menuOpen}
         disabled={props.disabled}
@@ -198,6 +199,7 @@ export function Actions(props: {
         <button
           key={part}
           type="button"
+          data-part={part}
           aria-current={props.open === part ? "true" : undefined}
           disabled={props.disabled[part] === true}
           onClick={() => {
