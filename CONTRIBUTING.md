@@ -26,7 +26,7 @@ Nothing that ships may be canned, simulated, hard-coded or a placeholder: no fak
 
 - Strict compiler flags from `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) and typescript-eslint `strictTypeChecked`.
 - Amounts are `bigint` in base units; no floats on money paths.
-- Tests live in each package's `test/` and run with `npx vitest run`.
+- Tests live in each package's `test/`; script tests sit next to the script. Run them all with `npm run test:ts`.
 
 ## Dependencies
 

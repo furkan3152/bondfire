@@ -38,7 +38,7 @@ These still use ordinary Ed25519 keys:
 
 ## Your key
 
-- It makes 1,024 signatures and cannot be changed. Monthly renewals use about 12 a year; a restore on a new device or an `npm run exit` run skips 4 to 15. The last 32 are kept for taking out and for stopping the keeper.
+- It makes 1,024 signatures and cannot be changed. Renewing the pass uses about 13 a year (28 days each, the app's default); a restore on a new device or an `npm run exit` run skips 4 to 15. The last 32 are kept for taking out and for stopping the keeper.
 - Use the key file on one device at a time. Open on two at once, it can sign one LMS leaf twice, which weakens that half; the ML-DSA-65 signature is still required.
 
 ## What an owner pays

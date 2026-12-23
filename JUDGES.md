@@ -1,10 +1,10 @@
 # Where to check what
 
-A short map for anyone reviewing Bondfire for Stellar Hacks: Full Orbit. It follows the four questions on the hackathon page and says where the answer can be checked, including where the answer is weak. It adds no claim that the [README](README.md) does not make.
+A short map for anyone reviewing Bondfire for Stellar Hacks: Full Orbit. It follows the four questions on the hackathon page and says where the answer can be checked, including where the answer is weak. It makes no claim about the product that the [README](README.md) does not make.
 
 ## In about five minutes
 
-1. **Watch** the [demo](https://bondfire-practice.onrender.com/demo.mp4) (1:52): one unbroken recording of the practice site, with the waits sped up.
+1. **Watch** the [demo](https://bondfire-practice.onrender.com/demo.mp4) (1:52): one unbroken recording of the practice site, with the waits sped up. It ends with our own small purchase on mainnet, on a block explorer.
 2. **Use it** at <https://bondfire-practice.onrender.com>: play money, no wallet. The [six steps](README.md#try-it-in-3-minutes-with-play-money) end with pretending the bot is hacked, and with taking everything out. The [mainnet app](https://bondfire-mainnet.onrender.com) is the same app with real money.
 3. **Run it.** Node.js 22.12 or later, no environment variables, no keys:
 
@@ -31,13 +31,13 @@ Every claim with its own command: [docs/CLAIMS.md](docs/CLAIMS.md).
 
 Three things we found nowhere else on Stellar in this form: a bot key that can only buy one bond, a contract that verifies LMS signatures, and two unrelated post-quantum signatures on every owner action. [docs/PRIOR_ART.md](docs/PRIOR_ART.md) names the closest projects, says what each does that Bondfire does not, and shows how we searched.
 
-**Weak here:** the search was by keyword over about 800 public repositories, so it can have missed one. Savings vaults, capped keepers and post-quantum accounts each existed before; the combination and the LMS verifier are what is new.
+**Weak here:** the search was by keyword over the public code of 822 entries and about 50 other projects, so it can have missed one. Savings vaults, capped keepers and post-quantum accounts each existed before; the combination and the LMS verifier are what is new.
 
 ## Who is it for, and would they use it?
 
 People outside the United States who want to buy US Treasuries a little at a time and leave them for years: [who it is for, and what it costs](README.md#who-it-is-for).
 
-**Weak here:** nobody outside the project uses it yet. With only a few dollars in a camp, fees can be more than the bonds earn. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
+**Weak here:** nobody outside the project uses it yet. The mainnet app stops at 25 USD, so it cannot carry $10 a week for long yet. By our estimate fees are more than the bonds earn below about 10 to 23 USD. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
 
 ## Would another developer trust it and build on it?
 
@@ -46,10 +46,10 @@ People outside the United States who want to buy US Treasuries a little at a tim
 | Tests                                  | `npm run test:ts` (about 760, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
 | CI on every push                       | [Actions](https://github.com/furkan3152/bondfire/actions): tests, contract rebuild, coverage of at least 90% of the contract code |
 | Each limit and the test that covers it | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), with a [gap we found and closed](docs/THREAT_MODEL.md#a-gap-found-before-mainnet)   |
-| A part to reuse                        | [The LMS verifier](contracts/core/verifier-lms), usable by any Soroban contract                                                   |
+| A part to reuse                        | The LMS verifier, on mainnet, for any smart account: [how to use it](contracts/README.md#use-the-lms-verifier)                    |
 
 **Weak here:** nobody outside the project has audited it. The upkeep of the mainnet contracts is paid until about 21 Apr 2027 and nobody is assigned to pay it after that ([details](docs/MAINNET.md#upkeep)).
 
 ## What was made when
 
-The first commit is `336f926`, 15 Dec 2026. The plan came before the window opened, and no code from before it was copied: [Built during the window](README.md#built-during-the-window). The full list of what is real, a stand-in or unfinished is in [docs/STATUS.md](docs/STATUS.md).
+The first commit is `336f926`, 15 Dec 2026. The plan and nine short experiments, one of them a trial LMS verifier, came before the window opened; none of that code was copied ([the list](docs/pre-window/PRE_WINDOW.md)). The idea continues an earlier project by the same author, Autumn on Celo. How it was built, and with what help: [Built during the window](README.md#built-during-the-window). The full list of what is real, a stand-in or unfinished is in [docs/STATUS.md](docs/STATUS.md).

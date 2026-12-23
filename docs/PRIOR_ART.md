@@ -23,7 +23,7 @@ What others have built that is close to Bondfire, read in their public code on 2
 
 [STEQ Wallet](https://github.com/muammeryldrm42/STEQ-WALLET) is a post-quantum wallet live on mainnet, with an ML-DSA-87 vault and USTRY among the tokens it can swap. It is a wallet for daily use: we found one owner signature and no agent key.
 
-Networks are as each project states them. Kikko, Astral and BellGuard are more general payment tools than Bondfire, which does one thing. Kikko and Bóveda also have recovery and waiting periods, which Bondfire does not.
+Three entries are called BellGuard; this row is liaojunkainiuboyi's, and the agent keys of the other two are ordinary Ed25519 keys. Networks are as each project states them. Kikko, Astral and BellGuard are more general payment tools than Bondfire, which does one thing. Kikko and Bóveda also have recovery and waiting periods, which Bondfire does not.
 
 Also related: [brunomlr/mldsa-smart-account-demo](https://github.com/brunomlr/mldsa-smart-account-demo) and [OpenZeppelin issue #1014](https://github.com/OpenZeppelin/stellar-contracts/issues/1014) (ML-DSA smart accounts), and [Agent Card](https://github.com/402md/agentcard) (an Ed25519 agent key under the same OpenZeppelin spending limit).
 
@@ -38,4 +38,4 @@ The Protocol 30 ML-DSA host function ([CAP-87](https://github.com/stellar/stella
 
 ## How we searched
 
-About 750 public repositories entered in Stellar Hacks: Full Orbit, from a public list of 783 entries, and about 50 more found by GitHub search, on 22 Dec 2026. We searched their code for LMS, HSS, LM-OTS, RFC 8554, SP 800-208, XMSS, WOTS, Winternitz, SPHINCS, SLH-DSA, Lamport, Falcon, FN-DSA, ML-DSA and Dilithium, and for USTRY, Etherfuse, recurring buys and DCA. Twelve listed repositories were private or missing. Most were searched by term rather than read in full, and entries added later are not covered. On 23 Dec we checked the 25 entries added since: none has an LMS verifier, a second post-quantum signature or recurring buys.
+About 750 public repositories entered in Stellar Hacks: Full Orbit, from a public list of 783 entries, and about 50 more found by GitHub search, on 22 Dec 2026. We searched their code for LMS, HSS, LM-OTS, RFC 8554, SP 800-208, XMSS, WOTS, Winternitz, SPHINCS, SLH-DSA, Lamport, Falcon, FN-DSA, ML-DSA and Dilithium, and for USTRY, Etherfuse, recurring buys and DCA. Twelve listed repositories were private or missing. Most were searched by term rather than read in full, and entries added later are not covered. On 23 Dec we repeated the search on the 822 entries then listed, those on GitLab and Bitbucket included: still no other LMS verifier, no other pair of unrelated post-quantum signatures on every owner action, and no scheduled buying of Treasuries. It covers public code, not closed apps or services.
