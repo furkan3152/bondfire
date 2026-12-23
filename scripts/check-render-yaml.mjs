@@ -12,6 +12,7 @@ const ENTERED = new Set([
   "ANTHROPIC_API_KEY",
   "CHANNELS_API_KEY",
   "DATA_DEPLOY_KEY",
+  "FEEDBACK_DATABASE_URL",
 ]);
 const GENERATED = new Set(["AGENT_ROOT_SECRET", "FEE_PAYER_ROOT_SECRET"]);
 for (const file of ["render.yaml", "render.mainnet.yaml"]) {
@@ -28,7 +29,7 @@ for (const file of ["render.yaml", "render.mainnet.yaml"]) {
       j < lines.length && !/^\s*- /.test(lines[j]) && lines[j].trim() !== "";
       j++
     ) {
-      body.push(lines[j].trim());
+      if (!lines[j].trim().startsWith("#")) body.push(lines[j].trim());
     }
     const want = GENERATED.has(m[1]) ? "generateValue: true" : "sync: false";
     if (body.length !== 1 || body[0] !== want) problems.push(`${m[1]}: needs only ${want}`);
