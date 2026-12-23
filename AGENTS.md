@@ -27,7 +27,7 @@ No key or secret is needed for the build and test commands, or for the testnet c
 npm ci --ignore-scripts
 ```
 
-This is the install CI runs; install scripts stay off. 20 to 50 seconds from a clean clone. It prints deprecation notices and two `EBADENGINE` warnings: the OpenZeppelin relayer packages declare `npm: use pnpm`, and the install under npm is the one CI runs. Its audit summary includes high advisories, all from one zod advisory (GHSA-mrhx-c7xc-m3w5) reached through `@reown/appkit-wallet`, the WalletConnect part of Stellar Wallets Kit on the gift page, which is not loaded because no WalletConnect project ID is set. `node scripts/check-npm-audit.mjs` (run in CI) fails on any high or critical advisory outside that reviewed exception and explains it.
+This is the install CI runs; install scripts stay off. 20 to 50 seconds from a clean clone. It prints deprecation notices and two `EBADENGINE` warnings: the OpenZeppelin relayer packages declare `npm: use pnpm`, and the install under npm is the one CI runs. Every advisory in its audit summary comes through Stellar Wallets Kit, which only the testnet gift page uses and the mainnet build does not contain. The high ones are all from one zod advisory (GHSA-mrhx-c7xc-m3w5) reached through `@reown/appkit-wallet`, the kit's WalletConnect part, which is not loaded because no WalletConnect project ID is set. `node scripts/check-npm-audit.mjs` (run in CI) fails on any high or critical advisory outside that reviewed exception and explains it.
 
 ## Build and test
 

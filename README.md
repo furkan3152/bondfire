@@ -61,10 +61,10 @@ Open **<https://bondfire-practice.onrender.com>**. No wallet, no sign-up, play m
 
 1. **Practice camp**: save the key file, open it again, choose a PIN.
 2. **Get test wood**: free test money arrives and your camp is built.
-3. Choose a plan and **Hold to sign**.
-4. **Run the keeper now**: the bot buys $10 of practice bonds.
+3. Keep the plan at $10 a week, scroll down and press **Hold to sign** for about a second.
+4. Wait about 20 seconds for the money to arrive, then **Run the keeper now**: the bot buys $10 of practice bonds.
 5. **Rogue keeper**: the bot is "hacked" and tries five things. Watch each one fail.
-6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. Everything leaves.
+6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. The camp ends up empty; a few XLM stay in the ordinary account the money passed through.
 
 The app is a campsite, so a few words have a second meaning:
 
@@ -127,9 +127,9 @@ npm ci --ignore-scripts
 npm run demo
 ```
 
-`npm ci` ends with an audit warning: it is about WalletConnect code that this app never loads ([details](AGENTS.md#install)).
+`npm ci` prints two "Unsupported engine" warnings and an audit warning. Both are expected. The audit warning is about one wallet library, which only the testnet gift page uses and the mainnet app does not contain ([details](AGENTS.md#install)).
 
-`npm run demo` runs the whole story on testnet with throwaway keys, in about a minute: a camp, a plan, a real buy, five refused attempts, and the money out. It prints a link for every transaction. If it exits with code 75, testnet storage is too expensive at that moment for everyone; try again later.
+`npm run demo` runs the whole story on testnet with throwaway keys, in about a minute: a camp, a plan, a real buy, five refused attempts, and the money out. It prints a link for every transaction. Testnet is shared, so a step can fail: the demo then says which one, and running it again starts fresh with new keys. If it exits with code 75, testnet storage is too expensive at that moment for everyone; try again later.
 
 | Command           | What it does                                                                                                          | Time       |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------- | ---------- |

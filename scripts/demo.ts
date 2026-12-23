@@ -34,7 +34,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { Account, Asset, Keypair, Memo, Operation } from "@stellar/stellar-sdk";
+import { Account, Asset, Keypair, Memo, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import {
@@ -47,6 +47,7 @@ import {
   type CampConfig,
 } from "../packages/core/src/camp.ts";
 import { Chain, NETWORKS } from "../packages/core/src/chain.ts";
+import { toHex } from "../packages/core/src/hex.ts";
 import {
   campSalt,
   entryKeypair,
@@ -59,12 +60,15 @@ import {
 import { PERIOD_WEEK } from "../packages/core/src/entry/plan.ts";
 import { addr, i128, u128, u32 } from "../packages/core/src/scval.ts";
 import {
+  StellarRefusal,
   TransactionFailedError,
   UNIT,
   destMinFromQuote,
+  isPriceRefusal,
   saleFloor,
   toDecimal,
   toUnits,
+  type ResultCodes,
 } from "../packages/core/src/entry/index.ts";
 import { pathAssets } from "../packages/core/src/entry/wallet.ts";
 import { LocalAccountFeePayer } from "../packages/keeper/src/fee-payer/index.ts";
@@ -98,8 +102,8 @@ const camp: CampConfig = {
   ustryIdx: config.pool.ustryIdx,
 };
 
-/** Tries of the take-out sale; each failed try is quoted again. */
-const SALE_TRIES = 3;
+/** Tries of the first trade and of the take-out sale; each failed try is quoted again. */
+const TRADE_TRIES = 3;
 const STEPS = [
   "keys",
   "friendbot funds the entry wallet",
@@ -154,12 +158,54 @@ async function classic(source: Keypair, ops: ReturnType<typeof Operation.payment
 }
 
 /**
+ * Trades 30 XLM for USDC on the testnet DEX, for at least the quote less 1%.
+ * The price there moves with every visitor's trade; when it left the minimum
+ * behind, the trade did nothing and is quoted again.
+ */
+async function convert(entry: Keypair, usdc: Asset): Promise<{ hash: string; atLeast: bigint }> {
+  for (let attempt = 1; ; attempt++) {
+    const paths = await chain.horizon.strictSendPaths(Asset.native(), "30", [usdc]).call();
+    const quote = paths.records[0];
+    if (quote === undefined) throw new Error("no XLM -> USDC path on the testnet DEX");
+    // In integers (no float on a money path).
+    const atLeast = destMinFromQuote(toUnits(quote.destination_amount));
+    try {
+      const hash = await classic(entry, [
+        Operation.changeTrust({ asset: usdc }),
+        Operation.pathPaymentStrictSend({
+          sendAsset: Asset.native(),
+          sendAmount: "30",
+          destination: entry.publicKey(),
+          destAsset: usdc,
+          destMin: toDecimal(atLeast),
+          // The quote is for its own route, so the payment takes that route.
+          path: pathAssets(quote.path),
+        }),
+      ]);
+      return { hash, atLeast };
+    } catch (error) {
+      const refused = horizonRefusal(error);
+      if (attempt >= TRADE_TRIES || refused === null || !isPriceRefusal(refused.reason))
+        throw error;
+      triedAgain(refused.hash, "the price moved between the quote and the trade; quoted again");
+      await chain.nextLedger();
+    }
+  }
+}
+
+/**
  * `holder`'s balance as of ledger `since` or later: the public server is
  * several machines, and one of them can be a ledger behind the transaction
  * that just changed it.
  */
 async function balance(token: string, holder: string, since: number): Promise<bigint> {
   return (await chain.read(token, "balance", [addr(holder)], undefined, since)) as bigint;
+}
+
+/** What Horizon says about a transaction it refused. */
+interface HorizonExtras {
+  result_codes?: ResultCodes;
+  envelope_xdr?: string;
 }
 
 const DEMO_USAGE = "usage: npm run demo [-- --words-file <new file>]";
@@ -215,26 +261,11 @@ async function main(): Promise<void> {
 
   run.step = 3;
   const usdcAsset = new Asset("USDC", config.assets.usdcIssuer);
-  const quote = (await chain.horizon.strictSendPaths(Asset.native(), "30", [usdcAsset]).call())
-    .records[0];
-  if (quote === undefined) throw new Error("no XLM -> USDC path on the testnet DEX");
-  const convertHash = await classic(entry, [
-    Operation.changeTrust({ asset: usdcAsset }),
-    Operation.pathPaymentStrictSend({
-      sendAsset: Asset.native(),
-      sendAmount: "30",
-      destination: entry.publicKey(),
-      destAsset: usdcAsset,
-      // The quote less 1%, in integers (no float on a money path).
-      destMin: toDecimal(destMinFromQuote(toUnits(quote.destination_amount))),
-      // The quote is for its own route, so the payment takes that route.
-      path: pathAssets(quote.path),
-    }),
-  ]);
+  const converted = await convert(entry, usdcAsset);
   landed(
     "converted XLM to USDC",
-    convertHash,
-    `30 XLM -> at least ${usd(destMinFromQuote(toUnits(quote.destination_amount)))} USDC`,
+    converted.hash,
+    `30 XLM -> at least ${usd(converted.atLeast)} USDC`,
   );
 
   run.step = 4;
@@ -410,7 +441,7 @@ async function sell(entry: Keypair, bonds: bigint): Promise<{ hash: string; quot
       ]);
       return { hash: sale.hash, quoted };
     } catch (error) {
-      if (attempt >= SALE_TRIES) throw error;
+      if (attempt >= TRADE_TRIES) throw error;
       if (error instanceof Error && error.message.startsWith("simulation failed")) {
         // Nothing was sent. A server that is a ledger behind does not see the bonds yet.
         await chain.nextLedger();
@@ -432,6 +463,15 @@ function codeName(code: number | null): string {
   return `code ${String(code)}`;
 }
 
+/** A classic transaction that Horizon refused, with its hash; null for any other error. */
+function horizonRefusal(err: unknown): { hash: string; reason: StellarRefusal } | null {
+  const extras = (err as { response?: { data?: { extras?: HorizonExtras } } }).response?.data
+    ?.extras;
+  if (extras?.result_codes === undefined || extras.envelope_xdr === undefined) return null;
+  const tx = TransactionBuilder.fromXdr(extras.envelope_xdr, chain.network.passphrase);
+  return { hash: toHex(tx.hash()), reason: new StellarRefusal(extras.result_codes) };
+}
+
 /** The reason a step stopped, in words. */
 function causeOf(err: unknown): string {
   if (err instanceof TransactionFailedError) {
@@ -439,9 +479,9 @@ function causeOf(err: unknown): string {
   }
   if (err instanceof SimulationError)
     return `the contracts refused it in simulation: ${err.message}`;
-  const codes = (err as { response?: { data?: { extras?: { result_codes?: unknown } } } }).response
-    ?.data?.extras?.result_codes;
-  if (codes !== undefined) return `Horizon refused the transaction: ${JSON.stringify(codes)}`;
+  const refused = horizonRefusal(err);
+  if (refused !== null)
+    return `Horizon refused the transaction: ${JSON.stringify(refused.reason.codes)}`;
   if (isTransportError(err)) return unreachable(chain.network.rpcUrl, "the step was not sent");
   if (err instanceof Error) return err.message;
   return JSON.stringify(err);
