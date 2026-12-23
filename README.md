@@ -4,7 +4,7 @@
 
 You sign a plan: how much, how often, the highest price, and when it ends. The bot buys inside that plan, and Stellar refuses everything else it tries. Taking money out needs your own two signatures, both designed to resist quantum computers ("post-quantum").
 
-**[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (1:48) · **[Try it, no wallet needed](https://bondfire-practice.onrender.com)** · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
+**[Watch the demo](https://bondfire-practice.onrender.com/demo.mp4)** (1:55) · **[Try it, no wallet needed](https://bondfire-practice.onrender.com)** · **[Check it yourself](#how-to-run)** · [![ci](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/furkan3152/bondfire/actions/workflows/ci.yml)
 
 <a href="https://bondfire-practice.onrender.com"><img src="docs/img/rogue.png" alt="The live app after pressing Rogue keeper: the word Rejected over a campfire, and five attempts to misuse the bot's key, each refused"></a>
 
