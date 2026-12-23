@@ -1,4 +1,4 @@
-/** When the camp and the desk stand one under the other; the same condition as in styles.css. */
+/** When the camp and the desk stand one under the other; the same condition as in desk.css. */
 import { useEffect, useState } from "react";
 
 const ONE_COLUMN = "(max-width: 639px), (max-width: 899px) and (min-height: 741px)";

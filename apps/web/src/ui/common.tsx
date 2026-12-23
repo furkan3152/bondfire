@@ -12,13 +12,14 @@ import {
 import { sprite } from "../scene/art.ts";
 import { IS_TESTNET, NETWORK_LABEL } from "../env.ts";
 import { isNetworkFailure } from "./errors.ts";
+import { useOverDesk } from "./over-desk.ts";
 
 export interface Toast {
   text: string;
   link?: string;
 }
 
-/** The current toast; shown in the open sheet, or over the scene when none is open. */
+/** The current toast; shown in the open sheet, or under the plan when none is open. */
 export const ToastContext = createContext<Toast | null>(null);
 
 export function ToastLine(props: {
@@ -106,7 +107,9 @@ export function Sheet(props: {
   const still = toast !== null && openedWith?.text === toast.text && openedWith.link === toast.link;
   if (openedWith !== null && !still) setOpenedWith(null);
   // The fee question floats above the desk, like the signing sheet.
-  const docked = useContext(DeskContext) && props.className?.includes("signsheet") !== true;
+  const over = props.className?.includes("signsheet") === true;
+  const docked = useContext(DeskContext) && !over;
+  useOverDesk(ref, over);
   const modal = props.modal !== false && !docked;
   // On the desk Escape closes the sheet from anywhere on the page, as in a modal one, unless a
   // question or a signature is open above it.
@@ -129,16 +132,16 @@ export function Sheet(props: {
       if (modal) d.showModal();
       else d.show();
       // A sheet whose code loaded late opens under a question that is already asked, not over it.
-      const over = document.querySelector<HTMLDialogElement>("dialog.signsheet[open]");
-      if (over !== null && !d.classList.contains("signsheet")) {
-        over.close();
-        over.showModal();
+      const asked = document.querySelector<HTMLDialogElement>("dialog.signsheet[open]");
+      if (asked !== null && asked !== d) {
+        asked.close();
+        asked.showModal();
       }
     }
     return () => {
       // The dialog is removed without close(), so the browser does not restore focus itself.
-      // The opener can stay hidden for a moment (the plank shows once the camera is home):
-      // it is tried again for about two seconds.
+      // The opener can be disabled for a moment (an action still ends): it is tried again for
+      // about two seconds.
       if (!(opener instanceof HTMLElement) || opener === document.body) return;
       let tries = 0;
       const give = () => {
@@ -316,7 +319,7 @@ export function nextIndex(current: number, step: 1 | -1, count: number): number 
   return (current + step + count) % count;
 }
 
-/** A sprite drawn on the scene grid: one canvas pixel is one scene pixel. */
+/** A sprite drawn on the page's grid: one canvas pixel is one page pixel (--u). */
 export function PixelIcon(props: {
   rows: readonly string[];
   map: Readonly<Record<string, string>>;

@@ -24,8 +24,6 @@ describe("text on a tall screen", () => {
     const body = L.t * 11;
     expect(body).toBeGreaterThanOrEqual(16);
     expect(body).toBeLessThanOrEqual(w < 600 ? 18 : 28);
-    // The title is 190 text pixels wide.
-    expect(L.t * 190).toBeLessThan(w - 16);
     // The canvas stays sharp: a scene pixel is a whole number of device pixels.
     expect(L.sd).toBe(Math.round(L.sd));
     expect(L.W * L.u).toBeGreaterThanOrEqual(w);
@@ -46,7 +44,6 @@ describe("the frame around the page", () => {
       expect(css * dpr).toBeCloseTo(sd * rail, 6);
       expect(2 * css).toBeLessThan(w / 10);
       const L = computeLayout(w - 2 * css, h - 2 * css, dpr);
-      expect(L.t * 190).toBeLessThan(w - 2 * css);
       expect(L.t * 11).toBeGreaterThanOrEqual(16);
     },
   );

@@ -143,7 +143,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 | [`scripts/`](scripts)     | Demo, proof, deployment and exit                                                   |
 | [`docs/`](docs)           | Everything longer than this page                                                   |
 
-- 200 Rust tests and about 760 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
+- 200 Rust tests and about 790 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
 - CI rebuilds the contracts and compares them with [`wasm/`](wasm); `npm run proof` compares that with both networks.
 - Built on OpenZeppelin `stellar-accounts` 0.8 and its spending-limit example, unmodified. The account contract has no upgrade function.
 - [Threat model](docs/THREAT_MODEL.md): each limit, with the test that covers it.

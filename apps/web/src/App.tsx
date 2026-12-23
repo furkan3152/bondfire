@@ -727,30 +727,6 @@ export function App() {
     });
   }
 
-  // The signing sheet and the fee question float exactly over the desk (styles.css).
-  useEffect(() => {
-    const el = desk.current;
-    if (el === null) return;
-    const place = () => {
-      const r = el.getBoundingClientRect();
-      const { style } = document.documentElement;
-      style.setProperty("--dx", `${String(r.left)}px`);
-      style.setProperty("--dy", `${String(r.top)}px`);
-      style.setProperty("--dw", `${String(r.width)}px`);
-      style.setProperty("--dh", `${String(r.height)}px`);
-    };
-    place();
-    const watch = new ResizeObserver(place);
-    watch.observe(el);
-    window.addEventListener("scroll", place, { passive: true });
-    window.addEventListener("resize", place);
-    return () => {
-      watch.disconnect();
-      window.removeEventListener("scroll", place);
-      window.removeEventListener("resize", place);
-    };
-  }, []);
-
   // The scene follows the chain.
   const sceneState = useMemo<SceneState>(() => {
     if (phase === "welcome") return IDLE;
@@ -923,7 +899,7 @@ export function App() {
         <Night />
         <h1 className="sr-only">Bondfire</h1>
         <div className="places">
-          <div className="screen">
+          <div>
             <GameWindow
               mode={phase === "welcome" || phase === "loading" ? "landing" : "camp"}
               state={sceneState}

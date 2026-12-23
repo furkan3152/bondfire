@@ -1,23 +1,21 @@
 /**
- * The night campsite: one low-resolution canvas scaled by
- * an integer number of device pixels, so every sprite sits on the same
- * grid. The scene fills the whole screen, sky to the top edge and snow to
- * the bottom edge. Phone: sheets rise from below while the camera lifts the
- * fire and both lanterns above them. Desktop: sheets open in a side
- * panel and the camera moves the fire clear of it.
+ * The night campsite: one low-resolution canvas scaled by an integer number
+ * of device pixels, so every sprite sits on the same grid.
  *
- * The page's text sits on a text grid that divides the scene grid exactly
- * (one scene pixel is `m` x `m` text pixels), set by the CSS variables this
- * class writes on the root element. Sprites step at 10 fps inside a 30 fps
- * loop that stops while the page is hidden; the loop allocates nothing.
- * `prefers-reduced-motion` shows still frames only.
+ * On the owner app the camp is a picture in a window on the page
+ * ({@link windowLayout}): it follows the size of that window and writes its
+ * CSS variables on the picture's own element.
  *
- * On the owner app the same camp is a picture in a window on the page
- * ({@link windowLayout}): it follows the size of that window, never moves its
- * camera, and writes its variables on the picture's own element.
+ * On the gift and feedback pages it fills the screen ({@link computeLayout}),
+ * moved aside (on a phone up) by a fixed `cam`, clear of the page's sheet. The
+ * page's text there sits on a grid that divides the scene grid exactly, set by
+ * the CSS variables this class writes on the root element.
+ *
+ * Sprites step at 10 fps inside a 30 fps loop that stops while the page is
+ * hidden or the window is scrolled away. `prefers-reduced-motion` shows still
+ * frames only.
  */
 import { frameSize } from "./frame.ts";
-import { RAIL, SILL, windowPixel } from "./window.ts";
 import {
   P,
   R,
@@ -80,9 +78,8 @@ interface Pt {
 export interface Layout {
   W: number;
   H: number;
-  /** Device pixels per scene pixel, and text pixels per scene pixel. */
+  /** Device pixels per scene pixel. */
   sd: number;
-  m: number;
   dpr: number;
   /** One scene pixel and one text pixel in CSS px. */
   u: number;
@@ -98,7 +95,9 @@ export interface Layout {
   treeH: number;
   lanDx: number;
   lanBase: number;
+  /** The sheet's place on a full screen; empty in a window. */
   panel: Box;
+  /** How far a full screen's picture is moved aside. */
   cam: { x: number; y: number };
   sack: Pt;
   pile: Pt;
@@ -140,7 +139,7 @@ export function computeLayout(vw: number, vh: number, dpr: number): Layout {
   const H = Math.ceil((vh * dpr) / sd);
   const u = sd / dpr;
   const fx = W >> 1;
-  const L = { W, H, sd, m, dpr, u, t: tg / dpr, port, fx } as Layout;
+  const L = { W, H, sd, dpr, u, t: tg / dpr, port, fx } as Layout;
   if (port) {
     L.hz = Math.round(H * 0.5);
     L.fb = Math.min(H - 58, L.hz + 54);
@@ -182,25 +181,44 @@ export function computeLayout(vw: number, vh: number, dpr: number): Layout {
     const tw = Math.round(L.treeH * 0.3);
     L.treeX = Math.min(L.treeX, W - tw - 4);
   }
-  L.lanBase = L.fb + 15;
-  L.sack = { x: fx + (port ? 31 : 38), b: L.fb + (port ? 20 : 17) };
-  L.pile = { x: fx + 10, b: L.fb + 1 };
-  L.keepIdle = { x: fx - 16, b: L.fb + 1 };
-  // The keeper first steps back behind the lantern line, then walks to the shed.
-  L.keepUp = { x: fx - 16, b: L.fb - 6 };
-  L.shed = { x: L.cabinX + 47, b: L.cabinBase + 3 };
-  L.sled = port ? { x: fx - 42, b: L.fb + 26 } : { x: fx + 44, b: L.fb + 15 };
+  Object.assign(L, aroundFire(L));
   L.cam = port
     ? { x: 0, y: Math.max(0, L.lanBase + 3 - L.panel.y) }
     : { x: Math.round(W * 0.2), y: 0 };
   return L;
 }
 
+/** What stands around the fire, from the fire's place and the cabin's. */
+function aroundFire(at: Pick<Layout, "fx" | "fb" | "cabinX" | "cabinBase">) {
+  const { fx, fb } = at;
+  return {
+    lanBase: fb + 15,
+    sack: { x: fx + 38, b: fb + 16 },
+    pile: { x: fx + 10, b: fb + 1 },
+    keepIdle: { x: fx - 16, b: fb + 1 },
+    // The keeper first steps back behind the lantern line, then walks to the shed.
+    keepUp: { x: fx - 16, b: fb - 6 },
+    shed: { x: at.cabinX + 47, b: at.cabinBase + 3 },
+    sled: { x: fx + 45, b: fb + 14 },
+  };
+}
+
+/** The window's rails in window pixels: the sides and the top, and the sill. */
+export const RAIL = 6;
+export const SILL = 7;
+/** The narrowest camp the window shows, in window pixels: cabin, fire and tree all in view. */
+const CAMP_W = 160;
+
+/** One window pixel in CSS px for a window this wide: a whole number of device pixels. */
+export function windowPixel(width: number, dpr: number): number {
+  return Math.max(1, Math.floor((width * dpr) / (CAMP_W + 2 * RAIL))) / dpr;
+}
+
 /**
  * The camp as a picture `bw` x `bh` CSS px large, one scene pixel `u` CSS px:
  * nothing is written on it, so the sky holds only the moon and the stars.
  */
-export function windowLayout(bw: number, bh: number, u: number, dpr: number): Layout {
+function windowLayout(bw: number, bh: number, u: number, dpr: number): Layout {
   const W = Math.ceil(bw / u - 1e-6);
   const H = Math.ceil(bh / u - 1e-6);
   const fx = W >> 1;
@@ -208,14 +226,12 @@ export function windowLayout(bw: number, bh: number, u: number, dpr: number): La
   const hz = H - ground;
   const fb = hz + Math.round(ground * 0.44);
   const treeH = Math.min(58, Math.max(38, Math.round(H * 0.43)));
-  const none = { x: 0, y: H, w: 0, h: 0 };
   const cabinX = Math.max(fx - 91, Math.min(7, fx - 71));
   const cabinBase = hz + 15;
   return {
     W,
     H,
     sd: Math.round(u * dpr),
-    m: 1,
     dpr,
     u,
     t: u,
@@ -229,15 +245,9 @@ export function windowLayout(bw: number, bh: number, u: number, dpr: number): La
     treeBase: hz + 24,
     treeH,
     lanDx: 25,
-    lanBase: fb + 15,
-    panel: none,
+    panel: { x: 0, y: H, w: 0, h: 0 },
     cam: { x: 0, y: 0 },
-    sack: { x: fx + 38, b: fb + 16 },
-    pile: { x: fx + 10, b: fb + 1 },
-    keepIdle: { x: fx - 16, b: fb + 1 },
-    keepUp: { x: fx - 16, b: fb - 6 },
-    shed: { x: cabinX + 47, b: cabinBase + 3 },
-    sled: { x: fx + 45, b: fb + 14 },
+    ...aroundFire({ fx, fb, cabinX, cabinBase }),
   };
 }
 
@@ -363,8 +373,12 @@ export class Scene {
   private sledT = -99;
   private lightT = -99;
   private stillTimer = 0;
-  /** Follows the window's size, when the camp is a picture on the page. */
-  private readonly watch: ResizeObserver | null = null;
+  /** The fire's glow, drawn once per size. */
+  private readonly glows = new Map<number, HTMLCanvasElement>();
+  /** When the camp is a picture on the page: its window's size as last drawn, and whether it is in view. */
+  private drawnSize = "";
+  private inView = true;
+  private readonly watch: { disconnect(): void }[] = [];
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -378,8 +392,21 @@ export class Scene {
     this.reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (box === null) window.addEventListener("resize", this.onResize);
     else {
-      this.watch = new ResizeObserver(this.onResize);
-      this.watch.observe(box);
+      const size = new ResizeObserver(() => {
+        // The first report is the size it was just drawn at.
+        if (this.sizeOf(box) !== this.drawnSize) this.onResize();
+      });
+      size.observe(box);
+      const view = new IntersectionObserver(
+        (seen) => {
+          this.inView = seen.at(-1)?.isIntersecting ?? true;
+          if (this.inView) this.kick();
+          else this.running = false;
+        },
+        { rootMargin: "100px" },
+      );
+      view.observe(box);
+      this.watch.push(size, view);
     }
     document.addEventListener("visibilitychange", this.onVisibility);
     this.setup();
@@ -389,7 +416,7 @@ export class Scene {
   setMode(mode: Mode): void {
     if (mode === this.mode) return;
     this.mode = mode;
-    this.setup();
+    this.buildObjects();
     this.kick();
   }
 
@@ -433,7 +460,7 @@ export class Scene {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.stillTimer);
     window.removeEventListener("resize", this.onResize);
-    this.watch?.disconnect();
+    for (const w of this.watch) w.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibility);
   }
 
@@ -461,7 +488,7 @@ export class Scene {
       this.render(this.now());
       return;
     }
-    if (!this.running && !document.hidden) {
+    if (!this.running && !document.hidden && this.inView) {
       this.running = true;
       this.last = -1;
       this.raf = requestAnimationFrame(this.frame);
@@ -479,8 +506,13 @@ export class Scene {
 
   // ---------- layout and CSS variables ----------
 
-  /** The element that holds the picture in a window, and the size its rails leave it. */
+  private sizeOf(box: HTMLElement): string {
+    return `${String(box.clientWidth)} ${String(box.clientHeight)} ${String(window.devicePixelRatio)}`;
+  }
+
+  /** Draws the camp in the room the window's rails leave it. */
   private setupWindow(box: HTMLElement): void {
+    this.drawnSize = this.sizeOf(box);
     const dpr = window.devicePixelRatio || 1;
     const u = windowPixel(box.clientWidth, dpr);
     const bw = Math.max(u, box.clientWidth - 2 * RAIL * u);
@@ -533,8 +565,6 @@ export class Scene {
       "--t": `${String(L.t)}px`,
       "--ox": `${String(left)}px`,
       "--fr": `${String(rail)}px`,
-      "--W": L.W,
-      "--H": L.H,
       "--px": L.panel.x,
       "--py": L.panel.y,
       "--pw": L.panel.w,
@@ -549,14 +579,17 @@ export class Scene {
 
   private buildLayers(): void {
     const L = this.layout;
-    const EX = 90;
-    const EY = 150;
-    const LW = L.W + EX;
-    const LH = L.H + EY;
+    this.glows.clear();
+    // A full screen's picture is drawn larger, by what `cam` can bring in from the right and below.
+    const more = this.box === null;
+    const w = L.W + (more ? 90 : 0);
+    const h = L.H + (more ? 150 : 0);
+    // Stars and peaks are spread over this width in both, so the camp's sky is the same.
+    const LW = L.W + 90;
     const r = rng(7);
     const { hz } = L;
-    const [sky, s] = layer(LW, LH);
-    for (let y = 0; y < LH; y++) {
+    const [sky, s] = layer(w, h);
+    for (let y = 0; y < h; y++) {
       const f = y / Math.max(1, hz);
       let a: string = P.sky2;
       let b: string | null = null;
@@ -572,8 +605,8 @@ export class Scene {
         b = P.sky2;
         lv = 4 + 4 * Math.floor(((f - 0.62) / 0.2) * 3);
       }
-      R(s, a, 0, y, LW, 1);
-      if (b) for (let x = 0; x < LW; x++) if (dz(x, y, lv)) R(s, b, x, y);
+      R(s, a, 0, y, w, 1);
+      if (b) for (let x = 0; x < w; x++) if (dz(x, y, lv)) R(s, b, x, y);
     }
     const nStars = Math.round((LW * hz) / 210);
     this.twinkle = [];
@@ -613,21 +646,21 @@ export class Scene {
     R(s, P.snL, mx + 1, my + 2);
     R(s, P.snL, mx - 1, my + 3, 2, 1);
 
-    const [mtn, m] = layer(LW, LH);
+    const [mtn, m] = layer(w, h);
     const scale = L.port ? Math.min(L.H * 0.15, L.W * 0.24) : L.H * 0.24;
     mountains(
       m,
       LW,
       hz,
       peaksFor(LW, scale),
-      peaksFor(LW + 17, scale * 0.35).map(([x, h, w]) => [x + 11, h, w + 10] as const),
+      peaksFor(LW + 17, scale * 0.35).map(([x, up, wide]) => [x + 11, up, wide + 10] as const),
     );
     pineRow(m, LW, hz);
 
-    const [gr, q] = layer(LW, LH);
-    for (let y = hz; y < LH; y++) {
+    const [gr, q] = layer(w, h);
+    for (let y = hz; y < h; y++) {
       const dy = y - hz;
-      for (let x = 0; x < LW; x++) {
+      for (let x = 0; x < w; x++) {
         let c: string = P.snL;
         if (dy < 2) c = P.snS;
         else if (dy < 6) c = dz(x, y, 16 - (dy - 1) * 4) ? P.snS : P.snL;
@@ -638,18 +671,18 @@ export class Scene {
     const p0 = L.fb + 4;
     const p1 = L.H + 40;
     const pbx = L.fx + (L.port ? 6 : 14);
-    for (let y = p0; y < p1; y++) {
+    for (let y = p0; y < h; y++) {
       const f = (y - p0) / (p1 - p0);
       const cx = Math.round(lerp(L.fx + 1, pbx, f * f));
-      const w = Math.round(lerp(4, 11, f));
-      for (let x = -w; x <= w; x++) {
-        const e = Math.abs(x) / w;
+      const half = Math.round(lerp(4, 11, f));
+      for (let x = -half; x <= half; x++) {
+        const e = Math.abs(x) / half;
         if (e < 0.5 || (e < 0.8 && dz(cx + x, y, 8))) R(q, P.snS, cx + x, y);
       }
       if (y % 6 === 0) R(q, P.mtn, cx + ((y / 6) % 2 ? 2 : -2), y);
     }
 
-    const [ob] = layer(LW, LH);
+    const [ob] = layer(w, h);
     this.layers = { sky, mtn, gr, ob };
     this.buildObjects();
   }
@@ -700,11 +733,9 @@ export class Scene {
 
   // ---------- render ----------
 
-  private camX = 0;
-  private camY = 0;
-
   private blit(c: HTMLCanvasElement, fx: number, fy: number): void {
-    this.g.drawImage(c, -Math.round(this.camX * fx), -Math.round(this.camY * fy));
+    const { cam } = this.layout;
+    this.g.drawImage(c, -Math.round(cam.x * fx), -Math.round(cam.y * fy));
   }
 
   private render(t: number): void {
@@ -713,14 +744,12 @@ export class Scene {
     if (!layers) return;
     const g = this.g;
     const fr = Math.floor(t * 10);
-    this.camX = L.cam.x;
-    this.camY = L.cam.y;
-    const cx = Math.round(this.camX);
-    const cy = Math.round(this.camY);
+    const cx = L.cam.x;
+    const cy = L.cam.y;
     g.setTransform(1, 0, 0, 1, 0, 0);
     R(g, P.bar, 0, 0, L.W, L.H);
     this.blit(layers.sky, 0.15, 0.4);
-    g.setTransform(1, 0, 0, 1, -Math.round(this.camX * 0.15), -Math.round(this.camY * 0.4));
+    g.setTransform(1, 0, 0, 1, -Math.round(cx * 0.15), -Math.round(cy * 0.4));
     for (const s of this.twinkle) {
       const v = Math.sin(t * 0.9 + s.ph);
       R(g, v > -0.2 ? P.snH : P.snS, s.x, s.y);
@@ -760,10 +789,21 @@ export class Scene {
     const { tier } = this.state;
     if (tier === 0 && t - this.lightT > 2.5) return;
     const L = this.layout;
-    const g = this.g;
     const tr = [10, 17, 24, 32][tier] ?? 17;
     const r = tr + (t < this.surgeUntil ? 6 : 0) + (fr % 7 === 0 ? 1 : 0);
+    let light = this.glows.get(r);
+    if (light === undefined) {
+      light = this.drawGlow(r);
+      this.glows.set(r, light);
+    }
+    this.g.drawImage(light, L.fx - r, L.fb - Math.round(r * 0.4));
+  }
+
+  private drawGlow(r: number): HTMLCanvasElement {
+    const L = this.layout;
     const ry = Math.round(r * 0.4);
+    const [light, g] = layer(2 * r + 1, 2 * ry + 1);
+    g.translate(r - L.fx, ry - L.fb);
     for (let y = -ry; y <= ry; y++)
       for (let x = -r; x <= r; x++) {
         const d = (x * x) / (r * r) + (y * y) / (ry * ry);
@@ -777,6 +817,7 @@ export class Scene {
           if (dz(X, Y, 8)) R(g, P.parch, X, Y);
         } else if (dz(X, Y, 3)) R(g, P.parch, X, Y);
       }
+    return light;
   }
 
   private fire(t: number, fr: number): void {
@@ -1018,7 +1059,7 @@ export class Scene {
     const k = Math.min(1, e / 1.2);
     const tx = L.treeX + 12;
     const tb = L.treeBase;
-    const x = Math.round(lerp(L.W + Math.round(this.camX) + 6, tx, k));
+    const x = Math.round(lerp(L.W + Math.round(this.layout.cam.x) + 6, tx, k));
     const y = Math.round(lerp(tb - 30, tb - 4, k) - Math.sin(k * Math.PI) * 14);
     present(this.g, x, 5, 4, P.ice, P.red, y + 3);
   }
@@ -1030,7 +1071,7 @@ export class Scene {
     const g = this.g;
     const tx = L.fx + L.lanDx + 3;
     const ty = L.lanBase - 13;
-    const sx = L.W + Math.round(this.camX) + 4;
+    const sx = L.W + Math.round(this.layout.cam.x) + 4;
     const k = e < 0.5 ? e / 0.5 : 1 - (e - 0.5) / 0.5;
     if (k <= 0) return;
     const x = Math.round(lerp(sx, tx, k));

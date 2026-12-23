@@ -14,6 +14,7 @@ import { decodeRequest, feeOf, type Decoded, type SignRequest } from "../chain/d
 import { P } from "../scene/art.ts";
 import type { KeyWorker } from "../worker/client.ts";
 import { isOneColumn } from "./columns.ts";
+import { useOverDesk } from "./over-desk.ts";
 import { PixelIcon, WithAddresses, fullDate, priceCap, short, usd } from "./common.tsx";
 import { planText } from "./plan.ts";
 import type { T } from "./strings.ts";
@@ -84,6 +85,7 @@ function SignSheet(props: {
     // On a phone the lanterns show above the signing sheet, so the page goes up to the camp.
     if (isOneColumn()) window.scrollTo(0, 0);
   }, []);
+  useOverDesk(ref);
 
   useEffect(() => {
     if (decoded === null || started.current) return;

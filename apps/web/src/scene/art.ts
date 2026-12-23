@@ -364,8 +364,8 @@ export function pile(c: Ctx, x: number, b: number, n: number): void {
   if (shown > 0) R(c, P.snH, x + 2, b - 1 - shown * 2, 4, 1);
 }
 
-export const SACK = ["..k...", ".kk...", ".wwww.", "wwwwww", "wLwwww", "wwwwLw", ".wwww."] as const;
-export const SACK_MAP = { k: P.wdD, w: P.wdL, L: P.wd };
+const SACK = ["..k...", ".kk...", ".wwww.", "wwwwww", "wLwwww", "wwwwLw", ".wwww."] as const;
+const SACK_MAP = { k: P.wdD, w: P.wdL, L: P.wd };
 /** The entry wallet: a sack at the path into camp. */
 export function sack(c: Ctx, x: number, b: number): void {
   sprite(c, SACK, SACK_MAP, x - 3, b - 6);

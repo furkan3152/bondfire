@@ -1,6 +1,6 @@
 /**
  * The home screen's rules without React or the Stellar SDK: the camp value,
- * the line under the bonds, the wait between automatic steps, and the
+ * the next buy's plate, the wait between automatic steps, and the
  * recovery file's checks. Loaded with the first paint.
  */
 import { MIN_AMOUNT, ledgerDate, nextRegularBuy } from "@bondfire/core/entry";
@@ -80,7 +80,7 @@ export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint |
 }
 
 /**
- * The line under the bonds, from values the chain or the service report:
+ * The next buy's plate, from values the chain or the service report:
  * `add wood` when the camp holds too little USDC for any buy, whatever else
  * is true of the pass, `next buy` with the day of the next regular buy when
  * this period's are made (core `nextRegularBuy`), and, when the pass ends before that day, that it

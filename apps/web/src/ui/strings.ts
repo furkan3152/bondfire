@@ -27,7 +27,6 @@ const PRACTICE_STRINGS = {
   rogue: "Hacked bot",
   /** The button says what it does; the toast keeps the short name. */
   rogueTry: "Pretend the bot is hacked",
-  rejected: "Rejected",
   refused: "refused",
   /** Said once under the five lines, when all five were refused. */
   rogueHow:
@@ -328,7 +327,6 @@ export const STRINGS = {
     "Between the account and your exchange, money passes through your entry wallet (not post-quantum).",
   inEntry: "In your entry wallet · not post-quantum",
   sendToExchange: "Send to exchange",
-  memoMissing: "Memo missing. Nothing was sent.",
   sendFailedKept: "Not sent to the exchange: the money is in your entry wallet.",
   /** Bonds in the entry wallet (taken out and not sold). */
   entryBonds: (b: string, bond: string) => `In your entry wallet: ${b} bonds (${bond})`,
@@ -373,7 +371,6 @@ export const STRINGS = {
   doneCount: (n: number) => `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}.`,
   doneLinked: (n: number) =>
     `Done: ${String(n)} ${n === 1 ? "transaction" : "transactions"}, linked above.`,
-  confirming: "Confirming…",
   stillWorking: "Still working. Your funds are safe.",
   cantReach: "Can't reach Stellar.",
   retry: "Retry",
@@ -589,11 +586,8 @@ export const STRINGS = {
   showPin: "Show",
   hidePin: "Hide",
   networkMain: "Stellar mainnet. Real money.",
-  menuClose: "Close menu",
   loading: "Loading",
   inCamp: "in account",
-  waitingModel: "The model chose to wait.",
-  sackHint: "Entry wallet: tap for its amount",
   /** A gift whose sender wallet lacks the USDC (token error #10 or #13). */
   giftNoUsdc: "This wallet has no USDC, or not enough. Nothing was sent.",
   /** A gift that failed after its signed transaction was sent: it may have landed. */

@@ -54,7 +54,7 @@ function Pixels(props: {
   );
 }
 
-export const SnowCap = (props: { seed: number }) => (
+const SnowCap = (props: { seed: number }) => (
   <Pixels className="snowcap" draw={drawSnowCap} seed={props.seed} />
 );
 
@@ -303,7 +303,7 @@ export function Overview(
           <>
             <p className="muted">{t.readingCamp}</p>
             <span className="bar" />
-            <span className="bar short" />
+            <span className="bar" />
           </>
         ) : (
           <p role="alert">

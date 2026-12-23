@@ -1,0 +1,1217 @@
+/*
+ * The owner app: the game screen and the desk. Loaded after styles.css.
+ *
+ * Two places on a dark wooden wall: the camp in its carved window with three
+ * number plates under it, and the desk beside it (below it on a phone), a
+ * beam, sheets of parchment and three boards to act with. The textures (--tx-*) are drawn
+ * by scene/skin.ts, one image pixel per page pixel.
+ */
+.desk-page {
+  /* Headings on the desk: 14 2/3 text pixels, 22px. */
+  --fh: calc(var(--t) * 44 / 3);
+  /* One pixel of the sign (scene/window.ts reads it). */
+  --sp: 3px;
+  --line: #1c0f0a;
+  --wood-hi: #b0703c;
+  --wood-lo: #4a2719;
+  --pine: #1d4a35;
+  --cream: #fff4d8;
+  /* A dark outline whose corners are cut by one pixel. */
+  --cut:
+    0 calc(-1 * var(--u)) 0 0 var(--line), 0 var(--u) 0 0 var(--line),
+    calc(-1 * var(--u)) 0 0 0 var(--line), var(--u) 0 0 0 var(--line);
+  background: #1a0e09;
+}
+.desk-page body {
+  padding: 0;
+  background: #291710 var(--tx-wall) 50% 0 / calc(var(--u) * 240) calc(var(--u) * 100);
+  image-rendering: pixelated;
+}
+.page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow: hidden;
+}
+.page > :not(.night, dialog) {
+  position: relative;
+  width: 100%;
+  max-width: calc(var(--u) * 460);
+  margin-inline: auto;
+  padding-inline: calc(var(--u) * 10);
+}
+.places {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: calc(var(--u) * 13);
+  padding-top: calc(var(--u) * 23);
+}
+
+/* Boards of the wall's wood: the beams across the top of things, and the short boards. */
+.beam,
+.pitch,
+.first-run .sheet-head,
+.desk-page dialog.signsheet .sheet-head {
+  background: #6a3b25 var(--tx-planks) 0 0 / calc(var(--u) * 96) calc(var(--u) * 24);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 var(--wood-hi);
+}
+.plate,
+.actions button,
+.nameplate {
+  --shade: calc(var(--u) * 3) 0 0 rgb(0 0 0 / 35%);
+  background: var(--wood) var(--tx-wood) 0 0 / calc(var(--u) * 64) calc(var(--u) * 24);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 var(--wood-hi),
+    inset 0 calc(var(--u) * -2) 0 0 var(--wood-lo),
+    0 var(--shade);
+}
+
+/* Snow behind the page. */
+.night {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.night i {
+  position: absolute;
+  top: calc(var(--u) * -8);
+  width: calc(var(--u) * 3);
+  height: calc(var(--u) * 3);
+  background: var(--tx-flake-s) 0 0 / 100% 100%;
+  opacity: 0.7;
+  animation: fall 27s steps(150) infinite;
+}
+.night i:nth-child(3n) {
+  width: calc(var(--u) * 7);
+  height: calc(var(--u) * 7);
+  background-image: var(--tx-flake);
+  opacity: 0.45;
+  animation-duration: 38s;
+  animation-timing-function: steps(200);
+}
+.night i:nth-child(4n + 1) {
+  width: var(--u);
+  height: var(--u);
+  background: var(--snL);
+  animation-duration: 21s;
+}
+/* Mostly down the two margins, a few in the gap between the places. */
+.night i:nth-child(1) {
+  left: 1.2%;
+  animation-delay: -3s;
+}
+.night i:nth-child(2) {
+  left: 3%;
+  animation-delay: -16s;
+}
+.night i:nth-child(3) {
+  left: 1.6%;
+  animation-delay: -22s;
+}
+.night i:nth-child(4) {
+  right: 2.4%;
+  animation-delay: -9s;
+}
+.night i:nth-child(5) {
+  right: 1%;
+  animation-delay: -14s;
+}
+.night i:nth-child(6) {
+  right: 1.4%;
+  animation-delay: -31s;
+}
+.night i:nth-child(7) {
+  left: 57.6%;
+  animation-delay: -6s;
+}
+.night i:nth-child(8) {
+  left: 58.4%;
+  animation-delay: -19s;
+}
+.night i:nth-child(9) {
+  left: 72%;
+  animation-delay: -34.5s;
+}
+.night i:nth-child(10) {
+  left: 84%;
+  animation-delay: -25s;
+}
+.night i:nth-child(11) {
+  right: 3.2%;
+  animation-delay: -21s;
+}
+.night i:nth-child(12) {
+  left: 13%;
+  animation-delay: -36s;
+}
+.night i:nth-child(13) {
+  left: 2.2%;
+  animation-delay: -11s;
+}
+.night i:nth-child(14) {
+  left: 22%;
+  animation-delay: -26.2s;
+}
+.night i:nth-child(15) {
+  right: 21%;
+  animation-delay: -1.4s;
+}
+.night i:nth-child(16) {
+  left: 78%;
+  animation-delay: -8s;
+}
+.night i:nth-child(17) {
+  right: 2%;
+  animation-delay: -5s;
+}
+.night i:nth-child(18) {
+  left: 2.6%;
+  animation-delay: -7s;
+}
+@keyframes fall {
+  50% {
+    transform: translate(calc(var(--u) * 6), 56vh);
+  }
+  to {
+    transform: translate(calc(var(--u) * -2), 112vh);
+  }
+}
+
+.pixels {
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+.pixels canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+.snowcap {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--u) * -1);
+  right: calc(var(--u) * -1);
+  top: calc(var(--u) * -4);
+  height: calc(var(--u) * 6);
+}
+
+/* The game screen. */
+.window {
+  position: relative;
+  height: clamp(var(--u) * 150, 100svh - var(--u) * 94, var(--u) * 216);
+  background: var(--bar);
+}
+.view {
+  position: absolute;
+  /* The rails and the sill (scene/window.ts RAIL and SILL). */
+  inset: calc(var(--fp, 4px) * 6) calc(var(--fp, 4px) * 6) calc(var(--fp, 4px) * 7);
+  overflow: hidden;
+}
+.over-view > * {
+  position: absolute;
+}
+.window-frame {
+  position: absolute;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+.sign {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  /* The ropes come from the top edge of the page. */
+  top: calc(var(--u) * -23);
+  transform: translateX(-50%);
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+/* Which money this is, on a plaque screwed to the sill. */
+.badge.plaque {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: calc(var(--u) * -4);
+  transform: translateX(-50%);
+  padding: calc(var(--u) * 1) calc(var(--u) * 5) calc(var(--u) * 1.5);
+}
+/* The dark plate with the money's name: blue for play money, gold for real money. */
+.badge.plaque,
+.beam .badge {
+  --edge: var(--mtn);
+  line-height: 1.2;
+  background: #0d1430;
+  box-shadow:
+    var(--cut),
+    inset 0 0 0 var(--u) var(--edge);
+}
+.badge.plaque.real,
+.beam .badge.real {
+  --edge: var(--gold);
+}
+.sack-hit {
+  left: calc(var(--u) * var(--skx));
+  top: calc(var(--u) * var(--sky));
+  width: max(48px, calc(var(--u) * 14));
+  height: max(48px, calc(var(--u) * 14));
+}
+.rejected {
+  left: calc(var(--u) * var(--rx));
+  top: calc(var(--u) * var(--ry));
+  transform: translate(-50%, -100%);
+  color: var(--gold);
+  background: var(--bar);
+  border: 3px solid var(--gold);
+  padding: 0 9px;
+  font-weight: 700;
+  font-size: var(--fh);
+  line-height: 1.3;
+}
+
+/* The three number plates. */
+.plates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 6);
+  margin-top: calc(var(--u) * 13);
+}
+.plate {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  height: calc(var(--u) * 28);
+  padding: calc(var(--u) * 4) calc(var(--u) * 4) calc(var(--u) * 5);
+  color: var(--cream);
+}
+.plate p {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+  text-shadow: 0 var(--t) 0 var(--line);
+}
+/* The words over the number, also where the number is read first. */
+.plate small {
+  order: -1;
+  font-size: var(--f1);
+  color: #f0d9ae;
+}
+.plate .big {
+  font-size: var(--fh);
+  font-weight: 700;
+  color: var(--cream);
+  text-decoration: none;
+}
+/* The whole plate opens the account on the explorer. */
+.plate a.big::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.plate a.big:hover {
+  color: var(--gold);
+}
+.plate .big.words {
+  font-size: var(--f1);
+}
+.plate .bar {
+  margin-top: var(--u);
+  background: var(--wood-hi);
+}
+
+/* The desk: a beam over sheets of parchment, and the three actions under them. */
+.desk {
+  position: relative;
+  container-type: inline-size;
+}
+.desk-in {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.beam {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  min-height: calc(var(--u) * 22);
+  padding: calc(var(--u) * 1) calc(var(--u) * 2) 0 calc(var(--u) * 8);
+  color: var(--cream);
+}
+.beam h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fh);
+  line-height: 1.1;
+  text-shadow: 0 var(--t) 0 var(--line);
+}
+.beam .badge {
+  padding: calc(var(--u) * 1) calc(var(--u) * 4) calc(var(--u) * 1.5);
+}
+.menu-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+}
+.menu-button:hover .pix,
+.menu-button[aria-expanded="true"] .pix {
+  filter: brightness(1.25);
+}
+/* A narrow desk: the head's words take two lines before the menu leaves the beam. */
+@container (max-width: 350px) {
+  .beam {
+    gap: calc(var(--u) * 2);
+    padding-left: calc(var(--u) * 5);
+  }
+  .desk-page .beam h2 {
+    font-size: var(--f1);
+    white-space: normal;
+  }
+}
+.alerts {
+  z-index: 1;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--u) * 3) calc(var(--u) * 4);
+}
+.stale {
+  align-self: flex-start;
+  text-align: left;
+}
+.notes {
+  gap: calc(var(--u) * 6);
+  /* A long log scrolls here; the sheets' outlines need a pixel around them. */
+  overflow: hidden auto;
+  scrollbar-color: var(--wood-lo) transparent;
+  margin: 0 calc(var(--u) * -1) calc(var(--u) * -4);
+  padding: 0 var(--u) calc(var(--u) * 4);
+}
+/* A sheet pinned to the wall: rows of what and how much. */
+.note {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: calc(var(--u) * 8) calc(var(--u) * 10) calc(var(--u) * 7);
+}
+.note:first-child {
+  flex: 1 0 auto;
+}
+.note h3 {
+  font-size: var(--fh);
+  line-height: 1.1;
+  margin-bottom: calc(var(--u) * 3);
+}
+.note dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: calc(var(--u) * 6);
+  padding: calc(var(--u) * 2.5) 0;
+}
+.note dl > div + div {
+  border-top: var(--u) dashed var(--parchS);
+}
+.note dd {
+  font-weight: 700;
+  text-align: right;
+  text-wrap: balance;
+}
+.note dt small {
+  display: block;
+  font-size: var(--f1);
+  color: var(--ink2);
+}
+.note dd span {
+  display: block;
+}
+.note .muted {
+  margin-top: calc(var(--u) * 2);
+}
+.desk-page .note .wb {
+  margin-top: calc(var(--u) * 5);
+}
+.note dt .link {
+  display: block;
+  min-height: 44px;
+  margin-bottom: calc(var(--u) * -3);
+  font-weight: 700;
+  text-underline-offset: var(--u);
+}
+/* The three actions stand in line with the number plates. */
+.actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 5);
+  flex: none;
+  margin-top: calc(var(--u) * 13);
+}
+.actions button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--u) * 1);
+  height: calc(var(--u) * 28);
+  padding: calc(var(--u) * 4) calc(var(--u) * 2) calc(var(--u) * 4);
+  color: var(--gold);
+  font-weight: 700;
+  line-height: 1.1;
+  text-shadow: 0 var(--t) 0 var(--line);
+}
+.actions button:hover:not(:disabled) {
+  background-color: #8a5233;
+  background-image: var(--tx-wood-lit);
+}
+.actions button:active:not(:disabled) {
+  transform: translateY(var(--u));
+}
+.actions button:disabled {
+  color: #d3b48c;
+}
+/* The open one is lit, with a gold edge. */
+.actions [aria-current] {
+  background-color: #8a5233;
+  background-image: var(--tx-wood-lit);
+  box-shadow:
+    var(--cut),
+    inset 0 0 0 var(--u) var(--gold),
+    0 calc(var(--u) * 3) 0 0 rgb(0 0 0 / 35%);
+}
+.paper {
+  position: relative;
+  color: var(--ink);
+  background:
+    var(--tx-c-tl) var(--u) var(--u) no-repeat,
+    var(--tx-c-tr) calc(100% - var(--u)) var(--u) no-repeat,
+    var(--tx-c-bl) var(--u) calc(100% - var(--u) * 2) no-repeat,
+    var(--tx-c-br) calc(100% - var(--u)) calc(100% - var(--u) * 2) no-repeat,
+    var(--parch) var(--tx-paper);
+  background-size:
+    calc(var(--u) * 7) calc(var(--u) * 7),
+    calc(var(--u) * 7) calc(var(--u) * 7),
+    calc(var(--u) * 7) calc(var(--u) * 7),
+    calc(var(--u) * 7) calc(var(--u) * 7),
+    calc(var(--u) * 64) calc(var(--u) * 64);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #fff8e4,
+    inset 0 calc(var(--u) * -2) 0 0 var(--parchS),
+    0 calc(var(--u) * 3) 0 0 rgb(0 0 0 / 35%);
+}
+.paper a {
+  color: var(--ink);
+}
+.desk-page .paper :focus-visible,
+.desk-page dialog :focus-visible {
+  outline-color: #1f3f9e;
+}
+/* On a wooden head the blue would not show. */
+.desk-page .first-run .sheet-head :focus-visible,
+.desk-page dialog.signsheet .sheet-head :focus-visible {
+  outline-color: var(--gold);
+}
+.place {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.notice {
+  padding: calc(var(--u) * 2) calc(var(--u) * 3);
+  background: var(--field);
+  box-shadow: inset calc(var(--u) * 2) 0 0 0 var(--gold);
+  padding-left: calc(var(--u) * 5);
+  font-weight: 700;
+}
+.error-line {
+  padding: calc(var(--u) * 2) calc(var(--u) * 3) calc(var(--u) * 2) calc(var(--u) * 5);
+  color: var(--warn);
+  background: var(--field);
+  box-shadow: inset calc(var(--u) * 2) 0 0 0 var(--warn);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* A sheet on the desk is the desk's own parchment. */
+.desk-page dialog.docked {
+  position: static;
+  z-index: auto;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+.desk-page .sheet-head {
+  grid-template-columns: auto 1fr 48px;
+  grid-template-areas: "t b x";
+  gap: calc(var(--u) * 5);
+  padding: calc(var(--u) * 3) calc(var(--u) * 4) 0 calc(var(--u) * 8);
+  min-height: calc(var(--u) * 19);
+}
+.desk-page .sheet-head h2 {
+  font-size: var(--fh);
+}
+.desk-page .sheet-body {
+  flex: 1;
+  min-height: 0;
+  gap: calc(var(--u) * 4);
+  padding: calc(var(--u) * 2) calc(var(--u) * 8) calc(var(--u) * 9);
+  scrollbar-color: var(--parchS) transparent;
+}
+/* The beam above says which money this is. */
+.desk:not(.first-run) .docked .badge.in-sheet {
+  display: none;
+}
+/* The first run has no beam of its own: the sheet's head is one. */
+.first-run .sheet-head {
+  padding: calc(var(--u) * 3) calc(var(--u) * 7) calc(var(--u) * 4);
+  min-height: calc(var(--u) * 24);
+  color: var(--cream);
+}
+.first-run .sheet-head :is(h2, .badge.in-sheet) {
+  color: var(--cream);
+  text-shadow: 0 var(--t) 0 var(--line);
+}
+.first-run .sheet-head h2:has(.step-no) {
+  display: flex;
+  align-items: center;
+}
+.first-run .sheet-head .step-no {
+  flex: none;
+  color: var(--ink);
+  text-shadow: none;
+}
+.first-run .sheet-head .badge.in-sheet {
+  justify-self: end;
+}
+.first-run .sheet-body {
+  padding-top: calc(var(--u) * 8);
+}
+
+/* The signing sheet and the fee question, over the desk. */
+.desk-page dialog.signsheet {
+  left: var(--dx);
+  top: var(--dy);
+  width: var(--dw);
+  height: var(--dh);
+  max-height: max(100svh - max(var(--dy), 0px) - var(--u) * 2, 240px);
+  border: 0;
+  background: var(--parch) var(--tx-paper) 0 0 / calc(var(--u) * 64) calc(var(--u) * 64);
+  image-rendering: pixelated;
+  overflow: visible;
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #fff8e4,
+    inset 0 calc(var(--u) * -2) 0 0 var(--parchS);
+  animation: none;
+}
+.desk-page dialog.signsheet .sheet-head {
+  color: var(--cream);
+  min-height: calc(var(--u) * 24);
+}
+.desk-page dialog.signsheet .badge.in-sheet {
+  color: var(--cream);
+}
+.desk-page dialog.signsheet .sheet-body {
+  padding-top: calc(var(--u) * 6);
+}
+
+/* Controls on parchment. */
+.desk-page .wb,
+.desk-page .hold {
+  --face: var(--parch);
+  --face-tx: var(--tx-paper);
+  --face-size: calc(var(--u) * 64) calc(var(--u) * 64);
+  --hi: #fff8e4;
+  --lo: var(--parchS);
+  position: relative;
+  min-height: 48px;
+  margin: 0 var(--u);
+  padding: calc(var(--u) * 3) calc(var(--u) * 5) calc(var(--u) * 4);
+  border: 0;
+  color: var(--ink);
+  line-height: 1.2;
+  background: var(--face) var(--face-tx) 0 0 / var(--face-size);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 var(--hi),
+    inset 0 calc(var(--u) * -2) 0 0 var(--lo),
+    0 calc(var(--u) * 2) 0 0 rgb(28 15 10 / 30%);
+}
+.desk-page .wb {
+  justify-content: center;
+  text-align: center;
+}
+.desk-page .wb:hover:not(:disabled) {
+  --face: #f6edd4;
+  --face-tx: none;
+}
+.desk-page .wb.primary,
+.desk-page .hold {
+  --face: var(--wood);
+  --face-tx: var(--tx-wood);
+  --face-size: calc(var(--u) * 64) calc(var(--u) * 24);
+  --hi: var(--wood-hi);
+  --lo: var(--wood-lo);
+  color: var(--cream);
+  text-shadow: 0 var(--t) 0 var(--line);
+}
+.desk-page .hold.stop {
+  --face: #8c2a1c;
+  --face-tx: var(--tx-wood-red);
+  --hi: #c9543c;
+  --lo: #5e1a11;
+}
+.desk-page .wb.primary:hover:not(:disabled),
+.desk-page .hold:hover:not(:disabled, .stop) {
+  --face: #8a5233;
+  --face-tx: var(--tx-wood-lit);
+}
+.desk-page .wb:active:not(:disabled),
+.desk-page .hold:active:not(:disabled) {
+  transform: translateY(var(--u));
+}
+.desk-page .hold {
+  min-height: calc(var(--u) * 20);
+}
+.desk-page .wb:disabled,
+.desk-page .hold:disabled {
+  opacity: 1;
+  --face: #cfc3a4;
+  --face-tx: none;
+  --hi: #ded3b7;
+  --lo: #b3a682;
+  color: #5d4c3c;
+  text-shadow: none;
+}
+.desk-page .card {
+  border: 0;
+  padding: calc(var(--u) * 4) calc(var(--u) * 5);
+  background: var(--field);
+  box-shadow: inset 0 0 0 var(--u) var(--parchS);
+}
+.desk-page .card.risk {
+  padding-left: calc(var(--u) * 11);
+}
+.desk-page .chips,
+.desk-page .choice .chips,
+.desk-page .tabs {
+  gap: calc(var(--u) * 3);
+  padding: var(--u);
+}
+.desk-page .chips button,
+.desk-page .choice .chips button,
+.desk-page .tabs button {
+  margin: 0;
+  min-height: 44px;
+  padding: calc(var(--u) * 1) calc(var(--u) * 4) calc(var(--u) * 2);
+  border: 0;
+  background: var(--parch);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #fff8e4,
+    inset 0 calc(var(--u) * -1) 0 0 var(--parchS);
+}
+.desk-page .choice .chips button {
+  padding-inline: calc(var(--u) * 2);
+}
+.desk-page .chips [aria-checked="true"],
+.desk-page .choice .chips [aria-checked="true"],
+.desk-page .tabs [aria-selected="true"] {
+  color: var(--cream);
+  background: var(--pine);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #123323,
+    inset 0 calc(var(--u) * -1) 0 0 #2f7d4f;
+}
+.desk-page .menu {
+  gap: calc(var(--u) * 4);
+  padding: var(--u);
+}
+.desk-page .menu :is(button, a) {
+  border: 0;
+  background: var(--parch);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #fff8e4,
+    inset 0 calc(var(--u) * -2) 0 0 var(--parchS);
+}
+.desk-page .menu a:hover {
+  background: #f6edd4;
+}
+.desk-page .menu [aria-pressed="true"] {
+  color: var(--cream);
+  background: var(--pine);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 #123323;
+}
+.desk-page .step-no {
+  border: 0;
+  margin: 0 calc(var(--u) * 4) 0 var(--u);
+  box-shadow:
+    var(--cut),
+    inset calc(-1 * var(--u)) calc(-1 * var(--u)) 0 0 #c98a1e,
+    inset var(--u) var(--u) 0 0 #ffeaa0;
+}
+
+/* The first screen: the pitch on a board, what to press on the parchment under it. */
+.first .desk-in {
+  position: static;
+  height: 100%;
+}
+.welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.pitch {
+  position: relative;
+  z-index: 1;
+  padding: calc(var(--u) * 9) calc(var(--u) * 9) calc(var(--u) * 10);
+  color: var(--cream);
+  box-shadow:
+    var(--cut),
+    inset 0 var(--u) 0 0 var(--wood-hi),
+    inset 0 calc(var(--u) * -2) 0 0 var(--wood-lo);
+}
+.pitch h2 {
+  font-size: var(--f2);
+  line-height: 1.15;
+  text-wrap: balance;
+  text-shadow: 0 calc(var(--t) * 2) 0 var(--line);
+}
+.welcome .paper {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 7);
+  padding: calc(var(--u) * 11) calc(var(--u) * 10) calc(var(--u) * 8);
+}
+.story {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 5);
+  padding: 0 0 calc(var(--u) * 3);
+  font-size: calc(var(--t) * 13);
+  line-height: 1.35;
+}
+.story li {
+  display: grid;
+  grid-template-columns: calc(var(--u) * 14) minmax(0, 1fr);
+  align-items: center;
+  gap: calc(var(--u) * 5);
+}
+.story .pix {
+  justify-self: center;
+}
+.welcome .start {
+  gap: calc(var(--u) * 5);
+  min-height: calc(var(--u) * 26);
+}
+.welcome .start span {
+  font-size: var(--fh);
+}
+.welcome .start small {
+  display: block;
+  font-size: var(--f1);
+  font-weight: 400;
+}
+.welcome footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 calc(var(--u) * 6);
+  margin-top: auto;
+  padding-top: calc(var(--u) * 4);
+  border-top: var(--u) dashed var(--parchS);
+}
+.welcome footer a {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 44px;
+  font-weight: 700;
+}
+
+.steps {
+  margin-top: calc(var(--u) * 15);
+}
+.steps ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 10);
+  list-style: none;
+  padding: 0;
+}
+.steps li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 7);
+}
+/* A string between the numbers. */
+.steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(50% + var(--u) * 12);
+  right: calc(-50% + var(--u) * 2);
+  top: calc(var(--u) * 6);
+  height: calc(var(--u) * 2);
+  background: repeating-linear-gradient(
+    90deg,
+    var(--mtn) 0 calc(var(--u) * 3),
+    transparent 0 calc(var(--u) * 6)
+  );
+}
+.steps .num {
+  display: grid;
+  place-items: center;
+  width: calc(var(--u) * 14);
+  height: calc(var(--u) * 14);
+  font-size: var(--fh);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--gold);
+  box-shadow:
+    var(--cut),
+    inset calc(var(--u) * -1) calc(var(--u) * -1) 0 0 #c98a1e,
+    inset var(--u) var(--u) 0 0 #ffeaa0,
+    0 calc(var(--u) * 3) 0 0 rgb(0 0 0 / 35%);
+}
+.steps .paper {
+  flex: 1;
+  width: 100%;
+  padding: calc(var(--u) * 7) calc(var(--u) * 8) calc(var(--u) * 5);
+}
+.steps h3 {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  min-height: calc(var(--u) * 12);
+  margin-bottom: calc(var(--u) * 2);
+  font-size: var(--fh);
+  line-height: 1.1;
+}
+.more-info > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: var(--u);
+}
+.steps details p {
+  padding-bottom: calc(var(--u) * 3);
+}
+.terms {
+  margin-top: calc(var(--u) * 20);
+}
+.page > .terms {
+  /* The parchment itself keeps the page's side margins. */
+  width: calc(100% - var(--u) * 20);
+  max-width: calc(var(--u) * 440);
+  padding: 0 calc(var(--u) * 9) calc(var(--u) * 9);
+}
+.nameplate {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  margin: calc(var(--u) * -6) 0 calc(var(--u) * 6) calc(var(--u) * -5);
+  padding: calc(var(--u) * 3) calc(var(--u) * 6) calc(var(--u) * 4);
+  font-size: var(--fh);
+  line-height: 1.1;
+  color: var(--cream);
+  text-shadow: 0 var(--t) 0 var(--line);
+  --shade: calc(var(--u) * 2) 0 0 rgb(28 15 10 / 30%);
+}
+.terms ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 7) calc(var(--u) * 11);
+  list-style: none;
+  padding: 0;
+}
+.terms li {
+  display: grid;
+  grid-template-columns: calc(var(--u) * 12) minmax(0, 1fr);
+  gap: calc(var(--u) * 4);
+  overflow-wrap: anywhere;
+}
+.terms li .pix {
+  justify-self: center;
+  margin-top: var(--u);
+}
+.tell-us {
+  margin-top: calc(var(--u) * 10);
+  text-align: center;
+}
+.tell-us a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--snL);
+}
+
+/* Two columns with little room for them: the plates give their pictures to the words. */
+@media (min-width: 640px) and (max-width: 1099px) {
+  .plate {
+    justify-content: center;
+    padding-inline: var(--u);
+    text-align: center;
+  }
+  .plate > .pix {
+    display: none;
+  }
+  .plate .big {
+    font-size: var(--f1);
+  }
+}
+/* A low window, such as a small laptop's or a phone on its side: less wall, more camp. */
+@media (min-width: 640px) and (max-height: 740px) {
+  .desk-page {
+    --sp: 2px;
+  }
+  .page > :not(.night, dialog) {
+    padding-inline: calc(var(--u) * 5);
+  }
+  .places {
+    gap: calc(var(--u) * 8);
+    padding-top: calc(var(--u) * 14);
+  }
+  .sign {
+    top: calc(var(--u) * -14);
+  }
+  .window {
+    height: clamp(var(--u) * 66, 100svh - var(--u) * 53, var(--u) * 216);
+  }
+  .plates,
+  .actions {
+    margin-top: calc(var(--u) * 9);
+  }
+  .plate,
+  .actions button {
+    height: calc(var(--u) * 26);
+  }
+  .note {
+    padding: calc(var(--u) * 6) calc(var(--u) * 8) calc(var(--u) * 5);
+  }
+  .note h3 {
+    margin-bottom: calc(var(--u) * 1);
+  }
+  .pitch {
+    padding: calc(var(--u) * 5) calc(var(--u) * 7) calc(var(--u) * 6);
+  }
+  .pitch h2 {
+    font-size: calc(var(--t) * 13);
+  }
+  .welcome .paper {
+    gap: calc(var(--u) * 5);
+    padding: calc(var(--u) * 6) calc(var(--u) * 8) calc(var(--u) * 5);
+  }
+  /* The first screen and the first steps are as high as their words. */
+  .first-run .desk-in {
+    position: static;
+    min-height: 100%;
+  }
+}
+@media (min-width: 640px) and (max-width: 899px) and (max-height: 740px) {
+  .places {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* Room for wider lines in the two notes. */
+@media (min-width: 900px) and (min-height: 860px) {
+  .note dl > div {
+    padding-block: calc(var(--u) * 3);
+  }
+}
+/* A large screen: every pixel of the page one third larger, words included. */
+@media (min-width: 1700px) and (min-height: 940px) {
+  .desk-page {
+    --u: 4px;
+    --t: 2px;
+    --sp: 4px;
+  }
+}
+
+/* One column: the camp on top, the desk under it. */
+@media (max-width: 639px), (max-width: 899px) and (min-height: 741px) {
+  .page > :not(.night, dialog) {
+    padding-inline: calc(var(--u) * 3);
+  }
+  .places {
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(var(--u) * 7);
+    padding-top: calc(var(--u) * 14);
+  }
+  .desk-page {
+    --sp: 2px;
+  }
+  .sign {
+    top: calc(var(--u) * -14);
+  }
+  .window {
+    height: clamp(170px, min(66vw, 36svh), 460px);
+  }
+  .plates {
+    gap: calc(var(--u) * 4);
+    margin-top: calc(var(--u) * 9);
+  }
+  .plate {
+    justify-content: center;
+    height: auto;
+    min-height: calc(var(--u) * 23);
+    padding: calc(var(--u) * 3) calc(var(--u) * 1) calc(var(--u) * 4);
+    text-align: center;
+  }
+  .plate > .pix {
+    display: none;
+  }
+  .desk {
+    min-height: 0;
+  }
+  .desk-in {
+    position: static;
+  }
+  .beam {
+    gap: calc(var(--u) * 2);
+    padding-left: calc(var(--u) * 5);
+  }
+  .beam h2 {
+    font-size: calc(var(--t) * 13);
+    white-space: nowrap;
+  }
+  .beam .badge {
+    padding-inline: calc(var(--u) * 2.5);
+  }
+  .plate .big.date {
+    font-size: var(--f1);
+    white-space: nowrap;
+  }
+  .note {
+    padding: calc(var(--u) * 7) calc(var(--u) * 6);
+  }
+  .notes {
+    overflow: visible;
+  }
+  /* An open sheet can always scroll up to the actions, also while it still loads. */
+  .place.paper {
+    min-height: calc(100svh - var(--u) * 66);
+  }
+  .actions {
+    gap: calc(var(--u) * 4);
+    margin-top: 0;
+    margin-bottom: calc(var(--u) * 9);
+  }
+  .desk-page .sheet-head {
+    grid-template-columns: 1fr 48px;
+    grid-template-areas: "t x" "b b";
+    gap: 0;
+    padding-left: calc(var(--u) * 5);
+  }
+  .desk-page .sheet-body {
+    padding-inline: calc(var(--u) * 5);
+  }
+  .pitch {
+    padding: calc(var(--u) * 6) calc(var(--u) * 6) calc(var(--u) * 7);
+  }
+  .pitch h2 {
+    font-size: calc(var(--t) * 13);
+  }
+  .welcome .paper {
+    gap: calc(var(--u) * 6);
+    padding: calc(var(--u) * 7) calc(var(--u) * 6) calc(var(--u) * 5);
+  }
+  .steps ol {
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(var(--u) * 8);
+  }
+  .steps li {
+    display: grid;
+    grid-template-columns: calc(var(--u) * 14) minmax(0, 1fr);
+    align-items: start;
+    gap: calc(var(--u) * 5);
+  }
+  .steps li:not(:last-child)::before {
+    left: calc(var(--u) * 6);
+    right: auto;
+    top: calc(var(--u) * 17);
+    bottom: calc(var(--u) * -6);
+    width: calc(var(--u) * 2);
+    height: auto;
+    background: repeating-linear-gradient(
+      180deg,
+      var(--mtn) 0 calc(var(--u) * 3),
+      transparent 0 calc(var(--u) * 6)
+    );
+  }
+  .steps .paper {
+    padding-inline: calc(var(--u) * 6);
+  }
+  .page > .terms {
+    width: calc(100% - var(--u) * 6);
+    padding-inline: calc(var(--u) * 6);
+  }
+  .terms ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Signing rises from below, so the lanterns stay in view. */
+  .desk-page dialog.signsheet {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    height: auto;
+    /* Never less than what a short sheet needs: what is signed is always in view. */
+    max-height: max(100svh - min(66vw, 460px) - var(--u) * 20, min(100svh - var(--u) * 4, 400px));
+    animation: rise 0.4s steps(8) both;
+  }
+}
+/* The smallest phones: the boards give way to their words. */
+@media (max-width: 345px) {
+  .plates,
+  .actions {
+    gap: calc(var(--u) * 3);
+  }
+  .plate .big.date {
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .actions button {
+    height: auto;
+    min-height: calc(var(--u) * 28);
+  }
+}
+
+/* The signing sheet comes up from below in one column. */
+@keyframes rise {
+  from {
+    transform: translateY(100%);
+  }
+}

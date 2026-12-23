@@ -1,29 +1,18 @@
 /**
  * What hangs around the camp on the owner app's page, drawn like the camp
  * itself with `fillRect` on whole pixels: the carved picture window with its
- * garland, bows and snowy sill, the Bondfire sign on two ropes, the snow that
- * lies on boards, and the snowy ground at the end of the page.
+ * garland, bows and snowy sill, the Bondfire sign on two ropes, and the snow
+ * that lies on boards.
  */
 import { P, R, hash, layer, sprite, type Ctx } from "./art.ts";
+import { Drawing, LIGHTS, drop, garland } from "./drawing.ts";
+import { RAIL, SILL, windowPixel } from "./scene.ts";
 
-/** The window's rails in window pixels: the sides and the top, and the sill. */
-export const RAIL = 6;
-export const SILL = 7;
 /** How far the window's drawing reaches past its box: snow, bows and the sill's ends. */
 const OVER = 5;
-/** The narrowest camp the window shows, in window pixels: cabin, fire and tree all in view. */
-const CAMP_W = 160;
 
-/** Seconds between two steps of the lights. */
-const TWINKLE = 900;
 const INK = "#1c0f0a";
 const WOOD_M = "#5c3322";
-const LIGHTS = [P.red, P.yel, P.ice, P.org] as const;
-
-/** One window pixel in CSS px for a window this wide: a whole number of device pixels. */
-export function windowPixel(width: number, dpr: number): number {
-  return Math.max(1, Math.floor((width * dpr) / (CAMP_W + 2 * RAIL))) / dpr;
-}
 
 const BOW = [
   "..rrr...rrr..",
@@ -80,7 +69,7 @@ function block(g: Ctx, x: number, y: number): void {
 }
 
 /** Snow lying along an upper edge from x to x + n: up to `deep` pixels, thin at both ends. */
-export function drift(g: Ctx, x: number, y: number, n: number, deep: number, seed: number): void {
+function drift(g: Ctx, x: number, y: number, n: number, deep: number, seed: number): void {
   for (let i = 0; i < n; i++) {
     const end = Math.min(i, n - 1 - i);
     const wave = hash(i >> 3, seed) * 0.6 + hash(i >> 1, seed + 1) * 0.4;
@@ -94,89 +83,13 @@ export function drift(g: Ctx, x: number, y: number, n: number, deep: number, see
   }
 }
 
-/** The garland's drop below its pins at `x`, 0 to 4 pixels. */
-const drop = (x: number, swag: number): number => {
-  const f = (((x % swag) + swag) % swag) / swag;
-  return Math.round(4 * 4 * f * (1 - f) * 0.95);
-};
-
-/** A pine garland `n` long hung in whole swags, with lights. */
-function garland(g: Ctx, n: number, top: number, swags: number, step: number): void {
-  const swag = n / swags;
-  for (let x = 0; x < n; x++) {
-    const y = top + drop(x, swag);
-    const h = hash(x, 3);
-    R(g, P.pnD, x, y - 1, 1, 5);
-    R(g, P.pnM, x, y, 1, 3);
-    if (h < 0.5) R(g, P.grn, x, y + (h < 0.18 ? 0 : h < 0.36 ? 1 : 2));
-    if (h > 0.66) R(g, P.pnM, x, y + 4);
-    if (h < 0.2) R(g, P.pnM, x, y - 2);
-    if (h > 0.9) R(g, P.snL, x, y - 1);
-  }
-  for (let i = 0, x = 7; x < n - 7; i++, x += 7) {
-    const y = top + drop(x, swag) + 3;
-    const col = LIGHTS[i % LIGHTS.length] ?? P.red;
-    const on = (i + step) % 3 !== 0;
-    R(g, P.pnD, x, y - 1, 2, 1);
-    R(g, on ? col : P.redD, x, y, 2, 2);
-    if (on) R(g, P.core, x, y);
-  }
-}
-
-/** Draws on a canvas, again when its box changes size, and once per twinkle unless motion is reduced. */
-abstract class Drawing {
-  protected step = 0;
-  private timer = 0;
-  private readonly ro: ResizeObserver;
-  private readonly still = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-  constructor(
-    protected readonly canvas: HTMLCanvasElement,
-    box: HTMLElement,
-    twinkles: boolean,
-  ) {
-    this.ro = new ResizeObserver(() => {
-      this.draw();
-    });
-    this.ro.observe(box);
-    if (!twinkles) return;
-    this.timer = window.setInterval(() => {
-      if (this.still.matches || document.hidden) return;
-      this.step++;
-      this.draw();
-    }, TWINKLE);
-  }
-
-  destroy(): void {
-    this.ro.disconnect();
-    window.clearInterval(this.timer);
-  }
-
-  /** The canvas `w` x `h` device pixels large, cleared. */
-  protected size(w: number, h: number, dpr: number): Ctx | null {
-    const { canvas } = this;
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== h) canvas.height = h;
-    canvas.style.width = `${String(w / dpr)}px`;
-    canvas.style.height = `${String(h / dpr)}px`;
-    const g = canvas.getContext("2d");
-    if (!g) return null;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, w, h);
-    return g;
-  }
-
-  protected abstract draw(): void;
-}
-
 /** The window's wood, snow, garland and bows, around the box `.window`. */
 export class WindowFrame extends Drawing {
   constructor(
     canvas: HTMLCanvasElement,
     private readonly box: HTMLElement,
   ) {
-    super(canvas, box, true);
-    this.draw();
+    super(canvas, box);
   }
 
   protected draw(): void {
@@ -233,7 +146,7 @@ export class WindowFrame extends Drawing {
       R(g, WOOD_M, x, 2 + (x % 2), 4 + Math.floor(hash(x, 62) * 6), 1);
     drift(g, -3, 1, lw, 3, 67);
     from(0, 0);
-    garland(g, W, RAIL - 1, Math.max(3, Math.round(W / 26)), this.step);
+    garland(g, W, RAIL - 1, Math.max(3, Math.round(W / 26)), 3, this.step);
     sprite(g, BOW, BOW_MAP, -3, 0);
     from(ow - 10 * sd, 0);
     sprite(g, BOW, BOW_MAP, 0, 0);
@@ -351,11 +264,14 @@ const FLAME_MAP = { r: P.red, o: P.org, y: P.yel, c: P.core };
 
 /** The sign's board in sign pixels, the ropes above it and the lights below. */
 const BOARD = { w: 96, h: 29 };
+const BOARD_X = 4;
 const ROPE = 13;
-export const SIGN = { w: BOARD.w + 8, h: ROPE + BOARD.h + 8 };
+/** The top of the name's capital. */
+const NAME_Y = ROPE + 10;
+const SIGN = { w: BOARD.w + 2 * BOARD_X, h: ROPE + BOARD.h + 8 };
 
 /** A board's face: grain, knots, a lit upper edge, a dark lower one, and an outline with cut corners. */
-function board(g: Ctx, x: number, y: number, w: number, h: number, seed: number): void {
+function plank(g: Ctx, x: number, y: number, w: number, h: number, seed: number): void {
   R(g, INK, x + 1, y, w - 2, h);
   R(g, INK, x, y + 1, w, h - 2);
   R(g, P.wd, x + 1, y + 1, w - 2, h - 2);
@@ -384,9 +300,20 @@ function nail(g: Ctx, x: number, y: number): void {
 
 /** The hanging sign: ropes, board, snow, the lit name and a string of lights. */
 export class Sign extends Drawing {
+  /** What never changes, in sign pixels: all that is behind the flame, and the letters in front of it. */
+  private readonly back: HTMLCanvasElement;
+  private readonly face: HTMLCanvasElement;
+  /** Where the i stands, under its flame. */
+  private readonly dot: number;
+
   constructor(canvas: HTMLCanvasElement) {
-    super(canvas, document.documentElement, true);
-    this.draw();
+    super(canvas, null);
+    const [back, g] = layer(SIGN.w, SIGN.h);
+    const [face, front] = layer(SIGN.w, SIGN.h);
+    this.back = back;
+    this.face = face;
+    this.board(g);
+    this.dot = this.letters(g, front);
   }
 
   protected draw(): void {
@@ -397,7 +324,26 @@ export class Sign extends Drawing {
     const g = this.size(SIGN.w * sd, SIGN.h * sd, dpr);
     if (!g) return;
     g.setTransform(sd, 0, 0, sd, 0, 0);
-    const x0 = 4;
+    g.drawImage(this.back, 0, 0);
+    // The flame over the i, with a dark edge so it stands on the wood.
+    const flame = FLAME[this.step % 2] ?? FLAME[0];
+    const x = this.dot - 1;
+    const y = NAME_Y - 3;
+    for (const [dx, dy] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ] as const)
+      sprite(g, flame, { r: INK, o: INK, y: INK, c: INK }, x + dx, y + dy);
+    sprite(g, flame, FLAME_MAP, x, y);
+    g.drawImage(this.face, 0, 0);
+    this.lights(g, BOARD_X, ROPE + BOARD.h - 2);
+  }
+
+  /** The ropes, and the board with its nails and its snow. */
+  private board(g: Ctx): void {
+    const x0 = BOARD_X;
     const y0 = ROPE;
     for (const rx of [x0 + 19, x0 + BOARD.w - 22]) {
       R(g, INK, rx - 1, 0, 5, ROPE + 4);
@@ -407,19 +353,17 @@ export class Sign extends Drawing {
         R(g, "#e6cb94", rx + (y % 3), y);
       }
     }
-    board(g, x0, y0, BOARD.w, BOARD.h, 5);
+    plank(g, x0, y0, BOARD.w, BOARD.h, 5);
     nail(g, x0 + 20, y0 + 5);
     nail(g, x0 + BOARD.w - 21, y0 + 5);
     drift(g, x0, y0 + 1, 18, 3, 71);
     drift(g, x0 + 24, y0 + 1, BOARD.w - 48, 4, 73);
     drift(g, x0 + BOARD.w - 17, y0 + 1, 17, 3, 79);
-    this.name(g, y0 + 10);
-    this.lights(g, x0, y0 + BOARD.h - 2);
   }
 
-  private name(g: Ctx, y0: number): void {
-    const [ink, a] = layer(SIGN.w, SIGN.h);
-    const [face, b] = layer(SIGN.w, SIGN.h);
+  /** The name: its dark edge on `a`, its letters on `b`. Returns where the i stands. */
+  private letters(a: Ctx, b: Ctx): number {
+    const y0 = NAME_Y;
     const width = Array.from(WORD).reduce((n, ch) => n + (GLYPHS[ch]?.[0]?.length ?? 0) + 2, -2);
     let x = Math.round((SIGN.w - width) / 2);
     let dot = 0;
@@ -452,18 +396,7 @@ export class Sign extends Drawing {
       });
       x += cw + 2;
     }
-    g.drawImage(ink, 0, 0);
-    // The flame over the i, with a dark edge so it stands on the wood.
-    const flame = FLAME[this.step % 2] ?? FLAME[0];
-    for (const [dx, dy] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-    ] as const)
-      sprite(g, flame, { r: INK, o: INK, y: INK, c: INK }, dot - 1 + dx, y0 - 3 + dy);
-    sprite(g, flame, FLAME_MAP, dot - 1, y0 - 3);
-    g.drawImage(face, 0, 0);
+    return dot;
   }
 
   /** A string of lights under the board, in three swags. */
