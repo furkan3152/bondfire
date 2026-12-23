@@ -20,7 +20,7 @@ const TALL: [number, number, number][] = [
 
 describe("text on a tall screen", () => {
   it.each(TALL)("fits at %i x %i, ratio %d", (w, h, dpr) => {
-    const L = computeLayout(w, h, dpr, "landing");
+    const L = computeLayout(w, h, dpr);
     const body = L.t * 11;
     expect(body).toBeGreaterThanOrEqual(16);
     expect(body).toBeLessThanOrEqual(w < 600 ? 18 : 28);
@@ -32,8 +32,8 @@ describe("text on a tall screen", () => {
   });
 
   it("keeps the desktop sizes", () => {
-    expect(computeLayout(1280, 720, 1, "landing").t * 11).toBe(22);
-    expect(computeLayout(1440, 900, 2, "landing").t * 11).toBe(16.5);
+    expect(computeLayout(1280, 720, 1).t * 11).toBe(22);
+    expect(computeLayout(1440, 900, 2).t * 11).toBe(16.5);
   });
 });
 
@@ -41,11 +41,11 @@ describe("the frame around the page", () => {
   it.each([...TALL, [1280, 720, 1], [1440, 900, 2], [1920, 1080, 1], [844, 390, 3]] as const)(
     "leaves room for the page at %i x %i, ratio %d",
     (w, h, dpr) => {
-      const { css, sd, rail } = frameSize(w, h, dpr, "landing");
+      const { css, sd, rail } = frameSize(w, h, dpr);
       // Whole device pixels, and never more than a tenth of the width for both rails.
       expect(css * dpr).toBeCloseTo(sd * rail, 6);
       expect(2 * css).toBeLessThan(w / 10);
-      const L = computeLayout(w - 2 * css, h - 2 * css, dpr, "landing");
+      const L = computeLayout(w - 2 * css, h - 2 * css, dpr);
       expect(L.t * 190).toBeLessThan(w - 2 * css);
       expect(L.t * 11).toBeGreaterThanOrEqual(16);
     },

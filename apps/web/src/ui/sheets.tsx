@@ -910,6 +910,7 @@ export function PassSheet(
           <HoldButton
             label={t.sendHome}
             hint={t.keepHolding}
+            stop
             disabled={act.busy}
             onHold={() => void ownerPass({ revoke: true }, t.sentHome)}
           />

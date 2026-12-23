@@ -13,7 +13,6 @@ import { Stage } from "../ui/Stage.tsx";
 /** The limits of packages/practice/src/feedback.ts. */
 const TEXT_MAX = 2_000;
 const NAME_MAX = 80;
-const NO_ICONS: never[] = [];
 
 const t = {
   title: "Your feedback",
@@ -101,7 +100,7 @@ export function Feedback() {
 
   return (
     <main>
-      <Stage mode="gift" state={scene} icons={NO_ICONS} sheetOpen>
+      <Stage state={scene}>
         <h1 className="sr-only">Bondfire</h1>
       </Stage>
       <Sheet title={t.title} className="gift-panel" modal={false}>

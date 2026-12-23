@@ -111,9 +111,23 @@ const PRACTICE_STRINGS = {
 
 export const STRINGS = {
   ...(PRACTICE_SITE ? PRACTICE_STRINGS : ({} as typeof PRACTICE_STRINGS)),
+  /** The desk: its head, the plan and the log. */
+  myAccount: "My account",
+  myPlan: "My plan",
+  botBuys: "The bot buys",
+  highestPrice: "Highest price",
+  perBond: (p: string) => `$${p} a bond`,
+  nextBuyRow: "Next buy",
+  ends: "Ends",
+  noPlanYet: "No plan yet. The bot buys nothing.",
+  campLog: "Camp log",
+  botBought: "The bot bought",
+  more: "More",
+  beforeStart: "Before you start",
   tagline: "A little into US Treasuries, every week.",
-  /** The story in one line under the tagline (README: the owner key and the keeper's limit). */
-  story: "A bot buys for you. Only you can take money out, with two post-quantum keys.",
+  /** The story in two lines under the tagline (README: the owner key and the keeper's limit). */
+  story1: "A bot buys for you.",
+  story2: "Only you can take money out, with two post-quantum keys.",
   light: "Get started",
   realMoney: "Real money.",
   /** The real-money screen before a camp is made (realmoney.tsx). */
@@ -474,6 +488,12 @@ export const STRINGS = {
   lastBuyLabel: "The bot's last buy",
   unfinished: "What is unfinished",
   howTitle: "How it works",
+  /** The three steps in short; the longer words are folded under each. */
+  step1Short: PRACTICE_SITE
+    ? "Take free test money here, or send XLM from your exchange."
+    : "Send XLM from your exchange. It becomes USDC in your account.",
+  step2Short: "How often, how much, a price cap and an end date. The bot can't withdraw or send.",
+  step3Short: (bond: string) => `Sell for USDC or keep ${bond}. Only you can take money out.`,
   step1Title: "Add money",
   step1: (cap: string) =>
     `Send XLM from your exchange to your entry wallet. It becomes USDC and moves into your account, up to the account limit of $${cap}. The entry wallet is not post-quantum: money waits there on its way in and out.`,
@@ -483,7 +503,6 @@ export const STRINGS = {
   step3Title: "Take out",
   step3: (bond: string) =>
     `Sell for USDC or keep ${bond}. Between the account and your exchange, money passes through your entry wallet (not post-quantum).`,
-  fine: "USTRY is issued by Etherfuse. They can freeze or take back tokens. Its price can change. This is not a bank account. New and not audited.",
   /** What a saver earns, with no figure and no promise. */
   earns:
     "What you earn is the change in a bond's price, which follows the US Treasuries behind it; it can rise or fall. Bondfire adds no return of its own.",
@@ -572,7 +591,6 @@ export const STRINGS = {
   loading: "Loading",
   inCamp: "in account",
   waitingModel: "The model chose to wait.",
-  inEntryAmount: (xlm: string, usdc: string) => `${xlm} XLM · $${usdc} USDC`,
   sackHint: "Entry wallet: tap for its amount",
   /** A gift whose sender wallet lacks the USDC (token error #10 or #13). */
   giftNoUsdc: "This wallet has no USDC, or not enough. Nothing was sent.",

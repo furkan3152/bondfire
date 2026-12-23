@@ -71,10 +71,17 @@ export function NetworkBadge(props: { className?: string }) {
 }
 
 /**
- * A parchment sheet: the side panel on desktop, rising from below on a
- * phone. Modal, so focus stays inside; without `onClose` it cannot be
- * dismissed (the first-run steps). When it goes, focus returns to what had
- * it before (the button that opened it).
+ * True inside the page's desk: a sheet then takes its place on the desk's
+ * parchment instead of floating over the page.
+ */
+export const DeskContext = createContext(false);
+
+/**
+ * A parchment sheet. On the owner app's desk it is part of the page, in the
+ * place of the overview; elsewhere it is the side panel on desktop and rises
+ * from below on a phone. A floating one is modal, so focus stays inside;
+ * without `onClose` a sheet cannot be dismissed (the first-run steps). When
+ * it goes, focus returns to what had it before (the button that opened it).
  */
 export function Sheet(props: {
   title: string;
@@ -98,7 +105,23 @@ export function Sheet(props: {
   const [openedWith, setOpenedWith] = useState(toast);
   const still = toast !== null && openedWith?.text === toast.text && openedWith.link === toast.link;
   if (openedWith !== null && !still) setOpenedWith(null);
-  const modal = props.modal !== false;
+  // The fee question floats above the desk, like the signing sheet.
+  const docked = useContext(DeskContext) && props.className?.includes("signsheet") !== true;
+  const modal = props.modal !== false && !docked;
+  // On the desk Escape closes the sheet from anywhere on the page, as in a modal one, unless a
+  // question or a signature is open above it.
+  const { onClose, busy } = props;
+  useEffect(() => {
+    if (!docked || onClose === undefined || busy === true) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector("dialog:modal") === null) onClose();
+    };
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("keydown", key);
+    };
+  }, [docked, onClose, busy]);
   useEffect(() => {
     const d = ref.current;
     const opener = document.activeElement;
@@ -130,7 +153,7 @@ export function Sheet(props: {
   return (
     <dialog
       ref={ref}
-      className={`sheet parch ${props.className ?? ""}`}
+      className={`sheet parch ${docked ? "docked " : ""}${props.className ?? ""}`}
       aria-label={props.title}
       onKeyDown={(e) => {
         // A browser lets a dialog's cancel be prevented only once; Escape is stopped here first.
@@ -183,6 +206,8 @@ export function HoldButton(props: {
   onPress?: (down: boolean) => void;
   /** Shown for a moment after a press that ended too soon. */
   hint?: string;
+  /** It ends something: drawn in red. */
+  stop?: boolean;
 }) {
   const [progress, setProgress] = useState(0);
   const [hint, setHint] = useState(false);
@@ -232,7 +257,7 @@ export function HoldButton(props: {
   return (
     <button
       type="button"
-      className="hold"
+      className={props.stop === true ? "hold stop" : "hold"}
       disabled={props.disabled}
       style={{ "--p": String(progress) } as CSSProperties}
       onPointerDown={begin}

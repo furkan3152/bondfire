@@ -4,7 +4,7 @@
  * upper corners. Drawn like the scene, with `fillRect` on its pixel grid.
  */
 import { P, R, hash, type Ctx } from "./art.ts";
-import { computeLayout, type Mode } from "./scene.ts";
+import { computeLayout } from "./scene.ts";
 
 /** The rails' width in frame pixels, on a tall screen and on a wide one. */
 const RAIL = { port: 3, land: 5 } as const;
@@ -19,9 +19,8 @@ export function frameSize(
   vw: number,
   vh: number,
   dpr: number,
-  mode: Mode,
 ): { sd: number; rail: number; css: number } {
-  const L = computeLayout(vw, vh, dpr, mode);
+  const L = computeLayout(vw, vh, dpr);
   const rail = L.port ? RAIL.port : RAIL.land;
   return { sd: L.sd, rail, css: (rail * L.sd) / dpr };
 }
@@ -78,10 +77,7 @@ export class Frame {
   private step = 0;
   private readonly still = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  constructor(
-    private readonly canvas: HTMLCanvasElement,
-    private readonly mode: Mode,
-  ) {
+  constructor(private readonly canvas: HTMLCanvasElement) {
     const g = canvas.getContext("2d");
     if (!g) throw new Error("no 2d canvas");
     this.g = g;
@@ -103,7 +99,7 @@ export class Frame {
     const vw = document.documentElement.clientWidth || window.innerWidth;
     const vh = window.innerHeight;
     const dpr = window.devicePixelRatio || 1;
-    const { sd, rail: w } = frameSize(vw, vh, dpr, this.mode);
+    const { sd, rail: w } = frameSize(vw, vh, dpr);
     const cw = Math.round(vw * dpr);
     const ch = Math.round(vh * dpr);
     const { canvas, g } = this;

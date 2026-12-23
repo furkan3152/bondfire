@@ -41,8 +41,6 @@ function banner(camp: string): string[] {
   return out;
 }
 
-const NO_ICONS: never[] = [];
-
 /** Where a gift is: idle, the wallet list is open, the wallet is signing, the transaction is sent. */
 type GiftState = "idle" | "opening" | "signing" | "sending";
 
@@ -118,10 +116,7 @@ export function Gift() {
   return (
     <main>
       <Stage
-        mode="gift"
         state={sceneState}
-        icons={NO_ICONS}
-        sheetOpen
         onScene={(s) => {
           scene.current = s;
         }}

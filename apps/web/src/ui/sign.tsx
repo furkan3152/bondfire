@@ -80,6 +80,8 @@ function SignSheet(props: {
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
+    // On a phone the lanterns show above the signing sheet, so the page goes up to the camp.
+    if (window.matchMedia("(max-width: 899px)").matches) window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {

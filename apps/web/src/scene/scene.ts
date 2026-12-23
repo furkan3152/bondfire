@@ -11,8 +11,13 @@
  * class writes on the root element. Sprites step at 10 fps inside a 30 fps
  * loop that stops while the page is hidden; the loop allocates nothing.
  * `prefers-reduced-motion` shows still frames only.
+ *
+ * On the owner app the same camp is a picture in a window on the page
+ * ({@link windowLayout}): it follows the size of that window, never moves its
+ * camera, and writes its variables on the picture's own element.
  */
 import { frameSize } from "./frame.ts";
+import { RAIL, SILL, windowPixel } from "./window.ts";
 import {
   P,
   R,
@@ -20,7 +25,6 @@ import {
   dz,
   ease,
   hash,
-  icon,
   lanternGlass,
   lanternHousing,
   layer,
@@ -38,7 +42,6 @@ import {
   stones,
   tree,
   type Ctx,
-  type IconName,
   type Light,
 } from "./art.ts";
 
@@ -85,8 +88,6 @@ export interface Layout {
   u: number;
   t: number;
   port: boolean;
-  /** A wide screen under 100 scene pixels tall (a phone on its side). */
-  short: boolean;
   fx: number;
   hz: number;
   fb: number;
@@ -97,8 +98,6 @@ export interface Layout {
   treeH: number;
   lanDx: number;
   lanBase: number;
-  numY: number;
-  plank: Box;
   panel: Box;
   cam: { x: number; y: number };
   sack: Pt;
@@ -107,37 +106,12 @@ export interface Layout {
   keepUp: Pt;
   shed: Pt;
   sled: Pt;
-  /** Kept clear of stars and snow: the numbers or the title. */
-  text: Box;
-  /** Landing only: where the three steps start. */
-  stepsY: number;
 }
 
 const DPR_MIN_TEXT = 16;
 
-/** The text block's size in CSS px (the numbers or the title), as measured on the page. */
-export interface TextSize {
-  w: number;
-  h: number;
-}
-
-/**
- * The text block's size in text pixels before it is measured: the title
- * (44 + 22 x 1.4 on a wide screen, 44 + 11 x 1.4 on a phone, 2 scene pixels
- * apart) or the three numbers (33, 22 and 11 at line height 1.1).
- */
-function estimateText(mode: Mode, port: boolean): { w: number; h: number; gap: number } {
-  if (mode === "landing") return { w: port ? 190 : 240, h: port ? 60 : 75, gap: 2 };
-  return { w: 130, h: 73, gap: 1 };
-}
-
-export function computeLayout(
-  vw: number,
-  vh: number,
-  dpr: number,
-  mode: Mode,
-  measured: TextSize | null = null,
-): Layout {
+/** The camp that fills the screen of the gift and feedback pages, beside (on a phone above) their sheet. */
+export function computeLayout(vw: number, vh: number, dpr: number): Layout {
   const port = vw / vh < 0.9;
   // Text pixel: the smallest whole number of device pixels that keeps body
   // text (11 text pixels per em in Pixelify Sans) at 16 CSS px or more.
@@ -166,12 +140,7 @@ export function computeLayout(
   const H = Math.ceil((vh * dpr) / sd);
   const u = sd / dpr;
   const fx = W >> 1;
-  // The text block in scene pixels: measured when the page has drawn it.
-  const est = estimateText(mode, port);
-  const tw = measured ? Math.ceil(measured.w / u) : Math.ceil(est.w / m);
-  const th = measured ? Math.ceil(measured.h / u) : Math.ceil(est.h / m) + est.gap;
-
-  const L = { W, H, sd, m, dpr, u, t: tg / dpr, port, short: false, fx } as Layout;
+  const L = { W, H, sd, m, dpr, u, t: tg / dpr, port, fx } as Layout;
   if (port) {
     L.hz = Math.round(H * 0.5);
     L.fb = Math.min(H - 58, L.hz + 54);
@@ -179,30 +148,16 @@ export function computeLayout(
     L.treeX = fx + 43;
     L.treeH = 50;
     L.lanDx = 22;
-    L.numY = 28;
-    // Phones get a taller plank: a label may need two lines under its icon.
-    const ph = W < 150 ? 22 : 18;
-    L.plank = { x: 2, y: H - ph - 4, w: W - 4, h: ph };
     const top = Math.max(50, Math.round(H * 0.3));
     L.panel = { x: 0, y: top, w: W, h: H - top };
   } else {
-    // A short screen (a phone on its side) gets the thinnest plank a 48 px target allows.
-    const short = H < 100;
-    L.short = short;
-    L.numY = Math.min(12, Math.max(6, Math.round(H * 0.07)));
     L.cabinX = fx - 91;
     L.treeX = fx + 58;
     L.treeH = Math.min(56, Math.round(H * 0.42));
     L.lanDx = 25;
-    const pw = Math.min(W - 8, 156);
-    const ph = short ? Math.max(10, Math.ceil(48 / u)) : 12;
-    L.plank = { x: fx - (pw >> 1), y: H - ph - (short ? 2 : 4), w: pw, h: ph };
-    // The lowest the fire may sit: lanterns and the sack above the plank.
-    const fbMax = L.plank.y - 19;
-    // The horizon sits under the text with room for the treeline (about 12 pixels).
-    const hzMin = L.numY - 2 + th + 12;
-    L.hz = Math.max(Math.round(H * 0.6), hzMin);
-    L.fb = Math.min(fbMax, Math.max(Math.round(H * 0.77), L.hz + 11));
+    L.hz = Math.round(H * 0.6);
+    // The lanterns and the sack stand above the lower edge.
+    L.fb = Math.min(H - 35, Math.max(Math.round(H * 0.77), L.hz + 11));
     if (L.fb - L.hz < 11) L.hz = L.fb - 11;
     const px = Math.round(W * 0.555);
     L.panel = { x: px, y: 2, w: W - 6 - px, h: H - 4 };
@@ -219,9 +174,10 @@ export function computeLayout(
     // the lanterns stand 22 pixels out, as on a phone, and the woodshed ends
     // 26 pixels left of the fire; the cabin's left end may then leave the screen.
     const clear = 7;
-    const narrow = L.short && W < 180;
+    const short = H < 100;
+    const narrow = short && W < 180;
     if (narrow) L.lanDx = 22;
-    const near = narrow ? fx - 85 : L.short ? fx - 87 : fx - 71;
+    const near = narrow ? fx - 85 : short ? fx - 87 : fx - 71;
     L.cabinX = Math.max(L.cabinX, Math.min(clear, near));
     const tw = Math.round(L.treeH * 0.3);
     L.treeX = Math.min(L.treeX, W - tw - 4);
@@ -237,10 +193,52 @@ export function computeLayout(
   L.cam = port
     ? { x: 0, y: Math.max(0, L.lanBase + 3 - L.panel.y) }
     : { x: Math.round(W * 0.2), y: 0 };
-  // The text zone: numbers in the camp, the title on the landing.
-  L.text = { x: fx - (tw >> 1) - 3, y: L.numY - 3, w: tw + 6, h: th + 4 };
-  L.stepsY = mode === "landing" && port ? H + 4 : H;
   return L;
+}
+
+/**
+ * The camp as a picture `bw` x `bh` CSS px large, one scene pixel `u` CSS px:
+ * nothing is written on it, so the sky holds only the moon and the stars.
+ */
+export function windowLayout(bw: number, bh: number, u: number, dpr: number): Layout {
+  const W = Math.ceil(bw / u - 1e-6);
+  const H = Math.ceil(bh / u - 1e-6);
+  const fx = W >> 1;
+  const ground = Math.min(62, Math.max(42, Math.round(H * 0.45)));
+  const hz = H - ground;
+  const fb = hz + Math.round(ground * 0.44);
+  const treeH = Math.min(58, Math.max(38, Math.round(H * 0.43)));
+  const none = { x: 0, y: H, w: 0, h: 0 };
+  const cabinX = Math.max(fx - 91, Math.min(7, fx - 71));
+  const cabinBase = hz + 15;
+  return {
+    W,
+    H,
+    sd: Math.round(u * dpr),
+    m: 1,
+    dpr,
+    u,
+    t: u,
+    port: false,
+    fx,
+    hz,
+    fb,
+    cabinX,
+    cabinBase,
+    treeX: Math.min(fx + 58, W - Math.round(treeH * 0.3) - 5),
+    treeBase: hz + 24,
+    treeH,
+    lanDx: 25,
+    lanBase: fb + 15,
+    panel: none,
+    cam: { x: 0, y: 0 },
+    sack: { x: fx + 38, b: fb + 16 },
+    pile: { x: fx + 10, b: fb + 1 },
+    keepIdle: { x: fx - 16, b: fb + 1 },
+    keepUp: { x: fx - 16, b: fb - 6 },
+    shed: { x: cabinX + 47, b: cabinBase + 3 },
+    sled: { x: fx + 45, b: fb + 14 },
+  };
 }
 
 // ---------- keeper ----------
@@ -339,7 +337,6 @@ export class Scene {
     presents: 0,
     cracked: false,
   };
-  private icons: IconName[] = [];
   private layers: {
     sky: HTMLCanvasElement;
     mtn: HTMLCanvasElement;
@@ -365,22 +362,25 @@ export class Scene {
   private giftT = -99;
   private sledT = -99;
   private lightT = -99;
-  private sheetP = 0;
-  private sheetTarget = 0;
-  private lastCam = "";
-  private camHome: boolean | null = null;
   private stillTimer = 0;
-  private textSize: TextSize | null = null;
+  /** Follows the window's size, when the camp is a picture on the page. */
+  private readonly watch: ResizeObserver | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private mode: Mode,
+    /** The window (`.window`) this camp is the picture of; null fills the screen. */
+    private readonly box: HTMLElement | null = null,
   ) {
     const g = canvas.getContext("2d", { alpha: false });
     if (!g) throw new Error("canvas unavailable");
     this.g = g;
     this.reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    window.addEventListener("resize", this.onResize);
+    if (box === null) window.addEventListener("resize", this.onResize);
+    else {
+      this.watch = new ResizeObserver(this.onResize);
+      this.watch.observe(box);
+    }
     document.addEventListener("visibilitychange", this.onVisibility);
     this.setup();
     this.kick();
@@ -400,32 +400,6 @@ export class Scene {
       state.presents !== this.state.presents;
     this.state = state;
     if (rebuild) this.buildObjects();
-    this.kick();
-  }
-
-  /**
-   * The measured size of the numbers or the title (CSS px): stars, snow,
-   * embers, the moon and the horizon keep clear of it.
-   */
-  setText(size: TextSize | null): void {
-    const a = this.textSize;
-    if (a === size) return;
-    if (a && size && Math.abs(a.w - size.w) < 1 && Math.abs(a.h - size.h) < 1) return;
-    this.textSize = size;
-    this.setup();
-    this.kick();
-  }
-
-  /** The action plank's icons, one per segment. */
-  plank(icons: IconName[]): void {
-    this.icons = icons;
-    this.kick();
-  }
-
-  /** Opens or closes the sheet: the camera moves the fire clear of it. */
-  sheet(open: boolean): void {
-    this.sheetTarget = open ? 1 : 0;
-    if (this.reduced) this.sheetP = this.sheetTarget;
     this.kick();
   }
 
@@ -459,6 +433,7 @@ export class Scene {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.stillTimer);
     window.removeEventListener("resize", this.onResize);
+    this.watch?.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibility);
   }
 
@@ -498,27 +473,51 @@ export class Scene {
     this.raf = requestAnimationFrame(this.frame);
     const t = this.now();
     if (t - this.last < 1 / 30) return;
-    const dt = this.last < 0 ? 0 : t - this.last;
     this.last = t;
-    if (this.sheetP !== this.sheetTarget) {
-      this.sheetP =
-        this.sheetTarget > this.sheetP
-          ? Math.min(1, this.sheetP + dt / 0.5)
-          : Math.max(0, this.sheetP - dt / 0.4);
-    }
     this.render(t);
   };
 
   // ---------- layout and CSS variables ----------
 
+  /** The element that holds the picture in a window, and the size its rails leave it. */
+  private setupWindow(box: HTMLElement): void {
+    const dpr = window.devicePixelRatio || 1;
+    const u = windowPixel(box.clientWidth, dpr);
+    const bw = Math.max(u, box.clientWidth - 2 * RAIL * u);
+    const bh = Math.max(u, box.clientHeight - (RAIL + SILL) * u);
+    const L = windowLayout(bw, bh, u, dpr);
+    this.layout = L;
+    if (this.canvas.width !== L.W) this.canvas.width = L.W;
+    if (this.canvas.height !== L.H) this.canvas.height = L.H;
+    this.canvas.style.width = `${String(L.W * u)}px`;
+    this.canvas.style.height = `${String(L.H * u)}px`;
+    this.g.imageSmoothingEnabled = false;
+    box.style.setProperty("--fp", `${String(u)}px`);
+    const vars: Record<string, number | string> = {
+      "--u": `${String(u)}px`,
+      "--skx": L.sack.x - 8,
+      "--sky": L.sack.b - 12,
+      "--rx": L.fx,
+      "--ry": L.fb - 33,
+    };
+    const picture = this.canvas.parentElement ?? box;
+    for (const [k, v] of Object.entries(vars)) picture.style.setProperty(k, String(v));
+    this.buildLayers();
+    this.initFlakes();
+  }
+
   private setup(): void {
+    if (this.box !== null) {
+      this.setupWindow(this.box);
+      return;
+    }
     const dpr = window.devicePixelRatio || 1;
     const page = document.documentElement.clientWidth || window.innerWidth;
     // The scene fills what the frame around the page leaves.
-    const rail = frameSize(page, window.innerHeight, dpr, this.mode).css;
+    const rail = frameSize(page, window.innerHeight, dpr).css;
     const vw = page - 2 * rail;
     const vh = window.innerHeight - 2 * rail;
-    const L = computeLayout(vw, vh, dpr, this.mode, this.textSize);
+    const L = computeLayout(vw, vh, dpr);
     this.layout = L;
     const left = Math.floor((vw * L.dpr - L.W * L.sd) / 2) / L.dpr;
     // Setting a canvas's size clears it: with the same size the last picture stays until the next one.
@@ -536,33 +535,14 @@ export class Scene {
       "--fr": `${String(rail)}px`,
       "--W": L.W,
       "--H": L.H,
-      "--nx": L.fx,
-      "--ny": L.numY,
-      "--plx": L.plank.x,
-      "--ply": L.plank.y,
-      "--plw": L.plank.w,
-      "--plh": L.plank.h,
-      "--skx": L.sack.x - 8,
-      "--sky": L.sack.b - 12,
-      // `Rejected`: above the tallest flame, and under the numbers a wide screen keeps showing.
-      "--rx": L.fx,
-      "--ry": L.port ? L.fb - 33 : Math.max(L.fb - 33, L.text.y + L.text.h + 12),
       "--px": L.panel.x,
-      // Where the camera ends beside an open sheet.
-      "--cam": L.cam.x,
       "--py": L.panel.y,
       "--pw": L.panel.w,
       "--ph": L.panel.h,
-      "--sy": L.stepsY,
-      // The toast and the sack tip: under the numbers, above the fire, the cabin and the tree.
-      "--ty": L.text.y + L.text.h + 1,
     };
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, String(v));
     root.classList.toggle("port", L.port);
     root.classList.toggle("land", !L.port);
-    root.classList.toggle("short", L.short);
-    this.lastCam = "";
-    this.camHome = null;
     this.buildLayers();
     this.initFlakes();
   }
@@ -595,45 +575,21 @@ export class Scene {
       R(s, a, 0, y, LW, 1);
       if (b) for (let x = 0; x < LW; x++) if (dz(x, y, lv)) R(s, b, x, y);
     }
-    const ex = L.text;
-    const exBottom = ex.y + ex.h;
     const nStars = Math.round((LW * hz) / 210);
     this.twinkle = [];
     const mr = L.port ? 5 : 6;
-    // The moon keeps clear of the text: below it on a phone, beside it on a wide screen.
-    let mx = Math.min(L.W - 16, Math.max(L.fx + 50, ex.x + ex.w + mr + 6));
-    let my = Math.max(14, mr + 4);
-    if (L.port) {
-      // Beside the text when it leaves room, else under it: right of the tree's top, or left.
-      const below = Math.max(Math.round(L.hz * 0.62), exBottom + mr + 6);
-      if (L.W - 14 - mr - 4 >= ex.x + ex.w) [mx, my] = [L.W - 14, ex.y + 10];
-      else if (below + mr < L.treeBase - L.treeH - 3) [mx, my] = [L.W - 22, below];
-      else [mx, my] = [14, below];
-    } else if (this.mode === "landing") {
-      // Under the link to the other site in the top right corner.
-      my += 11;
-    } else if (mx + mr >= L.W - 22) {
-      // A narrow wide screen: not behind the menu button (22 pixels from the right edge, down
-      // to row 14). Left of it when the text leaves room, else under it.
-      const left = L.W - 24 - mr;
-      if (left - mr > ex.x + ex.w + 1) mx = left;
-      else my = 16 + mr;
-    }
-    // No star behind the badge or the menu: a band on a phone, the two top
-    // corners on a wide screen.
-    const chrome = (x: number, y: number) => (L.port ? y < 18 : y < 14 && (x < 56 || x > L.W - 26));
-    const openDx = L.port ? 0 : Math.round(L.cam.x * 0.85);
+    // High on the right; in a window between the fire and the tree, under the garland and the sign.
+    const [mx, my] =
+      this.box !== null
+        ? [L.fx + Math.round(L.W * 0.2), Math.round(L.H * 0.21)]
+        : L.port
+          ? [L.W - 14, 35]
+          : [Math.min(L.W - 16, L.fx + 50), 14];
     for (let i = 0; i < nStars; i++) {
       const x = Math.floor(r() * LW);
       const y = 2 + Math.floor(r() ** 1.4 * hz * 0.72);
       const k = r();
-      if (x > ex.x - 2 && x < ex.x + ex.w + 2 && y > ex.y - 2 && y < ex.y + ex.h + 2) continue;
-      // With the side panel open the numbers move with the camera and the sky
-      // only 0.15 of it, so the sky behind their open position stays clear too.
-      const ox = x + openDx;
-      if (ox > ex.x - 2 && ox < ex.x + ex.w + 2 && y > ex.y - 2 && y < ex.y + ex.h + 2) continue;
       if (Math.hypot(x - mx, y - my) < mr + 9) continue;
-      if (chrome(x, y)) continue;
       if (k < 0.04 && this.twinkle.length < 5) {
         this.twinkle.push({ x, y, ph: r() * 6 });
         continue;
@@ -658,11 +614,7 @@ export class Scene {
     R(s, P.snL, mx - 1, my + 3, 2, 1);
 
     const [mtn, m] = layer(LW, LH);
-    // Peaks stay under the text block.
-    const scale = Math.max(
-      0,
-      Math.min(L.port ? Math.min(L.H * 0.15, L.W * 0.24) : L.H * 0.24, hz - 4 - exBottom),
-    );
+    const scale = L.port ? Math.min(L.H * 0.15, L.W * 0.24) : L.H * 0.24;
     mountains(
       m,
       LW,
@@ -761,24 +713,10 @@ export class Scene {
     if (!layers) return;
     const g = this.g;
     const fr = Math.floor(t * 10);
-    const k = ease(this.sheetP);
-    this.camX = L.cam.x * k;
-    this.camY = L.cam.y * k;
+    this.camX = L.cam.x;
+    this.camY = L.cam.y;
     const cx = Math.round(this.camX);
     const cy = Math.round(this.camY);
-    const cam = `${String(cx)},${String(cy)}`;
-    if (cam !== this.lastCam) {
-      this.lastCam = cam;
-      const root = document.documentElement.style;
-      root.setProperty("--cx", String(this.camX));
-      root.setProperty("--cy", String(this.camY));
-    }
-    // The plank and its labels show together, once the camera is home (styles.css).
-    const home = this.sheetP < 0.05;
-    if (home !== this.camHome) {
-      this.camHome = home;
-      document.documentElement.classList.toggle("cam-home", home);
-    }
     g.setTransform(1, 0, 0, 1, 0, 0);
     R(g, P.bar, 0, 0, L.W, L.H);
     this.blit(layers.sky, 0.15, 0.4);
@@ -816,7 +754,6 @@ export class Scene {
     g.setTransform(1, 0, 0, 1, 0, 0);
     this.snow(t, true);
     g.setTransform(1, 0, 0, 1, 0, 0);
-    if (home && this.icons.length > 0) this.drawPlank();
   }
 
   private glow(fr: number, t: number): void {
@@ -907,14 +844,12 @@ export class Scene {
       const y = Math.round(h * 0.78 + ((fr + i * 3) % 6));
       R(g, i === 1 ? P.org : P.red, cx + c, base - y);
     }
-    // Embers rise a short way above the flame and never into the text block.
+    // Embers rise a short way above the flame.
     const burst = t - this.throwT < 1.4 ? 8 : 0;
-    const z = L.text;
     for (let i = 0; i < 3 + burst; i++) {
       const life = (t * (0.45 + (i % 3) * 0.08) + i * 0.37) % 1;
       const y = base - Math.round(h * 0.55 + life * (8 + (i % 2) * 4));
       const x = cx + Math.round(Math.sin(i * 2.1 + t * 1.1 + life * 4) * (1 + life * 4));
-      if (x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h) continue;
       if (hash(i, fr) > 0.2) R(g, life < 0.35 ? P.yel : life < 0.7 ? P.org : P.red, x, y);
     }
   }
@@ -1121,12 +1056,9 @@ export class Scene {
     }
   }
 
-  /** Falling snow in two depths; flakes never cross the numbers or the title. */
+  /** Falling snow in two depths. */
   private snow(t: number, nearPass: boolean): void {
     const L = this.layout;
-    const z = L.text;
-    const zx = z.x - Math.round(this.camX);
-    const zy = z.y - Math.round(this.camY);
     for (const f of this.flakes) {
       if (f.near !== nearPass) continue;
       const sp = f.near ? 10 : 4.5;
@@ -1134,41 +1066,7 @@ export class Scene {
       const x = Math.floor(
         (((f.x + Math.sin(t * 0.5 + f.ph) * f.a + t * (f.near ? 1.6 : 0.8)) % L.W) + L.W) % L.W,
       );
-      if (x >= zx - 2 && x < zx + z.w + 2 && y >= zy - 2 && y < zy + z.h + 2) continue;
       R(this.g, f.near ? P.snH : P.snS, x, y);
     }
-  }
-
-  /** The snow-capped action plank, plain under its labels, an icon per action. */
-  private drawPlank(): void {
-    const { x, y, w, h } = this.layout.plank;
-    const g = this.g;
-    const n = this.icons.length;
-    R(g, P.wd, x, y, w, h);
-    R(g, P.wdL, x, y + 1, w, 1);
-    R(g, P.wdD, x, y + h - 1, w, 1);
-    R(g, P.wdD, x, y, w, 1);
-    R(g, P.bar, x, y);
-    R(g, P.bar, x + w - 1, y);
-    R(g, P.bar, x, y + h - 1);
-    R(g, P.bar, x + w - 1, y + h - 1);
-    for (let i = 1; i < n; i++) {
-      const sx = x + Math.round((w * i) / n);
-      R(g, P.wdD, sx - 1, y + 2, 1, h - 3);
-      R(g, P.wdL, sx, y + 2, 1, h - 3);
-    }
-    for (let i = 0; i < n; i++) {
-      const sx = x + Math.round((w * i) / n);
-      R(g, P.snS, sx + 2, y + 3);
-      R(g, P.snS, sx + 2, y + h - 4);
-      const name = this.icons[i];
-      if (!name) continue;
-      const segW = Math.round(w / n);
-      // Phone: icon above the label. Desktop: icon left of the label.
-      if (this.layout.port) icon(g, name, sx + (segW >> 1) - 4, y + 2);
-      else icon(g, name, sx + 5, y + ((h - 7) >> 1));
-    }
-    R(g, P.snH, x + 1, y - 1, w - 2, 1);
-    for (let i = 2; i < w - 2; i++) if (hash(i >> 2, 78) < 0.22) R(g, P.snH, x + i, y - 2);
   }
 }
