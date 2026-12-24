@@ -12,7 +12,7 @@ You want to put away $10 a week, for years. By hand, you have to remember every 
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **App**        | [usebondfire.app](https://usebondfire.app): Stellar mainnet, real money. The app puts at most 25 USD into an account                                                                          |
 | **Play money** | [practice.usebondfire.app](https://practice.usebondfire.app): the same app on testnet, no wallet needed                                                                                       |
-| **Video**      | [Watch the demo](https://practice.usebondfire.app/demo.mp4) (2:10). The bot is "hacked" at 1:13                                                                                               |
+| **Video**      | [Watch the demo](https://practice.usebondfire.app/demo.mp4) (0:53). The bot is "hacked" at 0:25                                                                                               |
 | **On chain**   | [The factory on mainnet](https://stellar.expert/explorer/public/contract/CDT7THCHU4PVXTZ4MZMA7TIATV53YJ77IKVOKO3ERG43NBSVJNVNBDVX) and [three real transactions](#on-mainnet-with-real-money) |
 | **Check it**   | `npm run proof` compares the claims here with both networks ([how to run](#how-to-run))                                                                                                       |
 

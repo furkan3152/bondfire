@@ -4,7 +4,7 @@ A short map for anyone reviewing Bondfire for Stellar Hacks: Full Orbit. It foll
 
 ## In about five minutes
 
-1. **Watch** the [demo](https://practice.usebondfire.app/demo.mp4) (2:10): one run on the practice site at its real speed. The waits for the network are left out, and the film says how long each was. It ends with our own small purchase on mainnet, on a block explorer.
+1. **Watch** the [demo](https://practice.usebondfire.app/demo.mp4) (0:53): one run on the practice site, cut to its main moments and shown at its real speed. Where five seconds or more are left out, mostly waits for the network, the film says how many. It ends with our own small purchase on mainnet, on a block explorer.
 2. **Use it** at <https://practice.usebondfire.app>: play money, no wallet. The [six steps](README.md#try-it-in-3-minutes-with-play-money) end with pretending the bot is hacked, and with taking everything out. The [mainnet app](https://usebondfire.app) is the same app with real money.
 3. **Run it.** Node.js 22.12 or later, no environment variables, no keys:
 
