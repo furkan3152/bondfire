@@ -1,10 +1,10 @@
 # Bondfire
 
-**Save in US Treasuries (US government bonds) a little at a time. A bot does the buying, and it can't take your money out.**
+**Save in US Treasuries (US government bonds) every week with a bot that can only buy, while only you can withdraw.**
 
 <a href="https://usebondfire.app"><img src="docs/img/home.png" alt="The Bondfire app: a snowy camp at night with a cabin, a fire and the words A little into US Treasuries, every week"></a>
 
-You want to put away $10 a week, for years. By hand, you have to remember every week. A bot never forgets, but its key could empty your account.
+You want to put away $10 a week, for years. By hand, you have to remember every week. A bot never forgets, but an ordinary bot's key could empty your account.
 
 **Bondfire gives the bot a key that can only buy.** You sign a plan: how much, how often, the highest price, and when it ends. Contracts on the Stellar network refuse everything else. Taking money out needs your own two signatures, both designed to resist quantum computers.
 
