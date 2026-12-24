@@ -7,13 +7,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { MIN_AMOUNT, ledgerDate } from "@bondfire/core/entry";
 
-import { CARRY_MAX, ENTRY_KEEPS, UNIT, type CampView } from "../chain/constants.ts";
+import { CAMP_LIMIT, CARRY_MAX, ENTRY_KEEPS, UNIT, type CampView } from "../chain/constants.ts";
 import { BOND_NAME, EXPLORER, FEEDBACK, OTHER_SITE, PRACTICE, REPOSITORY } from "../env.ts";
 import type { Ctx } from "../scene/art.ts";
 import { DESK_ICONS, type Sprite } from "../scene/icons.ts";
 import { drawSnowCap } from "../scene/window.ts";
 import { NetworkBadge, PixelIcon, dayDate, fullDate, priceCap, usd, usdSpent } from "./common.tsx";
-import { campValue, entryHasSpare, nextBuy } from "./home.ts";
+import { accountFull, campValue, entryHasSpare, nextBuy } from "./home.ts";
 import { planText, renewLine, woodLasts } from "./plan.ts";
 import { fetchHealth, readKeeperMode, type KeeperMode } from "./practice.ts";
 import type { T } from "./strings.ts";
@@ -101,7 +101,8 @@ interface BotRuns {
 
 /** The day of the next buy, or what the bot waits for, after the line's own first words. */
 function upNext(view: CampView, b: BotRuns): { label: string; when: string } {
-  const next = nextBuy(view, b.t, b.nextRun, b.loopRunning, b.paused, b.moneyComing);
+  const full = accountFull(view, CAMP_LIMIT);
+  const next = nextBuy(view, b.t, b.nextRun, b.loopRunning, b.paused, b.moneyComing, full);
   const cut = next.indexOf(" · ");
   return cut < 0
     ? { label: b.t.nextBuy, when: next }
@@ -275,7 +276,7 @@ function waitsFor(
   if (view.keeper === null) return { label: t.step2Title, part: "pass" };
   const renew = renewLine(view, t);
   if (renew !== null) return { label: renew, part: "pass" };
-  return view.fuel < MIN_AMOUNT ? wood : null;
+  return view.fuel < MIN_AMOUNT && !accountFull(view, CAMP_LIMIT) ? wood : null;
 }
 
 /** The newest buys the log shows. */

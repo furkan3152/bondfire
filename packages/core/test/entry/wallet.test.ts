@@ -28,6 +28,7 @@ import {
 } from "../../src/camp.ts";
 import { Chain, isFootprintMiss, type SorobanResult, type TxSigner } from "../../src/chain.ts";
 import {
+  CAMP_CAP,
   FEE_ANSWER_MS,
   FEE_FLOAT,
   FeeHighError,
@@ -1819,6 +1820,43 @@ describe("the automatic conversion's price", () => {
     applyConversions(good);
     const { w } = wallet(good, { xlm: at(1_990_000n) });
     expect((await w.convertAndSweep(CAMP)).convert).toBe("conversion");
+  });
+});
+
+describe("an amount too small to carry", () => {
+  // At a few units of 0.0000001 USDC a quote is mostly rounding, so no second source confirms it.
+  const xlm = () => Promise.resolve({ nav7: 1_168_711n, timestamp: now() - 60 });
+
+  it("a full account tries nothing, and says nothing about the price", async () => {
+    const chain = new FakeChain();
+    chain.classicQuote = 15n;
+    chain.set(CFG.usdc, CAMP, CAMP_CAP.testnet - 15n);
+    const { w } = wallet(chain, { xlm });
+    expect(await w.convertAndSweep(CAMP)).toEqual({
+      convert: null,
+      sweep: null,
+      skipped: "overCap",
+    });
+    expect(chain.submitted).toHaveLength(0);
+    expect(chain.pathCalls).toBe(0);
+  });
+
+  it("says why USDC waits beside a full account", async () => {
+    const chain = new FakeChain();
+    chain.set(CFG.usdc, CAMP, CAMP_CAP.testnet - 15n);
+    chain.set(CFG.usdc, ENTRY, 3n * UNIT);
+    expect((await wallet(chain, { xlm }).w.convertAndSweep(CAMP)).skipped).toBe("overCap");
+    expect(chain.submitted).toHaveLength(0);
+    expect(sweeps(chain)).toHaveLength(0);
+  });
+
+  it("a tiny quote for real money is still refused aloud", async () => {
+    const chain = new FakeChain();
+    chain.classicQuote = 15n; // 10 XLM for 0.0000015 USDC
+    await expect(wallet(chain, { xlm }).w.convertAndSweep(CAMP)).rejects.toThrow(
+      "Two sources disagree on the XLM price.",
+    );
+    expect(chain.submitted).toHaveLength(0);
   });
 });
 

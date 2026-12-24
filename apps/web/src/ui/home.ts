@@ -3,7 +3,7 @@
  * the next buy's plate, the wait between automatic steps, and the
  * recovery file's checks. Loaded with the first paint.
  */
-import { MIN_AMOUNT, ledgerDate, nextRegularBuy } from "@bondfire/core/entry";
+import { MIN_AMOUNT, capRoom, ledgerDate, nextRegularBuy } from "@bondfire/core/entry";
 
 import type { CampView } from "../chain/constants.ts";
 import { DEPLOYMENT, NETWORK } from "../env.ts";
@@ -80,11 +80,25 @@ export function campValue(v: Pick<CampView, "nav" | "bonds" | "fuel">): bigint |
 }
 
 /**
+ * Whether the account is full of bonds: what may still go in under `limit`
+ * would not pay for one more buy, so the app asks for no money. Without the
+ * NAV the pool's price stands in, as it does when the app fills the account.
+ */
+export function accountFull(
+  v: Pick<CampView, "nav" | "poolPrice" | "bonds" | "fuel">,
+  limit: bigint,
+): boolean {
+  const price = v.nav?.nav7 ?? v.poolPrice;
+  if (v.bonds === 0n || price === null) return false;
+  return v.fuel + capRoom(limit, (v.bonds * price) / 10_000_000n + v.fuel) < MIN_AMOUNT;
+}
+
+/**
  * The next buy's plate, from values the chain or the service report:
  * `add wood` when the camp holds too little USDC for any buy, whatever else
  * is true of the pass (`coming`: the app is moving money in, so nothing is
- * asked for), `next buy` with the day of the next regular buy when
- * this period's are made (core `nextRegularBuy`), and, when the pass ends before that day, that it
+ * asked for; `full`: no more buys fit, {@link accountFull}), `next buy` with
+ * the day of the next regular buy when this period's are made (core `nextRegularBuy`), and, when the pass ends before that day, that it
  * needs a renewal first; otherwise, while the service's keeper run is going,
  * that it is running (a run over every camp takes minutes, so the countdown
  * restarts long before this camp's turn; nothing is announced while the
@@ -99,12 +113,14 @@ export function nextBuy(
   running = false,
   paused = false,
   coming = false,
+  full = false,
 ): string {
   const day = (ledger: number) => dayDate(ledgerDate(ledger, v.ledger, v.ledgerAt, v.pace));
   if (!v.keeper) return `${t.nextBuy} · ${t.noPass}`;
   if (v.keeper.state === "ended") return `${t.nextBuy} · ${t.passEndedShort}`;
   const starts = v.keeper.state === "notYet" ? v.keeper.notBefore : null;
   if (v.fuel < MIN_AMOUNT) {
+    if (full) return `${t.nextBuy} · ${t.accountFull}`;
     if (coming && starts === null) return `${t.nextBuy} · ${t.moneyLands}`;
     return `${t.nextBuy} · ${starts === null ? t.needWood : t.needWoodBefore(day(starts))}`;
   }

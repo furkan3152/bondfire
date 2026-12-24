@@ -27,6 +27,8 @@ import {
   planTakeOut,
 } from "@bondfire/core";
 import { StrKey } from "@stellar/stellar-sdk";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CampView, KeeperPass } from "../src/chain/constants.ts";
@@ -40,8 +42,16 @@ import {
   type StoredCamp,
 } from "../src/store/secure.ts";
 import { dayDate, fullDate, priceCap, usd } from "../src/ui/common.tsx";
+import { Plates } from "../src/ui/desk.tsx";
 import { errorText, isNetworkFailure, quoteFailure, sendNotLanded } from "../src/ui/errors.ts";
-import { alone, autoBackoff, campValue, nextBuy, recoveryFileProblem } from "../src/ui/home.ts";
+import {
+  accountFull,
+  alone,
+  autoBackoff,
+  campValue,
+  nextBuy,
+  recoveryFileProblem,
+} from "../src/ui/home.ts";
 import { refusalCode } from "../src/ui/practice.ts";
 import {
   RECEIPTS_KEPT,
@@ -354,6 +364,39 @@ describe("the line under the bonds", () => {
     expect(nextBuy(home({ keeper, planBuys }), t, null)).toBe(
       `${t.nextBuy} · ${t.afterRenewal(on(6 * LEDGERS_PER_DAY))}`,
     );
+  });
+
+  it("asks for no money when the account is full: no more buys fit", () => {
+    // Five buys of a $25 account: only bonds and a cent are left.
+    const nav = { nav7: 10_845_690n, timestamp: 0 };
+    const spent = { bonds: 230_107_015n, fuel: 86_598n, nav, poolPrice: 10_864_000n };
+    const full = (over: Partial<CampView> = {}) => accountFull({ ...spent, ...over }, 25n * UNIT);
+    expect(full()).toBe(true);
+    expect(full({ nav: null })).toBe(true);
+    // Room for one more buy, USDC for one more buy, or no known value: not full.
+    expect(full({ bonds: 200_000_000n })).toBe(false);
+    expect(full({ fuel: UNIT })).toBe(false);
+    expect(full({ nav: null, poolPrice: null })).toBe(false);
+    expect(full({ bonds: 0n, fuel: 0n, nav: null })).toBe(false);
+  });
+
+  it("the plate says a full account is full, whether or not XLM waits beside it", () => {
+    const nav = { nav7: 10n * UNIT, timestamp: 0 };
+    const view = { ...home(), camp: "CCAMP", bonds: 10n * UNIT, fuel: 0n, nav, poolPrice: null };
+    const plate = (over: Partial<CampView>, moneyComing: boolean) =>
+      renderToStaticMarkup(
+        createElement(Plates, {
+          t,
+          view: { ...view, ...over } as CampView,
+          nextRun: null,
+          loopRunning: false,
+          paused: false,
+          moneyComing,
+        }),
+      );
+    for (const coming of [true, false]) expect(plate({}, coming)).toContain(t.accountFull);
+    expect(plate({ bonds: UNIT }, true)).toContain(t.moneyLands);
+    expect(plate({ bonds: UNIT }, false)).toContain(t.needWood);
   });
 
   it("values a camp that holds only USDC without the NAV", () => {

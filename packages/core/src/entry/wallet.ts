@@ -806,7 +806,8 @@ export class EntryWallet {
         : planConfirmedSweep(after, confirmed, forFees, sweepFee);
     if (typeof plan === "string") {
       if (unchecked !== null) throw unchecked;
-      return { convert, sweep: null, skipped: skipped ?? plan };
+      // USDC that waits beside a full account: say so, whatever the conversion said.
+      return { convert, sweep: null, skipped: plan === "overCap" ? plan : (skipped ?? plan) };
     }
     // A take-out may have set the hold since the inputs were read.
     if (confirmed === null && (await this.held(camp))) {

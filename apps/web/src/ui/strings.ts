@@ -188,6 +188,7 @@ export const STRINGS = {
   noPass: "no plan yet",
   needWood: "add money",
   moneyLands: "when your money lands",
+  accountFull: "none: your account is full",
   needWoodBefore: (d: string) => `add money before ${d}`,
   navUnavailable: "NAV unavailable",
   sendAtLeast: (n: string) => `Send at least ${n} XLM from your exchange. No memo needed.`,

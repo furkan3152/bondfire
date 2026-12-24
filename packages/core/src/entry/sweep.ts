@@ -14,6 +14,7 @@
  * destination that the factory does not confirm as the seed's own camp.
  */
 import type { EntryNetwork } from "./funding.ts";
+import { SWEEP_FEE } from "./reserve.ts";
 import { UNIT, maxBig, minBig, percentOf } from "./units.ts";
 
 /**
@@ -29,6 +30,14 @@ export const CAMP_CAP: Record<EntryNetwork, bigint> = {
 export const TESTNET_CONVERT_MAX = 25n * UNIT;
 /** The conversion's `destMin` is the quote less 1%. */
 export const CONVERT_MIN_PERCENT = 99n;
+
+/**
+ * Less room than this under the cap, 0.10 USDC, counts as none: filling the
+ * last units is not worth its fee, and a quote for them is mostly rounding,
+ * so the second source could not confirm it (a mainnet account 0.0000015
+ * USDC under the cap, 24 Dec 2026).
+ */
+export const ROOM_MIN = UNIT / 10n;
 
 /** `destMin` of a strict-send conversion: the quote less 1%, rounded down. */
 export function destMinFromQuote(quote: bigint): bigint {
@@ -63,9 +72,10 @@ export function conservativeCampValue(h: CampHoldings): bigint | null {
   return candidates.reduce(maxBig) + h.fuel;
 }
 
-/** Room under the camp cap, never negative. */
+/** Room under the camp cap: 0 when less than {@link ROOM_MIN} is left. */
 export function capRoom(cap: bigint, campValue: bigint, waiting = 0n): bigint {
-  return maxBig(cap - campValue - waiting, 0n);
+  const room = cap - campValue - waiting;
+  return room < ROOM_MIN ? 0n : room;
 }
 
 /** Why a sweep step does nothing. */
@@ -104,7 +114,8 @@ export function conversionTarget(i: SweepInputs): bigint | SweepSkip {
   const room = capRoom(i.cap, i.campValue ?? 0n, i.entryUsdc);
   const target = i.network === "testnet" ? minBig(room, TESTNET_CONVERT_MAX) : room;
   if (target === 0n) return i.entryUsdc > 0n ? "nothingToMove" : "overCap";
-  if (i.spendableXlm === 0n) return "nothingToMove";
+  // XLM worth less than the fee of carrying it stays where it is.
+  if (i.spendableXlm < SWEEP_FEE[i.network]) return "nothingToMove";
   return target;
 }
 

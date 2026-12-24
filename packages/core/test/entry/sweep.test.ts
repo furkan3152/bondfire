@@ -4,6 +4,8 @@ import {
   CAMP_CAP,
   TESTNET_CONVERT_MAX,
   UNIT,
+  ROOM_MIN,
+  SWEEP_FEE,
   capRoom,
   chainHoldActive,
   conservativeCampValue,
@@ -73,6 +75,9 @@ describe("conversion", () => {
     expect(conversionSend(20n * UNIT, 30n * UNIT)).toBe(20n * UNIT);
     expect(conversionSend(0n, 30n * UNIT)).toBe(0n);
     expect(conversionTarget(ok({ spendableXlm: 0n }))).toBe("nothingToMove");
+    // XLM worth less than the fee of carrying it (a tiny payment from a stranger) stays.
+    expect(conversionTarget(ok({ spendableXlm: SWEEP_FEE.mainnet - 1n }))).toBe("nothingToMove");
+    expect(conversionTarget(ok({ spendableXlm: SWEEP_FEE.mainnet }))).toBe(25n * UNIT);
   });
 
   it("testnet_conversion_bounded", () => {
@@ -105,6 +110,15 @@ describe("sweep", () => {
     expect(sweep(ok({ campValue: 30n * UNIT, entryUsdc: 30n * UNIT }))).toBe("overCap");
     expect(capRoom(25n * UNIT, 30n * UNIT)).toBe(0n);
     expect(capRoom(25n * UNIT, 10n * UNIT, 5n * UNIT)).toBe(10n * UNIT);
+    expect(capRoom(25n * UNIT, 25n * UNIT - ROOM_MIN)).toBe(ROOM_MIN);
+    expect(capRoom(25n * UNIT, 25n * UNIT - ROOM_MIN + 1n)).toBe(0n);
+  });
+
+  it("leaves an account alone that is full but for a rounding", () => {
+    // A mainnet account of 24 Dec 2026: 0.0000015 USDC under the cap, 35 XLM waiting.
+    const full = ok({ campValue: 25n * UNIT - 15n });
+    expect(conversionTarget(full)).toBe("overCap");
+    expect(sweep({ ...full, entryUsdc: UNIT })).toBe("overCap");
   });
 
   it("sweep_only_usdc_to_own_camp", () => {
