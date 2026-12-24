@@ -50,6 +50,8 @@ Mainnet fees are in [DEPLOYMENTS.md](DEPLOYMENTS.md#mainnet), testnet fees in [C
 
 ## How many accounts can hold USTRY
 
+`npm run market` counts this again, and the purchases of the last week.
+
 On 23 Dec 2026, 1,206 accounts had a USTRY trustline and 283 of them held more than zero; one account held about 9.5 million, most of the supply (page through `https://horizon.stellar.org/accounts?asset=USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC&limit=200` and count). On 20 Dec 2026 Horizon listed 1,197 accounts with a USTRY trustline and 81 contracts, holding about 11.2 million USTRY (`accounts.authorized`, `num_contracts`, and `balances.authorized` + `contracts_amount` + `liquidity_pools_amount` in the reply):
 
 ```sh

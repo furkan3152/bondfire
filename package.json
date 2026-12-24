@@ -30,7 +30,8 @@
     "extend:testnet": "tsx scripts/extend-ttl.ts --network testnet",
     "check:mainnet": "tsx scripts/check-deployment.ts mainnet",
     "check:registry": "node scripts/check-registry.mjs",
-    "keeper": "packages/keeper/bin/stellar-bondfire"
+    "keeper": "packages/keeper/bin/stellar-bondfire",
+    "market": "tsx scripts/market.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
