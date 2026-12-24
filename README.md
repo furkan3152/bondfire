@@ -159,7 +159,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 
 ## What is not finished
 
-- Nobody outside the project uses Bondfire yet.
+- One person from outside the project uses Bondfire so far. On 24 Dec 2026 they opened an account with real money and signed a plan, and the bot made its first buy for them the same day.
 - On testnet the bond is pUSTRY, a stand-in we made. Mainnet uses the real USTRY.
 - The hosted bot follows a fixed rule. A version that asks an AI model is written and tested but not switched on.
 - The gift page is untested with a wallet.
