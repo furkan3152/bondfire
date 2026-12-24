@@ -37,13 +37,15 @@ Three things we found nowhere else on Stellar in this form: a bot key that can o
 
 People outside the United States who want to buy US Treasuries a little at a time and leave them for years: [who it is for, and what it costs](README.md#who-it-is-for).
 
-**Weak here:** one person from outside the project uses it, since 24 Dec 2026. The mainnet app stops at 25 USD, so it cannot carry $10 a week for long yet. By our estimate fees are more than the bonds earn below about 10 to 23 USD. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
+[docs/WHY.md](docs/WHY.md) is our study of the problem and the market, with every source linked: three thefts through the keys of bots between September and December 2026, one of them only probably, what we counted on Stellar (`npm run market` counts it again), four alternatives and what each does better, and the evidence against us.
+
+**Weak here:** one person from outside the project uses it, since 24 Dec 2026. No survey we found asks whether people want this. The mainnet app stops at 25 USD, so it cannot carry $10 a week for long yet. By our estimate fees are more than the bonds earn below about 10 to 23 USD. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
 
 ## Would another developer trust it and build on it?
 
 | What                                   | Where                                                                                                                             |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Tests                                  | `npm run test:ts` (about 760, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
+| Tests                                  | `npm run test:ts` (about 790, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
 | CI on every push                       | [Actions](https://github.com/furkan3152/bondfire/actions): tests, contract rebuild, coverage of at least 90% of the contract code |
 | Each limit and the test that covers it | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), with a [gap we found and closed](docs/THREAT_MODEL.md#a-gap-found-before-mainnet)   |
 | A part to reuse                        | The LMS verifier, on mainnet, for any smart account: [how to use it](contracts/README.md#use-the-lms-verifier)                    |

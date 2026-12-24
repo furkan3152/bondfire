@@ -33,7 +33,7 @@ People outside the United States who want to save in US Treasuries a little at a
 
 _The app with play money. We pretend the bot is hacked: it tries to overspend, overpay, sell the bonds and take the money. The live contracts refuse all five attempts (checked, not submitted)._
 
-**Why we think people want this.** In a [2024 survey](https://www.ledgerinsights.com/brevan-howard-digital-survey-confirms-stablecoin-dollar-appeal-in-emerging-markets/) of crypto users in Nigeria, Indonesia, Turkey, Brazil and India, 47% used stablecoins for access to dollars and 39% to earn on them. We found no figures on buying Treasuries on a schedule.
+**Why we built it.** "The bot can't withdraw" is not enough. On 6 Dec 2026 trade-only keys made four accounts on another network pay $4.92 million for a worthless token, in three and a half minutes ([Bitquery's report](https://bitquery.io/investigations/hyperliquid-backkk-api-key-drain)). A bot's key must also be limited in what it buys, at what price, how much and until when. [Why Bondfire](docs/WHY.md) has the problem, the market, the alternatives and what speaks against us, with sources.
 
 **The bond** is [USTRY](https://app.etherfuse.com/bonds/USTRY), issued by Etherfuse. Its bonds are [only for certain people outside the United States, in some countries](https://stellar.org/blog/foundation-news/global-bonds-local-impact-stablebonds-on-stellar), and Bondfire does not check who you are, so read the issuer's terms first. It is a young market: on 23 Dec 2026, 1,206 Stellar accounts were set up to hold it and 283 held some ([how we counted](docs/CLAIMS.md#how-many-accounts-can-hold-ustry)).
 
