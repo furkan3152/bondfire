@@ -692,6 +692,26 @@
 .desk-page .hold {
   min-height: calc(var(--u) * 20);
 }
+/* The sheet's main action never hides below its edge: a form that scrolls would look finished. */
+.desk-page .pinned {
+  position: sticky;
+  /* The sheet's own padding, so nothing shows through under it. */
+  bottom: calc(var(--u) * -9);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 2);
+  padding: calc(var(--u) * 3) 0 calc(var(--u) * 7);
+  background: var(--parch) var(--tx-paper) 0 0 / calc(var(--u) * 64) calc(var(--u) * 64);
+  box-shadow: 0 calc(var(--u) * -1) 0 0 var(--parchS);
+}
+/* A field reached with the keyboard scrolls clear of the action over it. */
+.desk-page .sheet-body:has(.pinned) {
+  scroll-padding-bottom: calc(var(--u) * 44);
+}
+.desk-page .pinned > strong {
+  padding-inline: calc(var(--u) * 5);
+}
 .desk-page .wb:disabled,
 .desk-page .hold:disabled {
   opacity: 1;
@@ -1133,6 +1153,13 @@
     grid-template-areas: "t x" "b b";
     gap: 0;
     padding-left: calc(var(--u) * 5);
+  }
+  /* Here the page itself scrolls, so the action stands where the form ends. */
+  .desk-page .pinned {
+    position: static;
+    padding: 0;
+    background: none;
+    box-shadow: none;
   }
   .desk-page .sheet-body {
     padding-inline: calc(var(--u) * 5);

@@ -474,6 +474,8 @@ export function App() {
           if (r.sweep) {
             store(`bondfire:swept:${camp}`, 1);
             setSweptInto(camp);
+            // Read first: "The money is in your account" never stands beside the old balance.
+            await refresh();
             say({ text: t.swept, link: `${EXPLORER}/tx/${r.sweep}` });
           } else if (r.skipped === "overCap") say({ text: t.overCap });
           else if (r.skipped === "feeFloat") say({ text: t.addXlm });
@@ -1027,6 +1029,17 @@ export function App() {
                         >
                           {t.saveFile}
                         </button>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            // Nothing is stored or paid yet: starting again makes new keys.
+                            setOwner(null);
+                            setPhase("welcome");
+                          }}
+                        >
+                          {t.back}
+                        </button>
                       </Sheet>
                     )}
                     {phase === "open" && (
@@ -1047,6 +1060,16 @@ export function App() {
                             {error}
                           </p>
                         )}
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            setError(null);
+                            setPhase("save");
+                          }}
+                        >
+                          {t.back}
+                        </button>
                       </Sheet>
                     )}
                     {(phase === "pin" || phase === "locked") && (

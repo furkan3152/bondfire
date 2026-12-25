@@ -67,6 +67,10 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   const save = page.getByRole("button", { name: "Save file" });
   await expect(save).toBeVisible();
   await axe(page, "save key");
+  // Nothing is stored yet, so the first step can be left again.
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Get started" }).click();
+  await expect(save).toBeVisible();
   const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
   const file = join(tmpdir(), `bondfire-e2e-${String(Date.now())}.json`);
   await download.saveAs(file);
@@ -93,6 +97,13 @@ test("a camp from key to take-out on testnet", async ({ page }) => {
   // The sheet opens at its top, with the first choice in view, while the camp's line still shows.
   await expect(pass.getByText("Your account is ready.")).toBeAttached();
   await expect(pass.getByText("How often")).toBeInViewport({ ratio: 1 });
+  // What is signed and the button that signs it are in view too, also in a laptop's low window,
+  // where the sheet scrolls: a form whose button is below the edge looks finished.
+  const size = page.viewportSize();
+  if (size !== null && size.width > 900) await page.setViewportSize({ width: 1366, height: 625 });
+  await expect(pass.getByText(/^Up to \$10 a week/)).toBeInViewport({ ratio: 1 });
+  await expect(pass.getByRole("button", { name: "Hold to sign" })).toBeInViewport({ ratio: 1 });
+  if (size !== null) await page.setViewportSize(size);
   await axe(page, "plan");
   // It starts from every week, $10, dip buying off; another plan is chosen and signed here.
   await expect(pass.getByRole("radio", { name: "Weekly" })).toBeChecked();

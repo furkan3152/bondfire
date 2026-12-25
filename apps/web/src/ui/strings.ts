@@ -149,6 +149,7 @@ export const STRINGS = {
     "A browser, Safari above all, can delete the copy on this device after a week without a visit.",
   saveKey2: "Never share this file or paste its contents into another app.",
   saveFile: "Save file",
+  back: "Back",
   saveAgain: "Save the key file again",
   savedAgain: "Look for the file in your downloads and keep it somewhere safe.",
   otherSite: PRACTICE_SITE ? "Real money" : "Play money",
@@ -492,7 +493,8 @@ export const STRINGS = {
   step1Short: PRACTICE_SITE
     ? "Take free test money here, or send XLM from your exchange."
     : "Send XLM from your exchange. It becomes USDC in your account.",
-  step2Short: "How often, how much, a price cap and an end date. The bot can't withdraw or send.",
+  step2Short:
+    "Daily, weekly or monthly, how much, a price cap and an end date. The bot can't withdraw or send.",
   step3Short: (bond: string) => `Sell for USDC or keep ${bond}. Only you can take money out.`,
   step1Title: "Add money",
   step1: (cap: string) =>

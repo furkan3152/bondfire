@@ -832,12 +832,6 @@ export function PassSheet(
           </details>
         </div>
         <div className="card pass-card" aria-live="polite">
-          {plan !== null && (
-            <strong>
-              {planText(plan, t)}
-              {validUntil !== null && t.untilToo(date(validUntil))}
-            </strong>
-          )}
           <span>
             {ceiling !== null ? (
               view.poolPrice === null ? (
@@ -873,7 +867,8 @@ export function PassSheet(
               </span>
             ) : (
               <>
-                {waits !== null && <span className="strong">{firstBuyLine(first)}</span>}
+                {/* Always a line here, as while the date is read: nothing below it moves. */}
+                <span className={waits === null ? "muted" : "strong"}>{firstBuyLine(first)}</span>
                 {waits !== null && pass?.period !== plan.period && (
                   <span className="muted">{t.firstBuyWhy}</span>
                 )}
@@ -898,6 +893,12 @@ export function PassSheet(
         <HoldButton
           label={pass === null ? t.holdToSign : renewing ? t.renew : t.change}
           hint={t.keepHolding}
+          pinned={
+            <strong aria-live="polite">
+              {plan !== null && planText(plan, t)}
+              {plan !== null && validUntil !== null && t.untilToo(date(validUntil))}
+            </strong>
+          }
           // Signing waits until a read shows the camp: right after the deploy the RPC can lag behind it.
           disabled={act.busy || !view.campExists || !signable}
           onHold={() => {
@@ -1229,16 +1230,19 @@ export function TakeOutSheet(
       p.scene?.play("sled");
       if (toExchange) await send(done);
       else done.push({ text: t.inEntry });
-      finish(done, step);
-      await p.onRefresh();
+      await finish(done, step);
     });
 
-  /** Ends a take-out: one line counts the linked transactions, also shown over the camp. */
-  const finish = (done: Line[], step: (label: string) => void) => {
+  /**
+   * Ends a take-out: one line counts the linked transactions, also shown over the camp. The
+   * account is read first, so "Done" never stands beside the old balance.
+   */
+  const finish = async (done: Line[], step: (label: string) => void) => {
+    step(t.readingCamp);
+    await p.onRefresh();
     const linked = done.filter((l) => l.link !== undefined).length;
     setLines([...done, { text: t.doneLinked(linked), note: true }]);
     p.onToast({ text: t.doneCount(linked) });
-    step(t.readingCamp);
   };
 
   const sendOnly = () =>
@@ -1247,8 +1251,7 @@ export function TakeOutSheet(
       p.onTakeOut();
       const done: Line[] = [];
       await send(done);
-      finish(done, step);
-      await p.onRefresh();
+      await finish(done, step);
     });
 
   const sellNow = (at: SaleOffer) =>
@@ -1488,6 +1491,7 @@ export function TakeOutSheet(
         <HoldButton
           label={t.holdToSign}
           hint={t.keepHolding}
+          pinned={null}
           disabled={act.busy || plan === null || (toExchange && dest.trim() === "")}
           onHold={() => void go()}
         />
@@ -1497,6 +1501,7 @@ export function TakeOutSheet(
           <HoldButton
             label={t.holdToSend}
             hint={t.keepHolding}
+            pinned={null}
             disabled={act.busy || dest.trim() === "" || preview === null || !preview.anything}
             onHold={() => void sendOnly()}
           />

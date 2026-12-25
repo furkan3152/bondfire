@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent,
   type ReactNode,
 } from "react";
 
@@ -211,6 +212,11 @@ export function HoldButton(props: {
   hint?: string;
   /** It ends something: drawn in red. */
   stop?: boolean;
+  /**
+   * The sheet's main action: it stays in view at the bottom while the rest scrolls, with this
+   * above it (what it signs, in one line; null for nothing).
+   */
+  pinned?: ReactNode;
 }) {
   const [progress, setProgress] = useState(0);
   const [hint, setHint] = useState(false);
@@ -254,22 +260,33 @@ export function HoldButton(props: {
     }
     timer.current = requestAnimationFrame(tick);
   };
-  const begin = () => {
+  /** Where the button was when the press began: only a pointer that leaves that place ends it. */
+  const place = useRef<DOMRect | null>(null);
+  const begin = (e: PointerEvent<HTMLButtonElement>) => {
     if (props.disabled) return;
+    // The page can move under a still finger (a line above comes or goes): the press goes on.
+    e.currentTarget.setPointerCapture(e.pointerId);
+    place.current = e.currentTarget.getBoundingClientRect();
     props.onPress?.(true);
     started.current = performance.now();
     timer.current = requestAnimationFrame(tick);
   };
-  return (
+  const button = (
     <button
       type="button"
       className={props.stop === true ? "hold stop" : "hold"}
       disabled={props.disabled}
       style={{ "--p": String(progress) } as CSSProperties}
       onPointerDown={begin}
+      onPointerMove={(e) => {
+        const at = place.current;
+        if (timer.current === null || at === null) return;
+        const { clientX: x, clientY: y } = e;
+        if (x < at.left || x > at.right || y < at.top || y > at.bottom) stop();
+      }}
       onPointerUp={stop}
-      onPointerLeave={stop}
       onPointerCancel={stop}
+      onLostPointerCapture={stop}
       onKeyDown={(e) => {
         if ((e.key === "Enter" || e.key === " ") && !props.disabled) {
           e.preventDefault();
@@ -279,6 +296,13 @@ export function HoldButton(props: {
     >
       <span>{hint && props.hint !== undefined ? props.hint : props.label}</span>
     </button>
+  );
+  if (props.pinned === undefined) return button;
+  return (
+    <div className="pinned">
+      {props.pinned}
+      {button}
+    </div>
   );
 }
 
