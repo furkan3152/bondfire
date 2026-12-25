@@ -53,7 +53,7 @@ The whole path, in the project's own account, on 22 Dec 2026:
 | The bot bought 1.43 USDC of USTRY, tokenized US Treasuries | [transaction](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3) |
 | The owner took the bonds out                               | [transaction](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) |
 
-On 24 Dec 2026 the first person from outside the project opened an account with their own money and signed a plan, and the bot made [its first buy for them](https://stellar.expert/explorer/public/tx/208888f6061e6b0d39d23d25fe292d6802b54cd003d0c2dd205a342dc36c00bc): 5 USDC of USTRY.
+On 24 Dec 2026 the first person from outside the project opened an account with their own money and signed a plan, and the bot made [its first buy for them](https://stellar.expert/explorer/public/tx/208888f6061e6b0d39d23d25fe292d6802b54cd003d0c2dd205a342dc36c00bc): 5 USDC of USTRY. A second person followed on 25 Dec.
 
 The run in the table was our own small test, not a saver's account. The refusals were tested on testnet, not here. One misuse was sent there for real, and the ledger recorded it as [failed](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11). `npm run proof` reads all of these back from the chain.
 
@@ -161,7 +161,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 
 ## What is not finished
 
-- One person from outside the project uses Bondfire so far, [since 24 Dec 2026](#on-mainnet-with-real-money).
+- Two people from outside the project use Bondfire so far, [since 24 and 25 Dec 2026](#on-mainnet-with-real-money). Both are contacts of the author.
 - On testnet the bond is pUSTRY, a stand-in we made. Mainnet uses the real USTRY.
 - The hosted bot follows a fixed rule. A version that asks an AI model is written and tested but not switched on.
 - The gift page is untested with a wallet.

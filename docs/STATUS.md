@@ -1,11 +1,11 @@
 # What is real, what is a stand-in, what is not done
 
-As of 24 Dec 2026. Each limit has its test or reason in the [threat model](THREAT_MODEL.md).
+As of 25 Dec 2026. Each limit has its test or reason in the [threat model](THREAT_MODEL.md).
 
 ## Real
 
 - **Contracts:** the same wasm on testnet and mainnet. **Not audited: small amounts only.**
-- **Two mainnet camps.** The project's own ([`CDFSYSSR…`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD)): one signed plan, one keeper buy of real USTRY, one take-out ([transactions](DEPLOYMENTS.md#mainnet)). It was a test of the whole path with about 1.43 USD. The other belongs to the first person from outside the project: on 24 Dec they put in real money and signed a plan, and the keeper made its first buy for them.
+- **Three mainnet camps.** The project's own ([`CDFSYSSR…`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD)): one signed plan, one keeper buy of real USTRY, one take-out ([transactions](DEPLOYMENTS.md#mainnet)). It was a test of the whole path with about 1.43 USD. The other two belong to people from outside the project, contacts of the author. They put in real money and signed a plan on 24 and 25 Dec, and the keeper buys for them.
 - **The mainnet app**, <https://usebondfire.app>, uses real money and carries at most 25 USD into a camp.
 - **Testnet USDC** is Circle's.
 

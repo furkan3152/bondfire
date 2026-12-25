@@ -77,6 +77,6 @@ Bondfire is for people who want to hold the money themselves and still have the 
 - **Automatic saving helps less than one would hope.** In [a trial with bank customers in Chile](https://economia.uc.cl/wp-content/uploads/2026/08/1-s2.0-S0304387824001548-main.pdf), people offered automatic transfers had 9.7% more in savings over the first year, but not significantly more in total, and the gain faded. In [a trial in the Philippines](https://users.nber.org/~rdehejia/!@$devo/Lecture%2007%20Savings/supplemental/Ashraff_Karland_Yinn_SEED.pdf), 2 of 202 people took the automatic transfer.
 - **We automate the buying, not the putting aside.** You still have to send the money in, and sign a new plan about once a month. Nobody has measured how many people keep doing that.
 - **Dollars don't always win.** In Türkiye, [holding dollars lost 8.4%](https://veriportali.tuik.gov.tr/tr/press/58226) of buying power in the year to November 2026, while a lira deposit gained 2.1% before tax. Over the longer run, the lira lost about 78% against the dollar between the 2021 and 2025 averages ([World Bank](https://data.worldbank.org/indicator/PA.NUS.FCRF?locations=TR)).
-- **One person from outside the project uses it**, since 24 Dec 2026.
+- **Two people from outside the project use it**, since 24 and 25 Dec 2026. Both are contacts of the author.
 
 The honest test is whether people sign a second plan when the first one ends. Anyone will be able to read that on chain.
