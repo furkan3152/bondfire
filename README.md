@@ -68,7 +68,7 @@ Open **<https://practice.usebondfire.app>**. No wallet, no sign-up, play money.
 5. **Pretend the bot is hacked**: it tries five things. Watch each one fail.
 6. **Take out**: type any number as the memo (the reference an exchange asks for) and **Hold to sign**. The account ends up empty; a few XLM stay in the ordinary account the money passed through.
 
-Then tell us what was unclear: [the feedback form](https://practice.usebondfire.app/feedback) takes a minute, in any language. **Real money ›** and **Play money ›**, on the first screen and in the menu, lead from one site to the other.
+Then tell us what was unclear: [the feedback form](https://practice.usebondfire.app/feedback) takes a minute, in any language. [What people told us so far, and what changed](docs/FEEDBACK.md). **Real money ›** and **Play money ›**, on the first screen and in the menu, lead from one site to the other.
 
 The code and the documents use three short names: a **camp** is your account, a smart contract that only your keys open; the **keeper** is the bot; a **pass** is the plan you sign for it. The **entry wallet** is the ordinary Stellar account your money passes through on its way in and out.
 

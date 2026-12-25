@@ -5,6 +5,7 @@ Start with the [main README](../README.md). These files hold the detail behind i
 | Question                                                       | File                                                                                             |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Why build this, who has the problem, what else could they use? | [WHY.md](WHY.md)                                                                                 |
+| What did people who used it say, and what changed?             | [FEEDBACK.md](FEEDBACK.md)                                                                       |
 | How do I check each claim myself?                              | [CLAIMS.md](CLAIMS.md)                                                                           |
 | What is real, what is a testnet stand-in, what is not done?    | [STATUS.md](STATUS.md)                                                                           |
 | What exactly does a plan promise, and what can't it promise?   | [PLANS.md](PLANS.md)                                                                             |
