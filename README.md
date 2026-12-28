@@ -39,6 +39,8 @@ _The app with play money. We pretend the bot is hacked: it tries to overspend, o
 
 **What it costs.** On mainnet, opening the account, signing a plan, moving money in and taking it out cost the owner 1.01 XLM in network fees, about $0.11 ([each fee](docs/DEPLOYMENTS.md#mainnet)). The project pays the bot's own fees for now. Signing again every month is estimated at $0.35 to $0.82 a year. At the 3.65% a year the bond pays today, an account earns that back from about 10 to 23 USD; below that, fees are more than the bonds earn ([the sums](docs/MAINNET.md#what-an-owner-pays)). About 5 XLM ($0.55) stay behind in the ordinary account your money passes through.
 
+**How you sell.** Press **Take out**, any day, without asking us. The bonds leave your account and are sold for USDC on Stellar's own exchange, and the money can go straight on to the exchange you use, as XLM or USDC. The app sells at no less than 99.5% of the bond's published value; if nobody pays that, you keep the bonds and decide. You can also take the bonds out unsold. In our own test, buying and selling 1.43 USDC lost 0.2%, besides the network fees ([the sale](https://stellar.expert/explorer/public/tx/d860e9c0208f5fad480600180bd5e844ffecc66effcfb2aac47054ad58c96be5)). The app takes everything out at once, not a part, and without the app there is [`npm run exit`](docs/EXIT.md), which has moved money on testnet only.
+
 **What it carries today.** Because nobody has audited it, the app stops at 25 USD an account: at $10 a week, that is full in the third week. The limit is in the app, not in the contracts.
 
 **Why not a passkey savings app?** Several exist, and signing in with your face is easier. Bondfire asks for a key file and a monthly signature. In return, your own keys are a kind designed to resist quantum computers. It suits money you mean to leave alone for years.
@@ -53,9 +55,9 @@ The whole path, in the project's own account, on 22 Dec 2026:
 | The bot bought 1.43 USDC of USTRY, tokenized US Treasuries | [transaction](https://stellar.expert/explorer/public/tx/53457c2578ef9162793da77e3e00f7ab41d568fd11f87312e774593ee46281a3) |
 | The owner took the bonds out                               | [transaction](https://stellar.expert/explorer/public/tx/4047395d2c24a912388b39e3dcb5f47df5df351a87be4280c0958294d45a310e) |
 
-On 24 Dec 2026 the first person from outside the project opened an account with their own money and signed a plan, and the bot made [its first buy for them](https://stellar.expert/explorer/public/tx/208888f6061e6b0d39d23d25fe292d6802b54cd003d0c2dd205a342dc36c00bc): 5 USDC of USTRY. A second person followed on 25 Dec.
+On 24 Dec 2026 the first person from outside the project opened an account with their own money and signed a plan, and the bot made [its first buy for them](https://stellar.expert/explorer/public/tx/208888f6061e6b0d39d23d25fe292d6802b54cd003d0c2dd205a342dc36c00bc): 5 USDC of USTRY. A second person followed on 25 Dec. Both chose daily plans. By 27 Dec the bot had made seven buys for them, 32 USDC in all, with no day missed ([the account that pays the bot's fees](https://stellar.expert/explorer/public/account/GDF3PP4WSVK4547V4HWMFDGXLR5FHW2TDB5KVZVKZJWZ6AVWCMWELXNB) shows each one).
 
-The run in the table was our own small test, not a saver's account. The refusals were tested on testnet, not here. One misuse was sent there for real, and the ledger recorded it as [failed](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11). `npm run proof` reads all of these back from the chain.
+The run in the table was our own small test, not a saver's account. The refusals were tested on testnet, not here. One misuse was sent there for real, and the ledger recorded it as [failed](https://stellar.expert/explorer/testnet/tx/97eadfcf818c1af9222ff66d092693914183522d030a5fab0d0c78be4aa5aa11). `npm run proof` reads the three transactions in the table and that failed one back from the chain.
 
 ## Try it in 3 minutes, with play money
 
@@ -145,7 +147,7 @@ More commands, with their expected results, are in [AGENTS.md](AGENTS.md).
 | [`scripts/`](scripts)     | Demo, proof, deployment and exit                                                   |
 | [`docs/`](docs)           | Everything longer than this page                                                   |
 
-- 200 Rust tests and about 790 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
+- 200 Rust tests and about 800 TypeScript tests. CI fails if tests cover less than 90% of the contract code.
 - CI rebuilds the contracts and compares them with [`wasm/`](wasm); `npm run proof` compares that with both networks.
 - Built on OpenZeppelin `stellar-accounts` 0.8 and its spending-limit example, unmodified. The account contract has no upgrade function.
 - [Threat model](docs/THREAT_MODEL.md): each limit, with the test that covers it.

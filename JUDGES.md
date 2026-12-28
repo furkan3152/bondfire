@@ -41,13 +41,15 @@ People outside the United States who want to buy US Treasuries a little at a tim
 
 [docs/FEEDBACK.md](docs/FEEDBACK.md) has what the first people who used it said, in their words, and what we changed: six problems, each fixed the day we heard of it. They are friends and contacts of the author, not independent testers.
 
+**Use with real money:** by 27 Dec 2026 the bot had made seven buys for two people from outside the project, 32 USDC in all, one a day for each with no day missed. [The account that pays the bot's fees](https://stellar.expert/explorer/public/account/GDF3PP4WSVK4547V4HWMFDGXLR5FHW2TDB5KVZVKZJWZ6AVWCMWELXNB) shows them; the buy of 22 Dec there is our own test. [How they sell](README.md#who-it-is-for) is in the README.
+
 **Weak here:** two people from outside the project use it, since 24 and 25 Dec 2026, both contacts of the author. No survey we found asks whether people want this. The mainnet app stops at 25 USD, so it cannot carry $10 a week for long yet. By our estimate fees are more than the bonds earn below about 10 to 23 USD. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
 
 ## Would another developer trust it and build on it?
 
 | What                                   | Where                                                                                                                             |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Tests                                  | `npm run test:ts` (about 790, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
+| Tests                                  | `npm run test:ts` (about 800, 30 s) and `npm test` (adds about 200 in Rust)                                                       |
 | CI on every push                       | [Actions](https://github.com/furkan3152/bondfire/actions): tests, contract rebuild, coverage of at least 90% of the contract code |
 | Each limit and the test that covers it | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), with a [gap we found and closed](docs/THREAT_MODEL.md#a-gap-found-before-mainnet)   |
 | A part to reuse                        | The LMS verifier, on mainnet, for any smart account: [how to use it](contracts/README.md#use-the-lms-verifier)                    |
