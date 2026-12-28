@@ -162,6 +162,24 @@ export function entryHasSpare(
   return (entry.usdc ?? 0n) > 0n || (entry.ustry ?? 0n) > 0n || entry.xlm > keeps;
 }
 
+/** Less than a cent: not worth an owner signature (one of 1,024). */
+export const DUST = 100_000n;
+
+/**
+ * USDC a take-out left in the entry wallet of an empty camp, or null. The camp
+ * then reads $0.00, so the app has to say where the money is. Without the hold
+ * the money is on its way in, not out.
+ */
+export function takenOut(
+  view: Pick<CampView, "campExists" | "bonds" | "fuel" | "held"> & {
+    entry: Pick<CampView["entry"], "usdc">;
+  },
+): bigint | null {
+  const usdc = view.entry.usdc ?? 0n;
+  const empty = view.campExists && view.held && view.bonds < DUST && view.fuel < DUST;
+  return empty && usdc >= DUST ? usdc : null;
+}
+
 /**
  * What `Add wood` says about the XLM sent. Before the camp exists: the first
  * `minimum` XLM's split, then what the XLM above it becomes (on testnet the

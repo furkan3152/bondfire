@@ -329,6 +329,9 @@ export const STRINGS = {
   viaEntry:
     "Between the account and your exchange, money passes through your entry wallet (not post-quantum).",
   inEntry: "In your entry wallet · not post-quantum",
+  /** After a take-out: the account is empty and the money waits one step further on. */
+  inEntryNow: (u: string) =>
+    `$${u} USDC is in your entry wallet. It has left your account and is not at an exchange yet.`,
   /** The end of a take-out that was not sent on: where the money is, and the next step. */
   inEntryNext:
     "Your money is in your entry wallet now, not at an exchange. To send it on, tick To exchange here and enter your exchange's address.",

@@ -16,7 +16,7 @@ import { giftFailure } from "../src/gift/failure.ts";
 import { DEPLOYMENT } from "../src/env.ts";
 import { pinDigits } from "../src/store/secure.ts";
 import { addressParts, dayDate, nextIndex } from "../src/ui/common.tsx";
-import { entryHasSpare, giftArrived, nextBuy, woodLines } from "../src/ui/home.ts";
+import { entryHasSpare, giftArrived, nextBuy, takenOut, woodLines } from "../src/ui/home.ts";
 import { readPaused } from "../src/ui/practice.ts";
 import { memoLabel } from "../src/ui/receipts.ts";
 import { STRINGS as t } from "../src/ui/strings.ts";
@@ -269,5 +269,23 @@ describe("money from outside and the entry wallet's spare", () => {
     expect(entryHasSpare({ xlm: ENTRY_KEEPS + 1n, usdc: 0n, ustry: 0n }, ENTRY_KEEPS)).toBe(true);
     expect(entryHasSpare({ xlm: 0n, usdc: 1n, ustry: 0n }, ENTRY_KEEPS)).toBe(true);
     expect(entryHasSpare({ xlm: 0n, usdc: 0n, ustry: 1n }, ENTRY_KEEPS)).toBe(true);
+  });
+});
+
+describe("After a take-out that was not sent on", () => {
+  const camp = { campExists: true, held: true, bonds: 0n, fuel: 0n, entry: { usdc: 249_744_290n } };
+
+  it("says where the money is while the empty account reads $0.00", () => {
+    expect(takenOut(camp)).toBe(249_744_290n);
+    expect(t.inEntryNow("24.97")).toContain("not at an exchange yet");
+  });
+
+  it("says nothing about money on its way in, or while the account still holds some", () => {
+    expect(takenOut({ ...camp, held: false })).toBeNull();
+    expect(takenOut({ ...camp, campExists: false })).toBeNull();
+    expect(takenOut({ ...camp, bonds: 100_000n })).toBeNull();
+    expect(takenOut({ ...camp, fuel: 100_000n })).toBeNull();
+    expect(takenOut({ ...camp, entry: { usdc: 1n } })).toBeNull();
+    expect(takenOut({ ...camp, entry: { usdc: null } })).toBeNull();
   });
 });

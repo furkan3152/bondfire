@@ -13,7 +13,7 @@ import type { Ctx } from "../scene/art.ts";
 import { DESK_ICONS, type Sprite } from "../scene/icons.ts";
 import { drawSnowCap } from "../scene/window.ts";
 import { NetworkBadge, PixelIcon, dayDate, fullDate, priceCap, usd, usdSpent } from "./common.tsx";
-import { accountFull, campValue, entryHasSpare, nextBuy } from "./home.ts";
+import { accountFull, campValue, entryHasSpare, nextBuy, takenOut } from "./home.ts";
 import { planText, renewLine, woodLasts } from "./plan.ts";
 import { fetchHealth, readKeeperMode, type KeeperMode } from "./practice.ts";
 import type { T } from "./strings.ts";
@@ -322,6 +322,7 @@ export function Overview(
   const lasts = woodLasts(view, t);
   const todo = waitsFor(view, t, props.moneyComing);
   const next = upNext(view, props);
+  const waiting = takenOut(view);
   const ended = pass?.state === "ended";
   const buys = [...view.planBuys].sort((a, b) => b.ledger - a.ledger).slice(0, LOG_LINES);
   const { entry } = view;
@@ -331,6 +332,21 @@ export function Overview(
         <h3 id="my-plan">{t.myPlan}</h3>
         {props.notice}
         {props.stale !== null && <StaleLine t={t} since={props.stale} onRetry={props.onRetry} />}
+        {waiting !== null && (
+          <>
+            <p className="strong">{t.inEntryNow(usd(waiting))}</p>
+            <button
+              type="button"
+              className="wb primary"
+              disabled={props.busy}
+              onClick={() => {
+                props.onOpen("send");
+              }}
+            >
+              {t.sendToExchange}
+            </button>
+          </>
+        )}
         {pass === null ? (
           <p>{t.noPlanYet}</p>
         ) : (

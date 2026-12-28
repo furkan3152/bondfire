@@ -54,7 +54,7 @@ import {
   type Toast,
 } from "./common.tsx";
 import { errorText, quoteFailure, sendNotLanded, type QuoteFailure } from "./errors.ts";
-import { woodLines } from "./home.ts";
+import { DUST, takenOut, woodLines } from "./home.ts";
 import { PinForm } from "./pin.tsx";
 import {
   capToSign,
@@ -992,9 +992,6 @@ export function PassSheet(
 /** Shows XLM amounts (7 decimals) like dollars: two decimals, rounded down. */
 const xlm = usd;
 
-/** One cent of a 7-decimal token: smaller amounts are dust. */
-const DUST = 100_000n;
-
 export function TakeOutSheet(
   p: Common & {
     scene: Scene | null;
@@ -1004,7 +1001,9 @@ export function TakeOutSheet(
   },
 ) {
   const { t, view } = p;
-  const [toExchange, setToExchange] = useState(PRACTICE || p.sendOnly === true);
+  // Money of an earlier take-out: the only thing left to do with it is to send it on.
+  const waiting = takenOut(view);
+  const [toExchange, setToExchange] = useState(PRACTICE || p.sendOnly === true || waiting !== null);
   const [dest, setDest] = useState(PRACTICE ? (DEPLOYMENT.exchange?.address ?? "") : "");
   const [memo, setMemo] = useState("");
   const [noMemo, setNoMemo] = useState(false);
@@ -1382,7 +1381,9 @@ export function TakeOutSheet(
         </div>
       )}
       {view.campExists && !inCamp && p.sendOnly !== true && entryBonds === 0n && (
-        <p className="strong">{t.nothingToTakeOut}</p>
+        <p className="strong">
+          {waiting === null ? t.nothingToTakeOut : t.inEntryNow(usd(waiting))}
+        </p>
       )}
       {p.sendOnly !== true && (
         <label className="check">
