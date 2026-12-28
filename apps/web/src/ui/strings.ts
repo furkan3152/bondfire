@@ -329,6 +329,9 @@ export const STRINGS = {
   viaEntry:
     "Between the account and your exchange, money passes through your entry wallet (not post-quantum).",
   inEntry: "In your entry wallet · not post-quantum",
+  /** The end of a take-out that was not sent on: where the money is, and the next step. */
+  inEntryNext:
+    "Your money is in your entry wallet now, not at an exchange. To send it on, tick To exchange here and enter your exchange's address.",
   sendToExchange: "Send to exchange",
   sendFailedKept: "Not sent to the exchange: the money is in your entry wallet.",
   /** Bonds in the entry wallet (taken out and not sold). */

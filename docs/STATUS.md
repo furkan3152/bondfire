@@ -5,7 +5,7 @@ As of 28 Dec 2026. Each limit has its test or reason in the [threat model](THREA
 ## Real
 
 - **Contracts:** the same wasm on testnet and mainnet. **Not audited: small amounts only.**
-- **Three mainnet camps.** The project's own ([`CDFSYSSR…`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD)): one signed plan, one keeper buy of real USTRY, one take-out ([transactions](DEPLOYMENTS.md#mainnet)). It was a test of the whole path with about 1.43 USD. The other two belong to people from outside the project, contacts of the author. They put in real money and signed daily plans on 24 and 25 Dec. By 27 Dec the keeper had made seven buys for them, 32 USDC in all. Neither has taken money out yet, so the only take-out and sale on mainnet are our own.
+- **Three mainnet camps.** The project's own ([`CDFSYSSR…`](https://stellar.expert/explorer/public/contract/CDFSYSSRFZHJH5H3YVRXVV4KZQWLSUT2WOZD6YG5AMD5NA2VFUIGGDDD)): one signed plan, one keeper buy of real USTRY, one take-out ([transactions](DEPLOYMENTS.md#mainnet)). It was a test of the whole path with about 1.43 USD. The other two belong to people from outside the project, contacts of the author. They put in real money and signed daily plans on 24 and 25 Dec. By 27 Dec the keeper had made seven buys for them, 32 USDC in all. On 28 Dec the first of them took everything out in the app and [sold the bonds](https://stellar.expert/explorer/public/tx/b64ecd5420d56a2f6d3a28251b4f933b17baa9d43c4a31941e9d738c4c42ac4f): 19.97 USDC for bonds bought with 20.00.
 - **The mainnet app**, <https://usebondfire.app>, uses real money and carries at most 25 USD into a camp.
 - **Testnet USDC** is Circle's.
 

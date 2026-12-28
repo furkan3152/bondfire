@@ -39,9 +39,9 @@ People outside the United States who want to buy US Treasuries a little at a tim
 
 [docs/WHY.md](docs/WHY.md) is our study of the problem and the market, with every source linked: three thefts through the keys of bots between September and December 2026, one of them only probably, what we counted on Stellar (`npm run market` counts it again), four alternatives and what each does better, and the evidence against us.
 
-[docs/FEEDBACK.md](docs/FEEDBACK.md) has what the first people who used it said, in their words, and what we changed: six problems, each fixed the day we heard of it. They are friends and contacts of the author, not independent testers.
+[docs/FEEDBACK.md](docs/FEEDBACK.md) has what the first people who used it said, in their words, and what we changed: seven problems, each fixed the day we heard of it. They are friends and contacts of the author, not independent testers.
 
-**Use with real money:** by 27 Dec 2026 the bot had made seven buys for two people from outside the project, 32 USDC in all, one a day for each with no day missed. [The account that pays the bot's fees](https://stellar.expert/explorer/public/account/GDF3PP4WSVK4547V4HWMFDGXLR5FHW2TDB5KVZVKZJWZ6AVWCMWELXNB) shows them; the buy of 22 Dec there is our own test. [How they sell](README.md#who-it-is-for) is in the README.
+**Use with real money:** by 27 Dec 2026 the bot had made seven buys for two people from outside the project, 32 USDC in all, one a day for each with no day missed. [The account that pays the bot's fees](https://stellar.expert/explorer/public/account/GDF3PP4WSVK4547V4HWMFDGXLR5FHW2TDB5KVZVKZJWZ6AVWCMWELXNB) shows them; the buy of 22 Dec there is our own test. On 28 Dec one of the two took everything out and [sold the bonds](https://stellar.expert/explorer/public/tx/b64ecd5420d56a2f6d3a28251b4f933b17baa9d43c4a31941e9d738c4c42ac4f). [How they sell](README.md#who-it-is-for) is in the README.
 
 **Weak here:** two people from outside the project use it, since 24 and 25 Dec 2026, both contacts of the author. No survey we found asks whether people want this. The mainnet app stops at 25 USD, so it cannot carry $10 a week for long yet. By our estimate fees are more than the bonds earn below about 10 to 23 USD. It asks for a key file and a new signature about once a month, which is more work than a passkey app.
 

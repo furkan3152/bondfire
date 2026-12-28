@@ -7,7 +7,8 @@ steps work for a mainnet camp (real money) and a testnet camp (play money).
 
 **`npm run exit` has moved money on testnet only**, in the three runs under
 [Tested](#tested). On mainnet it has only been run with `--dry-run`, for words
-that have no camp. The one mainnet take-out so far was made in the app
+that have no camp. The two mainnet take-outs so far, ours and one by a person from outside the
+project on 28 Dec 2026, were made in the app
 ([transactions](DEPLOYMENTS.md#mainnet)).
 
 On testnet the bonds are pUSTRY, a stand-in for USTRY, and the script names

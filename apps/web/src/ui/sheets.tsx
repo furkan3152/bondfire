@@ -1229,7 +1229,7 @@ export function TakeOutSheet(
       step(t.sending);
       p.scene?.play("sled");
       if (toExchange) await send(done);
-      else done.push({ text: t.inEntry });
+      else done.push({ text: t.inEntryNext });
       await finish(done, step);
     });
 
